@@ -239,7 +239,7 @@ jobs:
           version: "1.13"
           arch: x64
 
-      - uses: julia-actions/cache@d10a6fd8f31b12404a90347310e5db8b1f98fb9 # v2
+      - uses: julia-actions/cache@d10a6fd8f31b12404a54613ebad242900567f2b9 # v2
 
       - name: Install dependencies
         shell: bash
