@@ -76,7 +76,7 @@ function _write_engine_shim(bin_dir::String, root::String)::String
             ") else (\r\n" *
             "  set \"JULIA_BIN=julia\"\r\n" *
             ")\r\n" *
-            "\"%JULIA_BIN%\" --startup-file=no --project=\"$(root)\" -m Friedman -- %*\r\n" *
+            "\"%JULIA_BIN%\" --startup-file=no --project=\"$(root)\" -m Friedman %*\r\n" *
             "exit /b %ERRORLEVEL%\r\n"
         write(shim_path, content)
         return shim_path
@@ -87,7 +87,7 @@ function _write_engine_shim(bin_dir::String, root::String)::String
             "#!/bin/sh\n" *
             "set -eu\n" *
             "JULIA_BIN=\"\${FRDC_JULIA:-julia}\"\n" *
-            "exec \"\${JULIA_BIN}\" --startup-file=no --project=\"$(escaped_root)\" -m Friedman -- \"\$@\"\n"
+            "exec \"\${JULIA_BIN}\" --startup-file=no --project=\"$(escaped_root)\" -m Friedman \"\$@\"\n"
         write(shim_path, content)
         chmod(shim_path, 0o755)
         return shim_path

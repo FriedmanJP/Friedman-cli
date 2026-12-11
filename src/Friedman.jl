@@ -161,11 +161,15 @@ end
 function (@main)(args::Vector{String})::Cint
     code, out = dispatch(args; stdin_io = stdin)
     if !isempty(out)
-        write(stdout, out)
-        if !endswith(out, '\n')
-            write(stdout, '\n')
+        try
+            write(stdout, out)
+            if !endswith(out, '\n')
+                write(stdout, '\n')
+            end
+            flush(stdout)
+        catch ex
+            ex isa Base.IOError || rethrow()
         end
-        flush(stdout)
     end
     return Cint(code)
 end

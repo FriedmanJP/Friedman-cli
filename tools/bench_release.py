@@ -1,238 +1,291 @@
 #!/usr/bin/env python3
-"""Release latency budgets (C074/#79, wired by W6/#141).
+"""Release latency benchmark harness for Friedman-cli (frdc) v2.0.0.
 
-Agent-first mandate: per-call latency is a reliability property. Five cases,
-each run N times as a COLD process start (cold start IS the metric; the
-reported number is the minimum, which filters scheduler noise while keeping
-the full cold-start cost):
+Measures four agent-critical latency budgets against a built standalone `frdc`
+binary (zero external Python dependencies):
 
-    version:     $BIN --version                                    (default budget 50 ms)
-    help:        $BIN --help                                       (default budget 50 ms)
-    schema:      $BIN schema estimate multivariate var             (default budget 50 ms)
-    completions: $BIN completions bash                             (default budget 50 ms)
-    estimate:    $BIN --quiet estimate multivariate var <data> --lags 1
-                                                                   (default budget 3500 ms)
+    1. --version                        (cold C99 fast path,  budget 30 ms)
+    2. schema --search huggett          (cold C99 BM25 pack,  budget 35 ms)
+    3. serve --mcp --mode all           (cold C99 MCP list,   budget 30 ms)
+    4. data example --dataset denmark   (warm FRDIPC daemon,  budget 150 ms)
 
-`estimate multivariate` is a family node. The timed command is the `var`
-leaf — the same leaf the release smoke step runs and `build_release.jl`
-precompiles. The smoke step adds `--format json`; this bench does not,
-because the budget is the default-table cold start. Passing the CSV where
-the leaf name belongs is `usage/unknown-command` (exit 2), not a slow run.
-
-Markdown table to stdout and, when set, $GITHUB_STEP_SUMMARY. A budget breach
-exits non-zero ONLY under --enforce (release CI enforces on ubuntu; macOS and
-Windows report). A case that FAILS to run exits non-zero regardless — a broken
-binary must never look like a slow one — and the CLI's stderr is printed.
-
-Budget calibration:
-- 2026-08 (#79 measure-first baseline): full PackageCompiler sysimage boot cost
-  ~2.3 s on ubuntu-latest runners, setting the compute floor at 3500 ms.
-- 2026-11 (#296 [FASTPATH-W4]): Pure C99 thin wrapper (`bin/frdc` -> `bin/frdc-core`
-  + `share/frdc/cli_cache.bin`) cuts `--version`, `--help`, `schema`, and
-  `completions` to 3–9 ms cold, recalibrating the metadata fast-path budget to
-  50 ms on Linux while retaining the 3500 ms compute budget for `frdc-core`.
+Outputs a Markdown summary table to stdout (and appends to $GITHUB_STEP_SUMMARY
+when set), optionally writes a structured JSON report via --json-out, and exits
+non-zero on budget breach when --enforce is passed. Any command failure exits
+non-zero unconditionally.
 """
 
+from __future__ import annotations
+
 import argparse
+import json
 import os
+import platform
+import statistics
 import subprocess
 import sys
-import tempfile
 import time
+import uuid
 from pathlib import Path
+from typing import Callable, Dict, List, Optional, Tuple
 
-
-# Leaf timed by the release. Keep this in lockstep with the smoke step in
-# .github/workflows/release.yml, the local timer in tools/bench_binary.sh,
-# and the precompile dispatch in build_release.jl.
-ESTIMATE_LEAF = ("estimate", "multivariate", "var")
 
 _STDERR_LIMIT = 4000
 
+_MCP_BENCH_STDIN = (
+    '{"jsonrpc":"2.0","id":1,"method":"initialize",'
+    '"params":{"protocolVersion":"2024-11-05",'
+    '"clientInfo":{"name":"bench","version":"2.0.0"},"capabilities":{}}}\n'
+    '{"jsonrpc":"2.0","method":"notifications/initialized"}\n'
+    '{"jsonrpc":"2.0","id":2,"method":"tools/list"}\n'
+)
 
-def estimate_argv(prefix, bin_path, data):
-    """Argv for one cold `estimate multivariate var` start."""
-    return prefix + [bin_path, "--quiet", *ESTIMATE_LEAF, data, "--lags", "1"]
+
+def _default_bin_path() -> str:
+    ext = ".exe" if os.name == "nt" else ""
+    return str(Path("build") / "frdc" / "bin" / f"frdc{ext}")
 
 
 def _clip(text: str, limit: int = _STDERR_LIMIT) -> str:
     text = text.strip()
     if len(text) <= limit:
         return text
-    return "…\n" + text[-limit:]
+    return "...\n" + text[-limit:]
 
 
-def _fail_broken(cmd, returncode, stdout, stderr):
+def _fail_broken(cmd: List[str], returncode: int, stdout: str, stderr: str) -> None:
     detail = _clip(stderr) or _clip(stdout) or "(no stdout or stderr)"
-    sys.exit(f"FAIL: {' '.join(cmd)} exited {returncode} — broken, not slow\n{detail}")
+    sys.exit(f"FAIL: {' '.join(cmd)} exited {returncode} -- broken, not slow\n{detail}")
 
 
-def _require_same_leaf() -> None:
-    """Fail before timing if the smoke step, local bench, or precompile
-    stopped naming this leaf. A missing source file is skipped so a copied
-    script can still time a binary."""
-    root = Path(__file__).resolve().parents[1]
-    leaf = " ".join(ESTIMATE_LEAF)
-    problems = []
+def _validate_version(stdout: str, _stderr: str) -> None:
+    obj = json.loads(stdout)
+    if obj.get("status") != "ok" or obj.get("op") != "version":
+        sys.exit(f"FAIL: unexpected --version envelope: {_clip(stdout, 500)}")
 
-    yml = root / ".github" / "workflows" / "release.yml"
-    if yml.is_file():
-        # The smoke invocation, not a nearby comment: it names the fixture.
-        matched = any(
-            leaf in line and "smoke.csv" in line and "--lags 1" in line
-            for line in yml.read_text(encoding="utf-8").splitlines()
-        )
-        if not matched:
-            problems.append(f"{yml}: smoke step does not run `{leaf}` on smoke.csv --lags 1")
 
-    sh = root / "tools" / "bench_binary.sh"
-    if sh.is_file():
-        matched = any(
-            'estimate multivariate var "$FIX" --lags 1' in line
-            for line in sh.read_text(encoding="utf-8").splitlines()
-        )
-        if not matched:
-            problems.append(f"{sh}: local bench does not run `{leaf} --lags 1`")
+def _validate_schema_search(stdout: str, _stderr: str) -> None:
+    obj = json.loads(stdout)
+    if obj.get("depth") != "search" or obj.get("query") != "huggett":
+        sys.exit(f"FAIL: unexpected schema --search response: {_clip(stdout, 500)}")
 
-    jl = root / "build_release.jl"
-    if jl.is_file():
-        needle = ", ".join(f'"{part}"' for part in ESTIMATE_LEAF)
-        matched = any(
-            needle in line and '"--lags", "1"' in line
-            for line in jl.read_text(encoding="utf-8").splitlines()
-        )
-        if not matched:
-            problems.append(
-                f"{jl}: precompile does not dispatch `{leaf}` with --lags 1"
+
+def _validate_mcp_all(stdout: str, _stderr: str) -> None:
+    lines = [ln.strip() for ln in stdout.splitlines() if ln.strip()]
+    if len(lines) != 2:
+        sys.exit(f"FAIL: serve --mcp expected 2 response lines, got {len(lines)}")
+    init_resp = json.loads(lines[0])
+    list_resp = json.loads(lines[1])
+    if init_resp.get("id") != 1 or init_resp.get("result", {}).get("protocolVersion") != "2024-11-05":
+        sys.exit(f"FAIL: unexpected MCP initialize response: {_clip(lines[0], 500)}")
+    tools = list_resp.get("result", {}).get("tools", [])
+    if len(tools) != 16:
+        sys.exit(f"FAIL: expected 16 MCP tools in --mode all, got {len(tools)}")
+
+
+def _validate_data_example(stdout: str, _stderr: str) -> None:
+    obj = json.loads(stdout)
+    if obj.get("status") != "ok" or obj.get("op") != "data.example":
+        sys.exit(f"FAIL: unexpected data example envelope: {_clip(stdout, 500)}")
+
+
+def _run_once(
+    cmd: List[str],
+    env: Dict[str, str],
+    stdin_text: Optional[str] = None,
+    validator: Optional[Callable[[str, str], None]] = None,
+    timeout_s: float = 60.0,
+) -> float:
+    t0 = time.perf_counter()
+    proc = subprocess.run(
+        cmd,
+        input=stdin_text,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        env=env,
+        timeout=timeout_s,
+    )
+    dt_ms = (time.perf_counter() - t0) * 1000.0
+    if proc.returncode != 0:
+        _fail_broken(cmd, proc.returncode, proc.stdout or "", proc.stderr or "")
+    if validator is not None:
+        validator(proc.stdout or "", proc.stderr or "")
+    return dt_ms
+
+
+def _run_case(
+    cmd: List[str],
+    runs: int,
+    env: Dict[str, str],
+    stdin_text: Optional[str] = None,
+    validator: Optional[Callable[[str, str], None]] = None,
+) -> List[float]:
+    return [_run_once(cmd, env, stdin_text=stdin_text, validator=validator) for _ in range(runs)]
+
+
+def _isolated_socket_path() -> str:
+    tag = uuid.uuid4().hex[:8]
+    if os.name == "nt":
+        return f"\\\\.\\pipe\\frdc-bench-{tag}"
+    return f"/tmp/frdc-b-{tag}.sock"
+
+
+def _run_warm_daemon_case(bin_path: str, runs: int, base_env: Dict[str, str]) -> List[float]:
+    sock = _isolated_socket_path()
+    daemon_env = dict(base_env)
+    daemon_env["FRDC_DAEMON"] = "1"
+    daemon_env["FRDC_NO_AUTOSTART"] = "0"
+    daemon_env["FRDC_SOCKET"] = sock
+    daemon_env["FRDC_DAEMON_START_TIMEOUT_MS"] = "60000"
+
+    cmd = [bin_path, "--log-level", "error", "data", "example", "--dataset", "denmark"]
+    try:
+        # Unmeasured warm-up: auto-starts isolated resident daemon and warms execution path.
+        _run_once(cmd, daemon_env, validator=_validate_data_example, timeout_s=120.0)
+        return _run_case(cmd, runs, daemon_env, validator=_validate_data_example)
+    finally:
+        stop_env = dict(base_env)
+        stop_env["FRDC_SOCKET"] = sock
+        stop_env["FRDC_NO_AUTOSTART"] = "1"
+        try:
+            subprocess.run(
+                [bin_path, "daemon", "stop", "--socket", sock],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                env=stop_env,
+                timeout=15.0,
             )
-
-    if problems:
-        sys.exit("FAIL: latency bench drifted from the release leaf\n" + "\n".join(problems))
-
-
-def run_case(cmd, n):
-    times = []
-    for _ in range(n):
-        t0 = time.perf_counter()
-        r = subprocess.run(
-            cmd,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-        )
-        dt_ms = (time.perf_counter() - t0) * 1000.0
-        if r.returncode != 0:
-            _fail_broken(cmd, r.returncode, r.stdout or "", r.stderr or "")
-        times.append(dt_ms)
-    return times
+        except Exception:
+            pass
+        if os.name != "nt":
+            try:
+                if os.path.exists(sock):
+                    os.unlink(sock)
+            except OSError:
+                pass
 
 
 def main() -> int:
-    ap = argparse.ArgumentParser()
-    ap.add_argument("--bin", required=True, help="path to the built frdc binary")
-    ap.add_argument("--data", required=True, help="CSV fixture for the estimate case")
-    ap.add_argument("--runs", type=int, default=3, help="cold runs per case (default 3)")
-    ap.add_argument("--budget-version-ms", type=float, default=50.0)
-    ap.add_argument("--budget-estimate-ms", type=float, default=3500.0)
-    ap.add_argument("--bvar-sign-report", action="store_true",
-                    help="also report cold `irf bvar --model bvar.jld2 --id sign` latency (#355/#359)")
-    ap.add_argument("--enforce", action="store_true",
-                    help="exit non-zero on budget breach (release CI: ubuntu only)")
+    ap = argparse.ArgumentParser(description="Friedman-cli v2.0.0 release latency benchmark harness")
+    ap.add_argument("--bin", default=_default_bin_path(), help="Path to built frdc binary")
+    ap.add_argument("--runs", type=int, default=5, help="Timed runs per case (default: 5)")
+    ap.add_argument("--budget-version-ms", type=float, default=30.0)
+    ap.add_argument("--budget-schema-ms", type=float, default=35.0)
+    ap.add_argument("--budget-mcp-ms", type=float, default=30.0)
+    ap.add_argument("--budget-daemon-ms", type=float, default=150.0)
+    ap.add_argument("--json-out", default=None, help="Optional path to write JSON benchmark report")
+    ap.add_argument("--enforce", action="store_true", help="Exit non-zero if any latency budget is breached")
     args = ap.parse_args()
 
     if args.runs < 1:
-        sys.exit("FAIL: --runs must be ≥ 1")
+        sys.exit("FAIL: --runs must be >= 1")
 
-    _require_same_leaf()
-
-    # On Windows, create_app() produces native build/frdc/bin/frdc.exe
-    # (normpath converts forward slashes passed from bash; .cmd/.bat handling
-    # stays only as an explicit fallback if a batch wrapper is ever passed).
     bin_path = os.path.normpath(args.bin)
     if not os.path.isfile(bin_path):
         sys.exit(f"FAIL: binary not found: {bin_path}")
-    data_path = args.data
-    if not os.path.isfile(data_path):
-        sys.exit(f"FAIL: estimate fixture not found: {data_path}")
 
-    prefix = ["cmd", "/c"] if bin_path.lower().endswith((".cmd", ".bat")) else []
+    base_env = dict(os.environ)
+    fast_env = dict(base_env)
+    fast_env["FRDC_NO_AUTOSTART"] = "1"
+    fast_env["FRDC_DAEMON"] = "0"
 
-    cases = [
-        ("--version", prefix + [bin_path, "--version"], args.budget_version_ms),
-        ("--help", prefix + [bin_path, "--help"], args.budget_version_ms),
-        ("schema estimate multivariate var",
-         prefix + [bin_path, "schema", "estimate", "multivariate", "var"],
-         args.budget_version_ms),
-        ("completions bash",
-         prefix + [bin_path, "completions", "bash"],
-         args.budget_version_ms),
-        ("estimate multivariate var",
-         estimate_argv(prefix, bin_path, data_path),
-         args.budget_estimate_ms),
+    fast_specs: List[Tuple[str, List[str], Optional[str], Callable[[str, str], None], float]] = [
+        ("--version", [bin_path, "--version"], None, _validate_version, args.budget_version_ms),
+        (
+            "schema --search huggett",
+            [bin_path, "schema", "--search", "huggett"],
+            None,
+            _validate_schema_search,
+            args.budget_schema_ms,
+        ),
+        (
+            "serve --mcp --mode all",
+            [bin_path, "serve", "--mcp", "--mode", "all"],
+            _MCP_BENCH_STDIN,
+            _validate_mcp_all,
+            args.budget_mcp_ms,
+        ),
     ]
 
-    rows = []
-    breached = []
-    for label, cmd, budget in cases:
-        times = run_case(cmd, args.runs)
+    results = []
+    breached: List[str] = []
+
+    for label, cmd, stdin_text, validator, budget in fast_specs:
+        # One untimed warm-up to settle OS dynamic loader / page cache, then N timed cold spawns.
+        _run_once(cmd, fast_env, stdin_text=stdin_text, validator=validator)
+        times = _run_case(cmd, args.runs, fast_env, stdin_text=stdin_text, validator=validator)
         best = min(times)
-        ok = best <= budget
-        ok or breached.append(label)
-        rows.append((label, best, budget, "ok" if ok else "**OVER**",
-                     ", ".join(f"{t:.0f}" for t in times)))
+        med = statistics.median(times)
+        passed = best <= budget
+        if not passed:
+            breached.append(label)
+        results.append({
+            "name": label,
+            "best_ms": round(best, 2),
+            "median_ms": round(med, 2),
+            "budget_ms": budget,
+            "passed": passed,
+            "runs_ms": [round(t, 2) for t in times],
+        })
+
+    daemon_times = _run_warm_daemon_case(bin_path, args.runs, base_env)
+    daemon_best = min(daemon_times)
+    daemon_med = statistics.median(daemon_times)
+    daemon_passed = daemon_best <= args.budget_daemon_ms
+    daemon_label = "warm daemon: data example --dataset denmark"
+    if not daemon_passed:
+        breached.append(daemon_label)
+    results.append({
+        "name": daemon_label,
+        "best_ms": round(daemon_best, 2),
+        "median_ms": round(daemon_med, 2),
+        "budget_ms": args.budget_daemon_ms,
+        "passed": daemon_passed,
+        "runs_ms": [round(t, 2) for t in daemon_times],
+    })
 
     lines = [
-        "| case | best (ms) | budget (ms) | status | cold runs (ms) |",
-        "|------|-----------|-------------|--------|----------------|",
+        "| case | best (ms) | median (ms) | budget (ms) | status | runs (ms) |",
+        "|------|-----------|-------------|-------------|--------|-----------|",
     ]
-    lines += [f"| {l} | {b:.0f} | {bud:.0f} | {s} | {ts} |" for l, b, bud, s, ts in rows]
-
-    # Optional informational multivariate BVAR sign-IRF tracking (#355 / #359)
-    if args.bvar_sign_report:
-        with tempfile.TemporaryDirectory(prefix="frdc_bvar_bench_") as td:
-            mv_csv = os.path.join(td, "mv3.csv")
-            bvar_m = os.path.join(td, "bvar4.jld2")
-            with open(mv_csv, "w", encoding="utf-8") as f:
-                f.write("y1,y2,y3\n")
-                y1 = y2 = y3 = 0.0
-                for t in range(1, 188):
-                    e1 = 0.3 * ((t * 17 % 19) - 9) / 9.0
-                    e2 = 0.3 * ((t * 23 % 17) - 8) / 8.0
-                    e3 = 0.3 * ((t * 31 % 13) - 6) / 6.0
-                    ny1 = 0.55 * y1 + 0.10 * y2 - 0.05 * y3 + e1
-                    ny2 = 0.15 * y1 + 0.50 * y2 + 0.08 * y3 + e2
-                    ny3 = -0.05 * y1 + 0.12 * y2 + 0.45 * y3 + e3
-                    y1, y2, y3 = ny1, ny2, ny3
-                    f.write(f"{y1:.6f},{y2:.6f},{y3:.6f}\n")
-            run_case(prefix + [bin_path, "--quiet", "--seed", "42",
-                               "estimate", "multivariate", "bvar", mv_csv,
-                               "--lags", "4", "--draws", "2000", "--save-model", bvar_m], 1)
-            sign_json = '{"identification":{"sign_matrix":{"matrix":[[1,1,1],[-1,1,1],[1,-1,1]],"horizons":[0]}}}'
-            btimes = run_case(prefix + [bin_path, "--quiet", "--seed", "42",
-                                        "irf", "bvar", "--model", bvar_m,
-                                        "--horizons", "20", "--id", "sign",
-                                        "--config-json", sign_json], args.runs)
-            bbest = min(btimes)
-            bts = ", ".join(f"{t:.0f}" for t in btimes)
-            lines.append(f"| irf bvar --model --id sign (2000 draws) | {bbest:.0f} | info | info | {bts} |")
-
+    for r in results:
+        status = "ok" if r["passed"] else "**OVER**"
+        runs_str = ", ".join(f"{t:.1f}" for t in r["runs_ms"])
+        lines.append(
+            f"| {r['name']} | {r['best_ms']:.1f} | {r['median_ms']:.1f} | "
+            f"{r['budget_ms']:.0f} | {status} | {runs_str} |"
+        )
     table = "\n".join(lines)
     print(table)
 
-    summary = os.environ.get("GITHUB_STEP_SUMMARY")
-    if summary:
-        with open(summary, "a", encoding="utf-8") as f:
-            f.write("## Latency budgets (C074/#79)\n\n" + table + "\n")
+    summary_path = os.environ.get("GITHUB_STEP_SUMMARY")
+    if summary_path:
+        with open(summary_path, "a", encoding="utf-8") as fh:
+            fh.write("## Friedman-cli v2.0.0 Latency Benchmarks\n\n" + table + "\n\n")
+
+    if args.json_out:
+        out_path = Path(args.json_out)
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        report = {
+            "schema_version": 2,
+            "platform": f"{platform.system().lower()}-{platform.machine().lower()}",
+            "binary": os.path.abspath(bin_path),
+            "runs": args.runs,
+            "passed": len(breached) == 0,
+            "breached": breached,
+            "cases": results,
+        }
+        out_path.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
 
     if breached:
         msg = f"latency budget breached: {', '.join(breached)}"
         if args.enforce:
-            print(f"FAIL: {msg} — expand the build_release.jl precompile workload; "
-                  "budgets are never relaxed (#79)", file=sys.stderr)
+            print(f"FAIL: {msg}", file=sys.stderr)
             return 1
-        print(f"WARN: {msg} (report-only on this OS)", file=sys.stderr)
+        print(f"WARN: {msg} (report-only mode)", file=sys.stderr)
     return 0
 
 

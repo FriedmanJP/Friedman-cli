@@ -10,4 +10,4 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_DIR="$(cd "${SCRIPT_DIR}/.." && pwd)"
 JULIA_BIN="${FRDC_JULIA:-julia}"
 
-exec "${JULIA_BIN}" --startup-file=no --project="${PROJECT_DIR}" -m Friedman -- "$@"
+exec "${JULIA_BIN}" --startup-file=no --project="${PROJECT_DIR}" -m Friedman "$@"

@@ -1,9 +1,9 @@
-# Package a PackageCompiler.create_app() Windows directory into an unsigned MSIX
-# package (either Store-ready or sideloadable with Microsoft's unsigned OID).
+# Package a standalone Friedman-cli v2.0.0 Windows x86_64 bundle into an unsigned
+# MSIX package (Store-ready or sideloadable via Microsoft's unsigned OID).
 #
 # Usage:
-#   pwsh -File packaging/msix/pack_msix.ps1 -Version 1.1.0 -OutputPath build/frdc-v1.1.0-windows-x86_64.msix -Mode sideload
-#   pwsh -File packaging/msix/pack_msix.ps1 -Version 1.1.0 -OutputPath build/frdc-v1.1.0-windows-x86_64-store.msix -Mode store
+#   pwsh -File packaging/msix/pack_msix.ps1 -Version 2.0.0 -OutputPath build/frdc-v2.0.0-windows-x86_64.msix -Mode sideload
+#   pwsh -File packaging/msix/pack_msix.ps1 -Version 2.0.0 -OutputPath build/frdc-v2.0.0-windows-x86_64-store.msix -Mode store
 
 param(
     [string]$AppDir = "build\frdc",
@@ -17,7 +17,7 @@ param(
     [string]$Publisher = "",
     [string]$PublisherDisplayName = "FriedmanJP",
     [string]$DisplayName = "Friedman-cli",
-    [string]$Description = "Macroeconometric analysis toolkit from the terminal, powered by MacroEconometricModels.jl"
+    [string]$Description = "Agent-native macroeconometric CLI and MCP runtime powered by MacroEconometricModels.jl"
 )
 
 $ErrorActionPreference = "Stop"
@@ -31,7 +31,7 @@ if ($Parts.Count -eq 3) {
 } elseif ($Parts.Count -eq 4) {
     $MsixVersion = "$($Parts[0]).$($Parts[1]).$($Parts[2]).$($Parts[3])"
 } else {
-    throw "Invalid version '$Version'. Expected Major.Minor.Patch (e.g. 1.0.7)."
+    throw "Invalid version '$Version'. Expected Major.Minor.Patch (e.g. 2.0.0)."
 }
 
 if (-not $Publisher) {
@@ -44,23 +44,38 @@ if (-not $Publisher) {
 }
 
 $ResolvedAppDir = (Resolve-Path $AppDir).Path
-$ExePath = Join-Path $ResolvedAppDir "bin\frdc.exe"
-if (-not (Test-Path $ExePath)) {
-    throw "Expected standalone executable not found: $ExePath"
+
+# Verify required v2.0.0 runtime binaries, FRDCACHE v3 pack, and relocated MEMs resources
+$RequiredRuntimeFiles = @(
+    "bin\frdc.exe",
+    "bin\frdc-engine.exe",
+    "share\frdc\cli_cache.bin",
+    "share\mems\data\denmark.toml",
+    "share\mems\data\critical_values.toml",
+    "share\mems\data\references.toml",
+    "share\mems\assets\d3.v7.min.js",
+    "share\mems\assets\fonts\DejaVuSans.ttf",
+    "share\mems\assets\fonts\DejaVuSans-Bold.ttf"
+)
+foreach ($RelFile in $RequiredRuntimeFiles) {
+    $FullPath = Join-Path $ResolvedAppDir $RelFile
+    if (-not (Test-Path $FullPath) -or (Get-Item $FullPath).Length -eq 0) {
+        throw "Standalone bundle check failed: missing or empty '$RelFile' in $ResolvedAppDir"
+    }
 }
 
-# Hard GPL-3.0-only compliance gate (#289, #290): refuse to package any MSIX
-# missing LICENSE, SOURCE_OFFER.txt, THIRD_PARTY_LICENSES.md, or DATA_LICENSES.md.
+# Hard GPL-3.0-only compliance gate: refuse to package any MSIX missing required notices
 $RequiredLicenseFiles = @(
     "LICENSE",
     "SOURCE_OFFER.txt",
     "share\licenses\THIRD_PARTY_LICENSES.md",
+    "share\licenses\sbom-licenses.json",
     "share\licenses\DATA_LICENSES.md"
 )
 foreach ($RelLic in $RequiredLicenseFiles) {
     $LicFull = Join-Path $ResolvedAppDir $RelLic
     if (-not (Test-Path $LicFull) -or (Get-Item $LicFull).Length -eq 0) {
-        throw "GPL-3.0 compliance gate failed (#289): missing or empty required notice '$RelLic' in $ResolvedAppDir"
+        throw "GPL-3.0-only compliance gate failed: missing or empty required notice '$RelLic' in $ResolvedAppDir"
     }
 }
 
@@ -103,7 +118,6 @@ if (-not $MakeAppx) {
 }
 Write-Host "Using MakeAppx: $MakeAppx"
 
-# Escape XML special characters in substituted values
 function Escape-Xml([string]$Text) {
     return [System.Security.SecurityElement]::Escape($Text)
 }
@@ -116,11 +130,11 @@ try {
     Copy-Item -Path (Join-Path $ResolvedAppDir "*") -Destination $StageDir -Recurse -Force
     Copy-Item -Path $AssetsSrc -Destination (Join-Path $StageDir "Assets") -Recurse -Force
 
-    # Double-check staged license notices before MakeAppx invocation (#289)
-    foreach ($RelLic in $RequiredLicenseFiles) {
-        $StagedLic = Join-Path $StageDir $RelLic
-        if (-not (Test-Path $StagedLic) -or (Get-Item $StagedLic).Length -eq 0) {
-            throw "GPL-3.0 compliance gate failed (#289): staged notice missing '$RelLic' in $StageDir"
+    # Double-check staged runtime files and license notices before MakeAppx invocation
+    foreach ($RelCheck in ($RequiredRuntimeFiles + $RequiredLicenseFiles)) {
+        $StagedPath = Join-Path $StageDir $RelCheck
+        if (-not (Test-Path $StagedPath) -or (Get-Item $StagedPath).Length -eq 0) {
+            throw "Pre-pack staging check failed: missing '$RelCheck' in $StageDir"
         }
     }
 

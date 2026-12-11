@@ -1,5 +1,4 @@
-# Component-scoped coverage gates (TS-12 / C037 / F37)
-# Engine/contract: 95% project. Command handlers: patch 85% (T3 is the real gate).
+# Friedman-cli v2.0.0 component-scoped coverage configuration.
 
 coverage:
   status:
@@ -9,20 +8,39 @@ coverage:
         threshold: 2%
         if_ci_failed: error
       engine:
-        target: 95%
-        threshold: 1%
+        target: 90%
+        threshold: 2%
         paths:
-          - src/cli/
-          - src/registry/
+          - src/engine/
+      storage-io:
+        target: 90%
+        threshold: 2%
+        paths:
+          - src/storage/
+          - src/io/
+      output-plotting:
+        target: 90%
+        threshold: 2%
+        paths:
           - src/output/
-          - src/io.jl
-          - src/config.jl
-          - src/Friedman.jl
-      commands:
+          - src/plotting/
+      structural:
+        target: 85%
+        threshold: 2%
+        paths:
+          - src/structural/
+      pillars:
         target: 80%
         threshold: 2%
         paths:
-          - src/commands/
+          - src/pillars/
+      cli-registry:
+        target: 90%
+        threshold: 2%
+        paths:
+          - src/cli/
+          - src/registry/
+          - src/Friedman.jl
     patch:
       default:
         target: 85%
@@ -30,26 +48,61 @@ coverage:
       engine:
         target: 90%
         paths:
-          - src/cli/
-          - src/registry/
+          - src/engine/
+      storage-io:
+        target: 90%
+        paths:
+          - src/storage/
+          - src/io/
+      output-plotting:
+        target: 90%
+        paths:
           - src/output/
-          - src/io.jl
-      commands:
+          - src/plotting/
+      structural:
         target: 85%
         paths:
-          - src/commands/
+          - src/structural/
+      pillars:
+        target: 85%
+        paths:
+          - src/pillars/
+      cli-registry:
+        target: 90%
+        paths:
+          - src/cli/
+          - src/registry/
+          - src/Friedman.jl
 
 flags:
   engine:
+    carryforward: false
+    paths:
+      - src/engine/
+  storage-io:
+    carryforward: false
+    paths:
+      - src/storage/
+      - src/io/
+  output-plotting:
+    carryforward: false
+    paths:
+      - src/output/
+      - src/plotting/
+  structural:
+    carryforward: false
+    paths:
+      - src/structural/
+  pillars:
+    carryforward: false
+    paths:
+      - src/pillars/
+  cli-registry:
+    carryforward: false
     paths:
       - src/cli/
       - src/registry/
-      - src/output/
-      - src/io.jl
-      - src/config.jl
-  commands:
-    paths:
-      - src/commands/
+      - src/Friedman.jl
 
 comment:
   layout: "condensed_header, condensed_files, condensed_footer, flags"

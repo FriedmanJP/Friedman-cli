@@ -1,35 +1,43 @@
-CORRESPONDING SOURCE OFFER — Friedman-cli (frdc)
-================================================
+CORRESPONDING SOURCE OFFER — Friedman-cli (frdc) v2.0.0
+=======================================================
 
 License: GNU General Public License, version 3 (GPL-3.0-only)
 
 1. GPL-3.0 §6(d) Network Server Access to Corresponding Source
 --------------------------------------------------------------
 Complete Corresponding Source for Friedman-cli (frdc) — including the
-Julia source tree, build scripts (build_release.jl, packaging/), pure C99
-thin wrapper (packaging/thin_wrapper/), resolved Manifest.toml, and
-third-party license SBOM — is publicly hosted at:
+Julia source tree, JSON schemas (schema/), build and verification scripts
+(build_release.jl, tools/, packaging/), pure C99 thin wrapper
+(packaging/thin_wrapper/ with yyjson and miniz_tinfl), C embedding driver
+(packaging/c_driver/), Windows MSIX packaging scripts (packaging/msix/),
+exact resolved Manifest.toml, and third-party license SBOM — is publicly
+hosted at:
 
   - Friedman-cli:
       https://github.com/FriedmanJP/Friedman-cli
       https://github.com/FriedmanJP/Friedman-cli/releases
-  - MacroEconometricModels.jl (GPL-3.0-only):
+  - MacroEconometricModels.jl v2.0.1 (GPL-3.0-only):
       https://github.com/FriedmanJP/MacroEconometricModels.jl
-  - Julia runtime:
+  - Julia runtime (1.13+):
       https://github.com/JuliaLang/julia
   - Binary JLL build recipes & upstream source archives (Yggdrasil):
       https://github.com/JuliaPackaging/Yggdrasil
+      (covers resvg_jll, svg2pdf_jll, FFTW_jll, Rmath_jll, SuiteSparse_jll,
+       NLopt_jll, OpenBLAS_jll, OpenSpecFun_jll, GMP, MPFR, OpenSSL,
+       LibGit2, libcurl, libssh2, PCRE2, p7zip, Zlib, Zstd, Bzip2, and
+       GCC runtime libraries)
 
 2. MPL-2.0 §3.2(b) Source Code Form Notice
 ------------------------------------------
 Standalone binary distributions convey executable code compiled from
-MPL-2.0 Julia packages (JuMP, NLPModels, SolverCore, LinearOperators,
-LDLFactorizations, AMD, Krylov, MutableArithmetics — all free of
-Exhibit B secondary-license restrictions). Exact versions, UUIDs, and
-git-tree-sha1 hashes are listed in Manifest.toml and
-share/licenses/sbom-licenses.json; their Source Code Form is publicly
-available via the Julia General Registry
-(https://github.com/JuliaRegistries/General).
+Mozilla Public License 2.0 (MPL-2.0) packages (NLPModels, SolverCore, and
+LinearOperators — all free of Exhibit B secondary-license restrictions;
+upstream resvg in resvg_jll (0.48+) is dual-licensed MIT OR Apache-2.0 with
+prior MPL-2.0 provenance). Exact versions, UUIDs, and git-tree-sha1 hashes
+are recorded in Manifest.toml and share/licenses/sbom-licenses.json; their
+Source Code Form is publicly available via the Julia General Registry
+(https://github.com/JuliaRegistries/General) and upstream repositories
+listed in THIRD_PARTY_LICENSES.md.
 
 3. GPL-3.0 §6(b) Written Offer (Valid for at Least Three Years)
 ---------------------------------------------------------------
@@ -40,6 +48,7 @@ at least three (3) years from the date of distribution by contacting:
   Wookyung Chung <chung@friedman.jp>
   https://github.com/FriedmanJP/Friedman-cli/issues
 
-Standalone release bundles contain a release-stamped copy of this offer
-with the exact release tag, git commit SHA, Julia version, and package
-SBOM.
+Standalone release bundles (Linux x86_64, Linux ARM64, and Windows x86_64
+/ MSIX) include a release-stamped copy of this offer with the exact release
+tag, git commit SHA, Julia version, resolved Manifest.toml, and complete
+package/artifact license SBOM.
