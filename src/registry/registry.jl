@@ -6,7 +6,7 @@
 
 const _REGISTRY = Base.Lockable(Dict{String,OpSpec}())
 
-const _OP_ID_REGEX = r"^[a-z][a-z0-9-]*(\.[a-z][a-z0-9-]*){0,2}$"
+const _OP_ID_REGEX = r"^[a-z][a-z0-9-]*(\.[a-z0-9][a-z0-9-]*){0,2}$"
 const _CLI_FLAG_REGEX = r"^--[a-z][a-z0-9-]+$"
 
 """

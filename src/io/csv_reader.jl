@@ -350,3 +350,14 @@ function write_csv_columns(io::IO, cols::NamedTuple; delimiter::Char = ',')::Not
     end
     return nothing
 end
+
+function write_csv_columns(
+    path::AbstractString,
+    cols::NamedTuple;
+    delimiter::Char = ',',
+)::Nothing
+    open(String(path), "w") do io
+        write_csv_columns(io, cols; delimiter = delimiter)
+    end
+    return nothing
+end

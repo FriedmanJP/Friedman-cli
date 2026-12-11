@@ -7,7 +7,7 @@
 using Test
 using Friedman
 
-const _VALID_OP_ID_RE = r"^[a-z][a-z0-9-]*(\.[a-z][a-z0-9-]*){0,2}$"
+const _VALID_OP_ID_RE = r"^[a-z][a-z0-9-]*(\.[a-z0-9][a-z0-9-]*){0,2}$"
 const _VALID_CLI_FLAG_RE = r"^--[a-z][a-z0-9-]+$"
 
 function _repo_root()::String
