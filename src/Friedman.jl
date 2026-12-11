@@ -96,7 +96,12 @@ include("engine/ipc.jl")
 include("engine/daemon.jl")
 include("engine/mcp.jl")
 
-# 8. Econometric, structural, reporting & plotting pillars
+# 8. Structural Macro v2 zero-eval DSL sandbox, Presets & declarative builders
+include("structural/dsl_sandbox.jl")
+include("structural/presets.jl")
+include("structural/builders.jl")
+
+# 9. Econometric, structural, reporting & plotting pillars
 include("pillars/core_handle.jl")
 include("pillars/math.jl")
 include("pillars/data.jl")
@@ -112,6 +117,9 @@ include("pillars/regression_cross.jl")
 include("pillars/regression_panel_gmm.jl")
 include("pillars/teststat_unitroot_coint.jl")
 include("pillars/teststat_panel_diag.jl")
+include("pillars/structural_solve.jl")
+include("pillars/structural_empirical.jl")
+include("pillars/structural_policy.jl")
 include("pillars/io.jl")
 include("pillars/reporting.jl")
 include("pillars/plotting.jl")
@@ -132,6 +140,9 @@ function _register_all_ops!()::Nothing
     register_regression_panel_gmm_ops!()
     register_teststat_unitroot_coint_ops!()
     register_teststat_panel_diag_ops!()
+    register_structural_solve_ops!()
+    register_structural_empirical_ops!()
+    register_structural_policy_ops!()
     register_io_ops!()
     register_reporting_ops!()
     register_plotting_ops!()
