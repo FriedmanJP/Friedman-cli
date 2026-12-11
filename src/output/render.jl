@@ -1,169 +1,219 @@
-# Envelope renderers: :json | :table | :csv (P1-1; F17, F20, F66)
-import Printf
+# Friedman-cli
+# Copyright (C) 2025-2026 Wookyung Chung <chung@friedman.jp>
+#
+# This file is part of Friedman-cli.
+# Licensed under GPL-3.0-only. See LICENSE for details.
 
-_json_cell_safe(x) = string(x)
-_json_cell_safe(x::Nothing) = nothing
-_json_cell_safe(x::Missing) = nothing
-_json_cell_safe(x::Bool) = x
-_json_cell_safe(x::Integer) = x
-_json_cell_safe(x::AbstractFloat) = _json_safe(x)
-_json_cell_safe(x::AbstractString) = x
-_json_cell_safe(x::Symbol) = string(x)
-_json_cell_safe(x::Tuple) = join(string.(x), ", ")
-_json_cell_safe(x::AbstractVector) = join(string.(x), ", ")
+const _REPORT_KWARG_CACHE = Base.Lockable(Dict{DataType,Tuple{Bool,Vector{Symbol}}}(), ReentrantLock())
 
-function _table_payload(df::DataFrame)
-    col_syms = names(df)
-    ncols = length(col_syms)
-    nrows = nrow(df)
-    cols = Vector{String}(undef, ncols)
-    col_vecs = Vector{AbstractVector}(undef, ncols)
-    @inbounds for j in 1:ncols
-        cols[j] = string(col_syms[j])
-        col_vecs[j] = df[!, j]
+function _report_kwargs_for(::Type{T})::Tuple{Bool,Vector{Symbol}} where {T}
+    cached = lock(_REPORT_KWARG_CACHE) do tbl
+        get(tbl, T, nothing)
     end
-    rows = Vector{Vector{Any}}(undef, nrows)
-    @inbounds for i in 1:nrows
-        row = Vector{Any}(undef, ncols)
-        for j in 1:ncols
-            row[j] = _json_cell_safe(col_vecs[j][i])
+    cached !== nothing && return cached
+
+    has_rep = hasmethod(MEM.report, Tuple{IO,T})
+    kws = Symbol[]
+    if has_rep
+        try
+            m = which(MEM.report, Tuple{IO,T})
+            for k in Base.kwarg_decl(m)
+                push!(kws, k)
+            end
+        catch
+            # Fallback to empty kwarg list if method dispatch is ambiguous
         end
-        rows[i] = row
     end
-    return Dict{String,Any}("columns" => cols, "rows" => rows)
-end
-
-const _FLOAT_FMT_F = ntuple(i -> Printf.Format("%.$(i - 1)f"), 17)
-const _FLOAT_FMT_E = ntuple(i -> Printf.Format("%.$(i - 1)e"), 17)
-
-"""
-    _format_display_float(x::AbstractFloat, digits::Int) → String
-
-Presentation-only numeric cell formatter (`[DISPLAY-W1]` #323). Formats finite floats
-to fixed `digits` decimal places (default `3`), switches to scientific notation (`%.de`)
-for extreme magnitudes `|x| >= 1e9`, normalizes signed zeros (`"-0.000"` → `"0.000"`),
-and renders `NaN` / `Inf` / `-Inf` cleanly. Never mutates underlying `DataFrame` cells.
-"""
-function _format_display_float(x::AbstractFloat, digits::Int)::String
-    isnan(x) && return "NaN"
-    isinf(x) && return x > 0 ? "Inf" : "-Inf"
-    d = clamp(digits, 0, 16)
-    xf = Float64(x)
-    xf == 0.0 && (xf = 0.0)
-    s = abs(xf) >= 1e9 ? Printf.format(_FLOAT_FMT_E[d + 1], xf) :
-                         Printf.format(_FLOAT_FMT_F[d + 1], xf)
-    if startswith(s, "-") && all(c -> c == '0' || c == '.', @view s[2:end])
-        return s[2:end]
+    entry = (has_rep, kws)
+    lock(_REPORT_KWARG_CACHE) do tbl
+        tbl[T] = entry
     end
-    return s
+    return entry
 end
 
 """
-    _make_table_formatter(digits) → Union{Nothing,Function}
+    render_report(obj; backend=:text, conf_level=nothing, repro=nothing, max_rows=nothing) -> Tuple{String,Vector{String}}
 
-Build a non-mutating PrettyTables v3 cell formatter dispatched strictly on
-`v isa AbstractFloat`. Leaves `Int`, `Bool`, `String`, `Missing`, `Nothing`, and
-other non-float values untouched (critical for integer columns and heterogeneous
-`output_kv` tables).
+Render a formatted report by delegating directly to `MacroEconometricModels.with_display_backend`
+and `MacroEconometricModels.report(io, obj; ...)`. Uses a memoized `Base.Lockable`
+`Base.kwarg_decl` cache to forward only supported keyword arguments and emit clean
+warnings for any unsupported requested options.
 """
-function _make_table_formatter(digits::Union{Int,Nothing})
-    if digits === nothing
-        return (v, i, j) -> if v isa AbstractFloat
-            vf = (v == 0 && !isnan(v)) ? zero(v) : v
-            string(vf)
+function render_report(
+    obj;
+    backend::Symbol = :text,
+    conf_level = nothing,
+    repro = nothing,
+    max_rows = nothing,
+)::Tuple{String,Vector{String}}
+    if !(backend in (:text, :latex, :html))
+        throw(FrdcError(
+            "usage/invalid-backend",
+            "Unsupported report backend ':$(backend)'.";
+            exit_code = 2,
+            retryable = true,
+            field = "backend",
+            expected = "text, latex, html",
+            got = string(backend),
+        ))
+    end
+
+    has_rep, supported_kws = _report_kwargs_for(typeof(obj))
+    has_varargs = any(k -> endswith(string(k), "..."), supported_kws)
+
+    fwd = Pair{Symbol,Any}[]
+    warnings = String[]
+    for (k, v) in ((:conf_level, conf_level), (:repro, repro), (:max_rows, max_rows))
+        v === nothing && continue
+        if has_rep && (has_varargs || (k in supported_kws))
+            push!(fwd, k => v)
         else
-            v
+            push!(warnings, "Report option '$(k)' is not supported by $(nameof(typeof(obj))); ignored.")
         end
     end
-    d = clamp(digits, 0, 16)
-    return (v, i, j) -> v isa AbstractFloat ? _format_display_float(v, d) : v
+
+    text = MEM.with_display_backend(backend) do
+        sprint() do io
+            if has_rep
+                if isempty(fwd)
+                    MEM.report(io, obj)
+                else
+                    MEM.report(io, obj; fwd...)
+                end
+            else
+                show(io, obj)
+            end
+        end
+    end
+
+    return (text, warnings)
 end
 
-"""
-    _render_table(io, df; title="", fit_tty=false, digits=...)
+function _render_ndjson(env::Envelope, precision::Union{Nothing,Int})::String
+    if env.status == "error" || isempty(env.tables)
+        return sprint() do io
+            write_envelope_json(io, env; layout = :columnar, precision = precision)
+            write(io, '\n')
+        end
+    end
 
-Canonical non-mutating `:table` renderer shared by `render(env, :table, io)` and
-`_write_table`. Applies presentation-only float formatting via PrettyTables v3
-`formatters` without mutating or copying `df`.
-"""
-function _render_table(io::IO, df::DataFrame; title::String="", fit_tty::Bool=false,
-                       digits::Union{Int,Nothing}=(isdefined(@__MODULE__, :_DISPLAY_DIGITS) ? _DISPLAY_DIGITS[] : 3))
-    fmt = _make_table_formatter(digits)
-    if fmt === nothing
-        pretty_table(io, df;
-            title=title,
-            alignment=:c,
-            column_labels=names(df),
-            fit_table_in_display_horizontally=fit_tty,
-            fit_table_in_display_vertically=fit_tty)
-    else
-        pretty_table(io, df;
-            title=title,
-            alignment=:c,
-            column_labels=names(df),
-            formatters=[fmt],
-            fit_table_in_display_horizontally=fit_tty,
-            fit_table_in_display_vertically=fit_tty)
+    multi = length(env.tables) > 1
+    return sprint() do io
+        for tp in env.tables
+            cnames = keys(tp.columns)
+            for r in 1:tp.nrows_returned
+                write(io, '{')
+                first_field = true
+                if multi
+                    _write_json_string(io, "_table")
+                    write(io, ':')
+                    _write_json_string(io, tp.name)
+                    first_field = false
+                end
+                for c in cnames
+                    first_field || write(io, ',')
+                    first_field = false
+                    _write_json_string(io, String(c))
+                    write(io, ':')
+                    write_json_value(io, getfield(tp.columns, c)[r]; precision = precision)
+                end
+                write(io, "}\n")
+            end
+        end
+    end
+end
+
+function _render_csv(env::Envelope)::String
+    if env.status == "error" && env.error !== nothing
+        err_cols = (
+            code = [env.error.code],
+            exit_code = [env.error.exit_code],
+            message = [env.error.message],
+        )
+        return sprint() do io
+            write_csv_columns(io, err_cols)
+        end
+    end
+    isempty(env.tables) && return ""
+    return sprint() do io
+        write_csv_columns(io, env.tables[1].columns)
+    end
+end
+
+function _render_compact_text_table(io::IO, tp::TablePayload)::Nothing
+    cnames = keys(tp.columns)
+    isempty(cnames) && return nothing
+    println(io, join([String(c) for c in cnames], '\t'))
+    for r in 1:tp.nrows_returned
+        vals = Vector{String}(undef, length(cnames))
+        for (j, c) in enumerate(cnames)
+            v = getfield(tp.columns, c)[r]
+            vals[j] = (v === nothing || v isa Missing) ? "" : string(v)
+        end
+        println(io, join(vals, '\t'))
+    end
+    if tp.truncated
+        println(io, "# truncated: showing $(tp.nrows_returned) of $(tp.nrows_total) rows")
     end
     return nothing
 end
 
-function _envelope_to_dict(env::Envelope)
-    # Every `data` value is a table payload — the envelope-v1 schema enforces
-    # exactly this shape (columns × rows), so nothing else may land here.
-    data = Dict{String,Any}()
-    for (name, df) in env.tables
-        data[string(name)] = _table_payload(df)
-    end
-
-    doc = Dict{String,Any}(
-        "schema_version" => env.schema_version,
-        "command" => env.command,
-        "status" => string(env.status),
-        "meta" => Dict{String,Any}(string(k) => _json_safe(v) for (k, v) in env.meta),
-        "data" => data,
-        "warnings" => env.warnings,
-        "artifacts" => env.artifacts,
-    )
+function _render_fallback_text(env::Envelope)::String
     if env.error !== nothing
-        doc["error"] = env.error
-    else
-        doc["error"] = nothing
+        return sprint() do io
+            println(io, "ERROR [", env.error.code, "] (exit ", env.error.exit_code, "): ", env.error.message)
+            if env.error.fix_hint !== nothing && !isempty(env.error.fix_hint)
+                println(io, "Hint: ", env.error.fix_hint)
+            end
+        end
     end
-    return doc
+    if !isempty(env.tables)
+        return sprint() do io
+            for (idx, tp) in enumerate(env.tables)
+                idx > 1 && println(io)
+                length(env.tables) > 1 && println(io, "# ", tp.name)
+                _render_compact_text_table(io, tp)
+            end
+        end
+    end
+    return "status: $(env.status)\nop: $(env.op)\n"
 end
 
 """
-    render(env::Envelope, fmt::Symbol, out::IO)
+    render_output(env::Envelope, ctx::ExecutionContext) -> String
 
-Render the envelope. `fmt` ∈ `_VALID_FORMATS` (`:json`, `:table`, `:csv`).
-`:json` writes exactly one document + trailing newline.
-`:table` pretty-prints every table.
-`:csv` writes the first (primary) table only.
+Serialize an `Envelope` according to `ctx.format`:
+- `:json`: Envelope v2 JSON (`ctx.table_layout` columnar or rows, `ctx.wire_precision`).
+- `:ndjson`: newline-delimited JSON objects streamed per table row.
+- `:csv`: pure-Base RFC-4180 comma-separated output via `write_csv_columns`.
+- `:text`, `:latex`, `:html`: returns `env.reports[string(ctx.format)]` verbatim when
+  present, falling back to a compact plain summary otherwise.
 """
-function render(env::Envelope, fmt::Symbol, out::IO)
-    fmt = _parse_format(fmt)
-    if env.status == :error && env.error !== nothing && fmt != :json
-        # Error path for human formats: message to stderr (exit code in C012)
-        code = get(env.error, "code", "error")
-        msg = get(env.error, "message", "")
-        println(stderr, "$code: $msg")
-        return
-    end
+function render_output(env::Envelope, ctx::ExecutionContext)::String
+    fmt = ctx.format
     if fmt == :json
-        doc = _envelope_to_dict(env)
-        println(out, JSON3.write(doc))
+        return sprint() do io
+            write_envelope_json(io, env; layout = ctx.table_layout, precision = ctx.wire_precision)
+        end
+    elseif fmt == :ndjson
+        return _render_ndjson(env, ctx.wire_precision)
     elseif fmt == :csv
-        if isempty(env.tables)
-            return
+        return _render_csv(env)
+    elseif fmt in (:text, :latex, :html)
+        key = String(fmt)
+        if haskey(env.reports, key)
+            return env.reports[key]
         end
-        CSV.write(out, env.tables[1].second)
-    else  # :table
-        is_tty = out isa Base.TTY
-        fit_tty = isdefined(@__MODULE__, :_COMPACT) && _COMPACT[] && is_tty
-        for (name, df) in env.tables
-            _render_table(out, df; title=string(name), fit_tty=fit_tty)
-        end
+        return _render_fallback_text(env)
+    else
+        throw(FrdcError(
+            "usage/invalid-format",
+            "Unsupported output format ':$(fmt)'.";
+            exit_code = 2,
+            retryable = true,
+            field = "format",
+            expected = "json, ndjson, csv, text, latex, html",
+            got = string(fmt),
+        ))
     end
-    return nothing
 end

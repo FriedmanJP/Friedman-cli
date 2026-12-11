@@ -1,151 +1,580 @@
-# Envelope accumulator for agent-contract JSON/table/CSV output (P1-1)
+# Friedman-cli
+# Copyright (C) 2025-2026 Wookyung Chung <chung@friedman.jp>
+#
+# This file is part of Friedman-cli.
+# Licensed under GPL-3.0-only. See LICENSE for details.
+
+"""
+    TablePayload
+
+Columnar table payload embedded inside an Envelope v2 response.
+"""
+struct TablePayload
+    name::String
+    schema::Vector{Dict{String,String}}
+    nrows_total::Int
+    nrows_returned::Int
+    truncated::Bool
+    columns::NamedTuple
+end
+
+"""
+    ArtifactPayload
+
+Self-describing persisted file artifact (`.jld2`, `.svg`, `.png`, `.pdf`, `.html`, etc.)
+recorded inside an Envelope v2 response.
+"""
+struct ArtifactPayload
+    kind::String
+    format::String
+    path::String
+    key::Union{Nothing,String}
+    mime_type::String
+    bytes::Int
+    sha256::String
+    meta::Dict{String,Any}
+end
 
 """
     Envelope
 
-Mutable result accumulator for a single CLI invocation. Handlers feed tables
-and scalars; `render` writes exactly one document (json) or table/csv stream.
+Normative Envelope v2 output carrier for both single-operation (`mode="single"`)
+and DAG (`mode="dag"`) invocations.
 """
-Base.@kwdef mutable struct Envelope
-    schema_version::Int = 1
-    command::String = ""
-    status::Symbol = :ok
-    meta::Dict{String,Any} = Dict{String,Any}()
-    tables::Vector{Pair{Symbol,DataFrame}} = Pair{Symbol,DataFrame}[]  # ordered; first = primary
-    warnings::Vector{Dict{String,String}} = Dict{String,String}[]
-    artifacts::Vector{Dict{String,String}} = Dict{String,String}[]
-    error::Union{Nothing,Dict{String,Any}} = nothing
+struct Envelope
+    schema_version::Int
+    mode::String
+    status::String
+    op::String
+    meta::Dict{String,Any}
+    tables::Vector{TablePayload}
+    reports::Dict{String,String}
+    artifacts::Vector{ArtifactPayload}
+    nodes::Union{Nothing,Dict{String,Any}}
+    warnings::Vector{String}
+    error::Union{Nothing,FrdcError}
 end
-# `data` values are tables ONLY (envelope-v1 contract, W1/#136). The old
-# add_scalar!/scalars sibling path never gained a caller (output_kv renders a
-# metric/value table instead) and was deleted so emission cannot drift under
-# the strict schema.
 
-const _LOG_LOCK = ReentrantLock()
+function _schema_type_name(vec::AbstractVector)::String
+    T = Base.nonmissingtype(eltype(vec))
+    T <: Bool && return "bool"
+    T <: Integer && return "int64"
+    T <: AbstractFloat && return "float64"
+    T <: AbstractString && return "string"
+    T <: Dates.AbstractTime && return "date"
+    return "any"
+end
 
-add_table!(env::Envelope, name::Symbol, df::DataFrame) = (push!(env.tables, name => df); env)
-function add_warning!(env::Envelope, code::String, msg::String)
-    @lock _LOG_LOCK begin
-        push!(env.warnings, Dict("code" => code, "message" => msg))
+function _infer_table_schema(cols::NamedTuple)::Vector{Dict{String,String}}
+    out = Vector{Dict{String,String}}()
+    for (k, v) in pairs(cols)
+        push!(out, Dict{String,String}(
+            "name" => String(k),
+            "type" => _schema_type_name(v),
+        ))
     end
-    return env
+    return out
 end
 
-function _add_warning_once!(env::Envelope, code::String, msg::String)
-    @lock _LOG_LOCK begin
-        for w in env.warnings
-            get(w, "code", "") == code && get(w, "message", "") == msg && return env
+function _parse_horizon_filter(horizons)::Union{Nothing,Set{Int}}
+    horizons === nothing && return nothing
+    out = Set{Int}()
+    if horizons isa Integer
+        push!(out, Int(horizons))
+        return out
+    elseif horizons isa AbstractRange || horizons isa AbstractVector || horizons isa Tuple
+        for h in horizons
+            if h isa Integer
+                push!(out, Int(h))
+            elseif h isa AbstractString
+                p = tryparse(Int, strip(String(h)))
+                p !== nothing && push!(out, p)
+            end
         end
-        push!(env.warnings, Dict("code" => code, "message" => msg))
-    end
-    return env
-end
-
-"""
-    _cli_warn!(code, msg; color=:yellow, always_stderr=false)
-
-Emit a structured runtime warning: prints to stderr (respecting `--quiet` unless
-`always_stderr=true`) and attaches `(code, msg)` to `envelope.warnings` whenever an
-envelope is active (deduplicated). Thread-safe under `_LOG_LOCK` ([PERF-W4] #358).
-"""
-function _cli_warn!(code::String, msg::String; color::Symbol=:yellow, always_stderr::Bool=false)
-    @lock _LOG_LOCK begin
-        if always_stderr || !_QUIET[]
-            if _COLOR[]
-                printstyled(stderr, "Warning: "; bold=true, color=color)
+        return out
+    elseif horizons isa AbstractString
+        for part in split(String(horizons), ",")
+            tok = strip(part)
+            isempty(tok) && continue
+            if occursin(":", tok)
+                segs = split(tok, ":")
+                if length(segs) == 2
+                    a = tryparse(Int, strip(segs[1]))
+                    b = tryparse(Int, strip(segs[2]))
+                    if a !== nothing && b !== nothing
+                        for h in a:b; push!(out, h); end
+                    end
+                elseif length(segs) == 3
+                    a = tryparse(Int, strip(segs[1]))
+                    step = tryparse(Int, strip(segs[2]))
+                    b = tryparse(Int, strip(segs[3]))
+                    if a !== nothing && step !== nothing && step != 0 && b !== nothing
+                        for h in a:step:b; push!(out, h); end
+                    end
+                end
             else
-                print(stderr, "Warning: ")
+                p = tryparse(Int, tok)
+                p !== nothing && push!(out, p)
             end
-            println(stderr, msg)
         end
-        envelope_active() && _add_warning_once!(_ENVELOPE[], code, msg)
+        return out
+    end
+    return nothing
+end
+
+function _parse_string_filter(raw)::Union{Nothing,Set{String}}
+    raw === nothing && return nothing
+    if raw isa AbstractString
+        parts = String[strip(p) for p in split(String(raw), ",") if !isempty(strip(p))]
+        return isempty(parts) ? nothing : Set{String}(parts)
+    elseif raw isa Symbol
+        return Set{String}([String(raw)])
+    elseif raw isa AbstractVector || raw isa Tuple
+        parts = String[strip(string(x)) for x in raw if !isempty(strip(string(x)))]
+        return isempty(parts) ? nothing : Set{String}(parts)
+    end
+    return nothing
+end
+
+function _parse_select_list(select)::Union{Nothing,Vector{String}}
+    select === nothing && return nothing
+    if select isa AbstractString
+        parts = String[strip(p) for p in split(String(select), ",") if !isempty(strip(p))]
+        return isempty(parts) ? nothing : parts
+    elseif select isa Symbol
+        return String[String(select)]
+    elseif select isa AbstractVector || select isa Tuple
+        parts = String[strip(string(x)) for x in select if !isempty(strip(string(x)))]
+        return isempty(parts) ? nothing : parts
     end
     return nothing
 end
 
 """
-    validity_warning!(code, msg)
+    slice_columns(cols::NamedTuple; select=nothing, horizons=nothing, shocks=nothing, vars=nothing, max_rows=nothing, detail=:full) -> Tuple{NamedTuple, Int, Bool}
 
-Emit an **upstream-validity warning** (C047): the output is produced but a known
-upstream defect makes it not-yet-trustworthy. Unlike status/progress messages,
-a validity warning is *data about output correctness*, so it is:
-
-- printed to `stderr` **unconditionally** — never suppressed by `--quiet`
-  (contrast `_status`, which is quiet-aware); and
-- attached to the JSON envelope via [`add_warning!`] when one is active, so
-  agents reading `--format=json` see it under `warnings`.
-
-`code` is a slash-namespaced string (e.g. `"upstream/naive-honest-did"`) and the
-message should cite the upstream issue and the removal trigger. There are no
-active callers at the 0.6.7 pin (every targeted defect is fixed upstream — see
-C047); this is the reusable mechanism for the next such case.
+Apply dimension filters (`horizons`, `shocks`, `vars`), detail compaction (`:summary`),
+row caps (`max_rows`), and column projections (`select`) directly on a columnar
+`NamedTuple`. Returns `(sliced_cols, nrows_total, truncated)`.
 """
-function validity_warning!(code::String, msg::String)
-    @lock _LOG_LOCK begin
-        # stderr: bypasses _QUIET on purpose (validity ≠ status)
-        if _COLOR[]
-            printstyled(stderr, "warning: "; bold=true, color=:yellow)
-            println(stderr, code, ": ", msg)
+function slice_columns(
+    cols::NamedTuple;
+    select = nothing,
+    horizons = nothing,
+    shocks = nothing,
+    vars = nothing,
+    max_rows = nothing,
+    detail::Symbol = :full,
+)::Tuple{NamedTuple,Int,Bool}
+    cnames = collect(keys(cols))
+    isempty(cnames) && return ((;), 0, false)
+
+    nrows_total = length(getfield(cols, cnames[1]))
+    idxs = collect(1:nrows_total)
+
+    h_set = _parse_horizon_filter(horizons)
+    if h_set !== nothing && (:horizon in cnames)
+        hcol = cols.horizon
+        idxs = Int[i for i in idxs if (hcol[i] isa Integer && Int(hcol[i]) in h_set)]
+    end
+
+    s_set = _parse_string_filter(shocks)
+    if s_set !== nothing
+        scol_sym = (:shock in cnames) ? :shock : ((:shock_name in cnames) ? :shock_name : nothing)
+        if scol_sym !== nothing
+            scol = getfield(cols, scol_sym)
+            idxs = Int[i for i in idxs if string(scol[i]) in s_set]
+        end
+    end
+
+    v_set = _parse_string_filter(vars)
+    if v_set !== nothing
+        vcol_sym = (:variable in cnames) ? :variable :
+                   ((:var in cnames) ? :var :
+                   ((:response in cnames) ? :response : nothing))
+        if vcol_sym !== nothing
+            vcol = getfield(cols, vcol_sym)
+            idxs = Int[i for i in idxs if string(vcol[i]) in v_set]
+        end
+    end
+
+    truncated = false
+    if detail == :summary && max_rows === nothing && length(idxs) > 10
+        head_idx = idxs[1:5]
+        tail_idx = idxs[(end - 4):end]
+        idxs = vcat(head_idx, tail_idx)
+        truncated = true
+    end
+
+    if max_rows !== nothing
+        cap = Int(max_rows)
+        if cap >= 0 && length(idxs) > cap
+            idxs = idxs[1:cap]
+            truncated = true
+        end
+    end
+
+    sel_list = _parse_select_list(select)
+    chosen_syms = if sel_list !== nothing
+        avail_strs = String[String(s) for s in cnames]
+        matched = Symbol[]
+        for req in sel_list
+            pos = findfirst(==(req), avail_strs)
+            if pos === nothing
+                throw(FrdcError(
+                    "usage/unknown-column",
+                    "Requested column '$(req)' not found in table.";
+                    exit_code = 2,
+                    retryable = true,
+                    field = "select",
+                    expected = join(avail_strs, ", "),
+                    got = req,
+                ))
+            end
+            push!(matched, cnames[pos])
+        end
+        matched
+    else
+        cnames
+    end
+
+    sliced_vecs = Tuple(getfield(cols, s)[idxs] for s in chosen_syms)
+    return (NamedTuple{Tuple(chosen_syms)}(sliced_vecs), nrows_total, truncated)
+end
+
+function _build_envelope_meta(
+    ctx::ExecutionContext;
+    repro_manifest::Union{Nothing,Dict{String,Any}} = nothing,
+)::Dict{String,Any}
+    seed_val = ctx.seed <= UInt64(typemax(Int64)) ? Int64(ctx.seed) : ctx.seed
+    meta = Dict{String,Any}(
+        "cli_version" => FRDC_VERSION,
+        "mems_version" => MEMS_VERSION,
+        "julia_version" => string(VERSION),
+        "request_id" => ctx.request_id,
+        "elapsed_ms" => elapsed_ms(ctx),
+        "seed" => seed_val,
+        "table_layout" => string(ctx.table_layout),
+        "detail" => string(ctx.detail),
+        "wire_precision" => ctx.wire_precision === nothing ? "exact" : ctx.wire_precision,
+    )
+    if repro_manifest !== nothing && !isempty(repro_manifest)
+        meta["repro_manifest"] = repro_manifest
+    end
+    return meta
+end
+
+"""
+    ok_envelope(op::String, obj, ctx::ExecutionContext; ...) -> Envelope
+
+Build a normative Envelope v2 (`status="ok"`, `mode="single"`) from a result object,
+applying tabular extraction, slicing, and reproducibility manifest attachment.
+"""
+function ok_envelope(
+    op::String,
+    obj,
+    ctx::ExecutionContext;
+    reports::AbstractDict{<:AbstractString,<:AbstractString} = Dict{String,String}(),
+    artifacts::AbstractVector{ArtifactPayload} = ArtifactPayload[],
+    warnings::AbstractVector{<:AbstractString} = String[],
+    view = nothing,
+    select = nothing,
+    horizons = nothing,
+    shocks = nothing,
+    vars = nothing,
+    max_rows = nothing,
+    repro_manifest = nothing,
+)::Envelope
+    views = extract_tables(obj; view = view)
+    tables = TablePayload[]
+    for v in views
+        sliced, n_tot, trunc = slice_columns(
+            v.columns;
+            select = select,
+            horizons = horizons,
+            shocks = shocks,
+            vars = vars,
+            max_rows = max_rows,
+            detail = ctx.detail,
+        )
+        n_ret = isempty(sliced) ? 0 : length(first(values(sliced)))
+        push!(tables, TablePayload(
+            v.name,
+            _infer_table_schema(sliced),
+            n_tot,
+            n_ret,
+            trunc,
+            sliced,
+        ))
+    end
+
+    eff_manifest = if repro_manifest isa AbstractDict
+        Dict{String,Any}(string(k) => v for (k, v) in repro_manifest)
+    elseif repro_manifest !== nothing
+        manifest_to_dict(repro_manifest)
+    elseif obj !== nothing && hasmethod(MEM.has_manifest, Tuple{typeof(obj)})
+        try
+            MEM.has_manifest(obj) ? manifest_to_dict(MEM.manifest(obj)) : nothing
+        catch
+            nothing
+        end
+    else
+        nothing
+    end
+
+    meta = _build_envelope_meta(ctx; repro_manifest = eff_manifest)
+    rep_dict = Dict{String,String}(String(k) => String(v) for (k, v) in reports)
+    art_vec = ArtifactPayload[a for a in artifacts]
+    warn_vec = String[String(w) for w in warnings]
+
+    return Envelope(
+        2,
+        "single",
+        "ok",
+        op,
+        meta,
+        tables,
+        rep_dict,
+        art_vec,
+        nothing,
+        warn_vec,
+        nothing,
+    )
+end
+
+"""
+    error_envelope(op::String, err::FrdcError, ctx::ExecutionContext; mode="single", warnings=String[]) -> Envelope
+
+Build a normative Envelope v2 (`status="error"`) carrying structured self-healing error metadata.
+"""
+function error_envelope(
+    op::String,
+    err::FrdcError,
+    ctx::ExecutionContext;
+    mode::String = "single",
+    warnings::AbstractVector{<:AbstractString} = String[],
+)::Envelope
+    meta = _build_envelope_meta(ctx)
+    nodes_val = mode == "dag" ? Dict{String,Any}() : nothing
+    return Envelope(
+        2,
+        mode,
+        "error",
+        op,
+        meta,
+        TablePayload[],
+        Dict{String,String}(),
+        ArtifactPayload[],
+        nodes_val,
+        String[String(w) for w in warnings],
+        err,
+    )
+end
+
+function _write_json_string(io::IO, s::AbstractString)::Nothing
+    write(io, '"')
+    for c in String(s)
+        if c == '"'
+            write(io, "\\\"")
+        elseif c == '\\'
+            write(io, "\\\\")
+        elseif c == '\b'
+            write(io, "\\b")
+        elseif c == '\f'
+            write(io, "\\f")
+        elseif c == '\n'
+            write(io, "\\n")
+        elseif c == '\r'
+            write(io, "\\r")
+        elseif c == '\t'
+            write(io, "\\t")
+        elseif UInt32(c) < 0x20
+            Printf.@printf(io, "\\u%04x", UInt32(c))
         else
-            println(stderr, "warning: ", code, ": ", msg)
+            write(io, c)
         end
-        envelope_active() && _add_warning_once!(_ENVELOPE[], code, msg)
+    end
+    write(io, '"')
+    return nothing
+end
+
+function _format_rounded_json_float(xf::Float64, precision::Int)::String
+    s = Printf.format(Printf.Format("%.$(precision)f"), xf)
+    if precision > 0 && occursin('.', s)
+        s = rstrip(s, '0')
+        if endswith(s, '.')
+            s = s[1:prevind(s, lastindex(s))]
+        end
+    end
+    if s == "-0"
+        return "0"
+    end
+    return s
+end
+
+"""
+    write_json_value(io::IO, val; precision::Union{Nothing,Int}=nothing) -> Nothing
+
+RFC-8259 compliant streaming JSON writer emitting `"NaN"`, `"Inf"`, and `"-Inf"`
+for non-finite `AbstractFloat` values, `null` for `missing`/`nothing`, and optional
+decimal precision formatting when `precision` is specified.
+"""
+function write_json_value(io::IO, val; precision::Union{Nothing,Int} = nothing)::Nothing
+    if val === nothing || val isa Missing
+        write(io, "null")
+    elseif val isa Bool
+        write(io, val ? "true" : "false")
+    elseif val isa Integer
+        print(io, val)
+    elseif val isa AbstractFloat
+        if isnan(val)
+            write(io, "\"NaN\"")
+        elseif isinf(val)
+            write(io, val > 0 ? "\"Inf\"" : "\"-Inf\"")
+        else
+            xf = Float64(val)
+            xf == 0.0 && (xf = 0.0)
+            if precision !== nothing && 0 <= precision <= 16 && abs(xf) < 1.0e15
+                write(io, _format_rounded_json_float(xf, precision))
+            else
+                print(io, xf)
+            end
+        end
+    elseif val isa AbstractString
+        _write_json_string(io, val)
+    elseif val isa Symbol
+        _write_json_string(io, String(val))
+    elseif val isa Dates.AbstractTime || val isa VersionNumber
+        _write_json_string(io, string(val))
+    elseif val isa FrdcError
+        write_json_value(io, error_to_dict(val); precision = precision)
+    elseif val isa ArtifactPayload
+        write(io, "{\"kind\":")
+        _write_json_string(io, val.kind)
+        write(io, ",\"format\":")
+        _write_json_string(io, val.format)
+        write(io, ",\"path\":")
+        _write_json_string(io, val.path)
+        write(io, ",\"key\":")
+        write_json_value(io, val.key; precision = precision)
+        write(io, ",\"mime_type\":")
+        _write_json_string(io, val.mime_type)
+        write(io, ",\"bytes\":")
+        print(io, val.bytes)
+        write(io, ",\"sha256\":")
+        _write_json_string(io, val.sha256)
+        write(io, ",\"meta\":")
+        write_json_value(io, val.meta; precision = precision)
+        write(io, '}')
+    elseif val isa TablePayload
+        write_table_json(io, val; layout = :columnar, precision = precision)
+    elseif val isa Envelope
+        write_envelope_json(io, val; layout = :columnar, precision = precision)
+    elseif val isa AbstractVector || val isa Tuple
+        write(io, '[')
+        first_el = true
+        for el in val
+            first_el || write(io, ',')
+            first_el = false
+            write_json_value(io, el; precision = precision)
+        end
+        write(io, ']')
+    elseif val isa AbstractDict
+        write(io, '{')
+        ks = sort!(collect(keys(val)); by = string)
+        for (i, k) in enumerate(ks)
+            i > 1 && write(io, ',')
+            _write_json_string(io, string(k))
+            write(io, ':')
+            write_json_value(io, val[k]; precision = precision)
+        end
+        write(io, '}')
+    elseif val isa NamedTuple
+        write(io, '{')
+        for (i, k) in enumerate(keys(val))
+            i > 1 && write(io, ',')
+            _write_json_string(io, String(k))
+            write(io, ':')
+            write_json_value(io, getfield(val, k); precision = precision)
+        end
+        write(io, '}')
+    else
+        _write_json_string(io, string(val))
     end
     return nothing
 end
-add_artifact!(env::Envelope, kind::String, path::String) =
-    (push!(env.artifacts, Dict("kind" => kind, "path" => path)); env)
 
-"""
-    _add_artifact_once!(env, kind, path) → Envelope
-
-Register `(kind, path)` in `env.artifacts` without duplicating an already
-recorded path (upgrading generic `"file"` to a specific handle role such as
-`"model"`, `"result"`, or `"data"`). Strictly conforms to `envelope-v1.json`
-(`{"kind": string, "path": string}` with no extra keys).
-"""
-function _add_artifact_once!(env::Envelope, kind::String, path::String)
-    isempty(path) && return env
-    for a in env.artifacts
-        if get(a, "path", "") == path
-            if get(a, "kind", "") == "file" && kind != "file"
-                a["kind"] = kind
+function write_table_json(
+    io::IO,
+    tp::TablePayload;
+    layout::Symbol = :columnar,
+    precision::Union{Nothing,Int} = nothing,
+)::Nothing
+    eff_layout = layout == :rows ? :rows : :columnar
+    write(io, "{\"name\":")
+    _write_json_string(io, tp.name)
+    write(io, ",\"layout\":")
+    _write_json_string(io, String(eff_layout))
+    write(io, ",\"schema\":")
+    write_json_value(io, tp.schema; precision = precision)
+    write(io, ",\"nrows_total\":")
+    print(io, tp.nrows_total)
+    write(io, ",\"nrows_returned\":")
+    print(io, tp.nrows_returned)
+    write(io, ",\"truncated\":")
+    write(io, tp.truncated ? "true" : "false")
+    if eff_layout == :rows
+        write(io, ",\"rows\":[")
+        cnames = keys(tp.columns)
+        for r in 1:tp.nrows_returned
+            r > 1 && write(io, ',')
+            write(io, '[')
+            for (j, c) in enumerate(cnames)
+                j > 1 && write(io, ',')
+                write_json_value(io, getfield(tp.columns, c)[r]; precision = precision)
             end
-            return env
+            write(io, ']')
         end
+        write(io, ']')
+    else
+        write(io, ",\"columns\":")
+        write_json_value(io, tp.columns; precision = precision)
     end
-    return add_artifact!(env, kind, path)
+    write(io, '}')
+    return nothing
 end
 
-function set_error!(env::Envelope, code::String, msg::String; hint::String="")
-    env.status = :error
-    # exit_code is derived from the code prefix by the SAME function that maps
-    # the process exit (W2/#137) — envelope and exit status cannot disagree.
-    # An empty hint is omitted, not serialized as "".
-    err = Dict{String,Any}("code" => code, "message" => msg,
-                           "exit_code" => exit_class(code))
-    isempty(hint) || (err["hint"] = hint)
-    env.error = err
-    env
+function write_envelope_json(
+    io::IO,
+    env::Envelope;
+    layout::Symbol = :columnar,
+    precision::Union{Nothing,Int} = nothing,
+)::Nothing
+    write(io, "{\"schema_version\":")
+    print(io, env.schema_version)
+    write(io, ",\"mode\":")
+    _write_json_string(io, env.mode)
+    write(io, ",\"status\":")
+    _write_json_string(io, env.status)
+    write(io, ",\"op\":")
+    _write_json_string(io, env.op)
+    write(io, ",\"meta\":")
+    write_json_value(io, env.meta; precision = precision)
+    write(io, ",\"tables\":[")
+    for (i, tp) in enumerate(env.tables)
+        i > 1 && write(io, ',')
+        write_table_json(io, tp; layout = layout, precision = precision)
+    end
+    write(io, "],\"reports\":")
+    write_json_value(io, env.reports; precision = precision)
+    write(io, ",\"artifacts\":")
+    write_json_value(io, env.artifacts; precision = precision)
+    write(io, ",\"nodes\":")
+    write_json_value(io, env.nodes; precision = precision)
+    write(io, ",\"warnings\":")
+    write_json_value(io, env.warnings; precision = precision)
+    write(io, ",\"error\":")
+    write_json_value(io, env.error; precision = precision)
+    write(io, '}')
+    return nothing
 end
-
-# One-shot latch: has THIS invocation already rendered an envelope to stdout?
-# Set by dispatch_leaf at both render sites, reset by run_cli at entry; the
-# run_cli usage-error net (W2/#137) checks it so an error can never produce two
-# envelopes (dispatch_leaf renders-then-rethrows on handler errors).
-const _ENVELOPE_EMITTED = Ref{Bool}(false)
-
-# JSON-safe value mapping (F20): non-finite floats → strings, never silent null
-_json_safe(x) = x
-_json_safe(x::AbstractFloat) = isfinite(x) ? x : string(x)   # "NaN"/"Inf"/"-Inf"
-_json_safe(v::Union{Vector{Int},Vector{Int64},Vector{Bool},Vector{String}}) = v
-_json_safe(v::Vector{Float64}) = all(isfinite, v) ? v : Any[_json_safe(x) for x in v]
-_json_safe(x::AbstractVector) = map(_json_safe, x)
-_json_safe(x::AbstractDict) = Dict(string(k) => _json_safe(v) for (k, v) in x)
-_json_safe(x::Symbol) = string(x)
-_json_safe(x::Nothing) = nothing
-_json_safe(x::Missing) = nothing
-
-# Active envelope context (wired in C010)
-const _ENVELOPE = Ref{Union{Nothing,Envelope}}(nothing)
-envelope_active() = _ENVELOPE[] !== nothing

@@ -1,0 +1,329 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://friedmanjp.github.io/Friedman-cli/schema/envelope-v2.json",
+  "title": "Friedman-cli Result Envelope v2",
+  "description": "Normative JSON stdout contract for Friedman-cli single-operation and DAG invocations. Non-finite IEEE-754 floats serialize strictly as \"NaN\", \"Inf\", or \"-Inf\"; missing and nothing values serialize as null.",
+  "type": "object",
+  "required": [
+    "schema_version",
+    "mode",
+    "status",
+    "op",
+    "meta",
+    "tables",
+    "reports",
+    "artifacts",
+    "nodes",
+    "warnings",
+    "error"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "schema_version": {
+      "const": 2
+    },
+    "mode": {
+      "type": "string",
+      "enum": ["single", "dag"]
+    },
+    "status": {
+      "type": "string",
+      "enum": ["ok", "partial", "error"]
+    },
+    "op": {
+      "type": "string"
+    },
+    "meta": {
+      "$ref": "#/$defs/Meta"
+    },
+    "tables": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/TablePayload"
+      }
+    },
+    "reports": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "string"
+      }
+    },
+    "artifacts": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/ArtifactPayload"
+      }
+    },
+    "nodes": {
+      "oneOf": [
+        { "type": "null" },
+        {
+          "type": "object",
+          "additionalProperties": {
+            "$ref": "#/$defs/DagNodeResult"
+          }
+        }
+      ]
+    },
+    "warnings": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "error": {
+      "oneOf": [
+        { "type": "null" },
+        { "$ref": "#/$defs/ErrorPayload" }
+      ]
+    }
+  },
+  "allOf": [
+    {
+      "if": { "properties": { "mode": { "const": "single" } } },
+      "then": { "properties": { "nodes": { "type": "null" } } }
+    },
+    {
+      "if": { "properties": { "mode": { "const": "dag" } } },
+      "then": { "properties": { "nodes": { "type": "object" } } }
+    },
+    {
+      "if": { "properties": { "status": { "const": "ok" } } },
+      "then": { "properties": { "error": { "type": "null" } } }
+    },
+    {
+      "if": { "properties": { "status": { "const": "error" } } },
+      "then": { "properties": { "error": { "type": "object" } } }
+    }
+  ],
+  "$defs": {
+    "ScalarCell": {
+      "type": ["number", "string", "boolean", "null"]
+    },
+    "Meta": {
+      "type": "object",
+      "required": [
+        "cli_version",
+        "mems_version",
+        "julia_version",
+        "elapsed_ms"
+      ],
+      "additionalProperties": true,
+      "properties": {
+        "cli_version": { "type": "string" },
+        "mems_version": { "type": "string" },
+        "julia_version": { "type": "string" },
+        "request_id": { "type": ["string", "null"] },
+        "elapsed_ms": { "type": "number", "minimum": 0 },
+        "seed": { "type": ["integer", "null"] },
+        "table_layout": { "type": "string", "enum": ["columnar", "rows"] },
+        "detail": { "type": "string", "enum": ["full", "summary"] },
+        "wire_precision": {
+          "oneOf": [
+            { "const": "exact" },
+            { "type": "integer", "minimum": 0, "maximum": 16 }
+          ]
+        },
+        "repro_manifest": {
+          "oneOf": [
+            { "type": "null" },
+            { "$ref": "#/$defs/ReproManifest" }
+          ]
+        }
+      }
+    },
+    "ReproManifest": {
+      "type": "object",
+      "description": "JSON projection of MacroEconometricModels.ReproManifest.",
+      "additionalProperties": true,
+      "properties": {
+        "seed": { "type": ["integer", "null"] },
+        "rng_type": { "type": "string" },
+        "n_threads": { "type": "integer", "minimum": 0 },
+        "blas_config": { "type": "string" },
+        "blas_threads": { "type": "integer", "minimum": 0 },
+        "julia_version": { "type": "string" },
+        "package_version": { "type": "string" },
+        "dependency_versions": {
+          "type": "object",
+          "additionalProperties": { "type": "string" }
+        },
+        "os": { "type": "string" },
+        "machine": { "type": "string" },
+        "timestamp": { "type": "string" },
+        "git_sha": { "type": "string" },
+        "git_dirty": { "type": "boolean" },
+        "data_sha256": { "type": ["string", "null"] },
+        "spec_sha256": { "type": ["string", "null"] },
+        "settings": { "type": "object", "additionalProperties": true }
+      }
+    },
+    "ColumnSchema": {
+      "type": "object",
+      "required": ["name", "type"],
+      "additionalProperties": false,
+      "properties": {
+        "name": { "type": "string" },
+        "type": {
+          "type": "string",
+          "enum": ["float64", "int64", "bool", "string", "date", "any"]
+        }
+      }
+    },
+    "TablePayload": {
+      "type": "object",
+      "required": [
+        "name",
+        "layout",
+        "schema",
+        "nrows_total",
+        "nrows_returned",
+        "truncated"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "name": { "type": "string", "minLength": 1 },
+        "layout": { "type": "string", "enum": ["columnar", "rows"] },
+        "schema": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/ColumnSchema" }
+        },
+        "nrows_total": { "type": "integer", "minimum": 0 },
+        "nrows_returned": { "type": "integer", "minimum": 0 },
+        "truncated": { "type": "boolean" },
+        "columns": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "array",
+            "items": { "$ref": "#/$defs/ScalarCell" }
+          }
+        },
+        "rows": {
+          "type": "array",
+          "items": {
+            "type": "array",
+            "items": { "$ref": "#/$defs/ScalarCell" }
+          }
+        }
+      },
+      "oneOf": [
+        {
+          "properties": { "layout": { "const": "columnar" } },
+          "required": ["columns"]
+        },
+        {
+          "properties": { "layout": { "const": "rows" } },
+          "required": ["rows"]
+        }
+      ]
+    },
+    "ArtifactPayload": {
+      "type": "object",
+      "required": [
+        "kind",
+        "format",
+        "path",
+        "key",
+        "mime_type",
+        "bytes",
+        "sha256",
+        "meta"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "kind": {
+          "type": "string",
+          "enum": ["data", "model", "result", "bundle", "plot", "report", "export"]
+        },
+        "format": {
+          "type": "string",
+          "enum": ["jld2", "svg", "png", "pdf", "html", "csv", "tex", "txt", "json"]
+        },
+        "path": { "type": "string", "minLength": 1 },
+        "key": { "type": ["string", "null"] },
+        "mime_type": { "type": "string", "minLength": 1 },
+        "bytes": { "type": "integer", "minimum": 0 },
+        "sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+        "meta": {
+          "type": "object",
+          "additionalProperties": true
+        }
+      }
+    },
+    "DagNodeResult": {
+      "type": "object",
+      "required": ["op", "status"],
+      "additionalProperties": true,
+      "properties": {
+        "op": { "type": "string" },
+        "status": { "type": "string", "enum": ["ok", "error", "skipped"] },
+        "elapsed_ms": { "type": "number", "minimum": 0 },
+        "emitted": { "type": "boolean" },
+        "tables": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/TablePayload" }
+        },
+        "reports": {
+          "type": "object",
+          "additionalProperties": { "type": "string" }
+        },
+        "artifacts": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/ArtifactPayload" }
+        },
+        "warnings": {
+          "type": "array",
+          "items": { "type": "string" }
+        },
+        "error": {
+          "oneOf": [
+            { "type": "null" },
+            { "$ref": "#/$defs/ErrorPayload" }
+          ]
+        }
+      }
+    },
+    "JsonPatchOp": {
+      "type": "object",
+      "required": ["op", "path"],
+      "additionalProperties": false,
+      "properties": {
+        "op": { "type": "string", "enum": ["add", "remove", "replace"] },
+        "path": { "type": "string" },
+        "value": {}
+      }
+    },
+    "ErrorPayload": {
+      "type": "object",
+      "required": ["code", "exit_code", "message", "retryable"],
+      "additionalProperties": false,
+      "properties": {
+        "code": {
+          "type": "string",
+          "pattern": "^(internal|usage|data|spec|model|env)/[a-z0-9][a-z0-9-]*$"
+        },
+        "exit_code": {
+          "type": "integer",
+          "enum": [1, 2, 3, 4, 5, 6]
+        },
+        "message": { "type": "string" },
+        "retryable": { "type": "boolean" },
+        "mems_exception": { "type": ["string", "null"] },
+        "field": { "type": ["string", "null"] },
+        "expected": { "type": ["string", "null"] },
+        "got": { "type": ["string", "null"] },
+        "fix_hint": { "type": ["string", "null"] },
+        "suggested_patch": {
+          "oneOf": [
+            { "type": "null" },
+            {
+              "type": "array",
+              "items": { "$ref": "#/$defs/JsonPatchOp" }
+            }
+          ]
+        },
+        "schema_ref": { "type": ["string", "null"] }
+      }
+    }
+  }
+}

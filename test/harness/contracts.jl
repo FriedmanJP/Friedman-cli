@@ -1,0 +1,329 @@
+# Friedman-cli
+# Copyright (C) 2025-2026 Wookyung Chung <chung@friedman.jp>
+#
+# This file is part of Friedman-cli.
+# Licensed under GPL-3.0-only. See LICENSE for details.
+
+"""
+Reusable verification contract harnesses for Envelope v2 JSON, `report()` byte parity,
+zero-`DataFrame` `Tables.jl` streaming, pure JLD2 v2 round-trips, headless plot export,
+and self-healing structured error payloads.
+"""
+module TestContracts
+
+using Test
+using JSON3
+using Tables
+using MacroEconometricModels
+using Friedman
+
+export assert_envelope_v2,
+       assert_report_parity,
+       assert_tables_stream,
+       assert_jld2_roundtrip,
+       assert_plot_export,
+       assert_error_self_healing
+
+const _MEM = MacroEconometricModels
+
+const _REQUIRED_ENV_KEYS = Set{String}([
+    "schema_version",
+    "mode",
+    "status",
+    "op",
+    "meta",
+    "tables",
+    "reports",
+    "artifacts",
+    "nodes",
+    "warnings",
+    "error",
+])
+
+const _ERROR_CODE_RE = r"^(internal|usage|data|spec|model|env)/[a-z0-9][a-z0-9-]*$"
+const _SHA256_RE = r"^[0-9a-f]{64}$"
+const _PNG_MAGIC = UInt8[0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]
+
+function _to_str_dict(x)::Dict{String,Any}
+    if x isa AbstractString
+        return _to_str_dict(JSON3.read(String(x)))
+    end
+    d = Dict{String,Any}()
+    for (k, v) in pairs(x)
+        d[string(k)] = v
+    end
+    return d
+end
+
+function _normalize_newlines(s::AbstractString)::String
+    return replace(String(s), "\r\n" => "\n")
+end
+
+"""
+    assert_error_self_healing(err_dict; expected_exit=nothing)
+
+Assert that an `ErrorPayload` dictionary (or `FrdcError`) conforms to `schema/envelope-v2.json`
+with canonical namespaced code, deterministic exit code in `1:6`, boolean `retryable`,
+and non-empty machine-actionable message.
+"""
+function assert_error_self_healing(err_dict; expected_exit::Union{Nothing,Int} = nothing)
+    d = err_dict isa Friedman.FrdcError ? Friedman.error_to_dict(err_dict) : _to_str_dict(err_dict)
+    @test haskey(d, "code") && d["code"] isa AbstractString
+    @test occursin(_ERROR_CODE_RE, String(d["code"]))
+    @test haskey(d, "exit_code") && d["exit_code"] isa Integer
+    @test Int(d["exit_code"]) in 1:6
+    if expected_exit !== nothing
+        @test Int(d["exit_code"]) == expected_exit
+    end
+    @test haskey(d, "message") && d["message"] isa AbstractString && !isempty(strip(String(d["message"])))
+    @test haskey(d, "retryable") && d["retryable"] isa Bool
+    if haskey(d, "fix_hint") && d["fix_hint"] !== nothing
+        @test d["fix_hint"] isa AbstractString && !isempty(strip(String(d["fix_hint"])))
+    end
+    return d
+end
+
+"""
+    assert_envelope_v2(json_obj) -> Dict{String,Any}
+
+Validate a JSON string or parsed JSON dictionary against the Envelope v2 contract
+defined in `schema/envelope-v2.json`.
+"""
+function assert_envelope_v2(json_obj)::Dict{String,Any}
+    env = _to_str_dict(json_obj)
+    @test Set(keys(env)) == _REQUIRED_ENV_KEYS
+    @test env["schema_version"] == 2
+    @test env["mode"] in ("single", "dag")
+    @test env["status"] in ("ok", "partial", "error")
+    @test env["op"] isa AbstractString
+
+    meta = _to_str_dict(env["meta"])
+    @test haskey(meta, "cli_version") && meta["cli_version"] isa AbstractString
+    @test haskey(meta, "mems_version") && meta["mems_version"] isa AbstractString
+    @test haskey(meta, "julia_version") && meta["julia_version"] isa AbstractString
+    @test haskey(meta, "elapsed_ms") && meta["elapsed_ms"] isa Real && Float64(meta["elapsed_ms"]) >= 0.0
+
+    @test env["tables"] isa AbstractVector
+    for raw_t in env["tables"]
+        t = _to_str_dict(raw_t)
+        @test haskey(t, "name") && !isempty(String(t["name"]))
+        @test haskey(t, "layout") && t["layout"] in ("columnar", "rows")
+        @test haskey(t, "schema") && t["schema"] isa AbstractVector
+        @test haskey(t, "nrows_total") && Int(t["nrows_total"]) >= 0
+        @test haskey(t, "nrows_returned") && Int(t["nrows_returned"]) >= 0
+        @test haskey(t, "truncated") && t["truncated"] isa Bool
+        if t["layout"] == "columnar"
+            @test haskey(t, "columns") && t["columns"] isa AbstractDict
+        else
+            @test haskey(t, "rows") && t["rows"] isa AbstractVector
+        end
+    end
+
+    @test env["reports"] isa AbstractDict
+    @test env["artifacts"] isa AbstractVector
+    for raw_a in env["artifacts"]
+        a = _to_str_dict(raw_a)
+        @test haskey(a, "kind") && a["kind"] in ("data", "model", "result", "bundle", "plot", "report", "export")
+        @test haskey(a, "format") && a["format"] in ("jld2", "svg", "png", "pdf", "html", "csv", "tex", "txt", "json")
+        @test haskey(a, "path") && !isempty(String(a["path"]))
+        @test haskey(a, "mime_type") && !isempty(String(a["mime_type"]))
+        @test haskey(a, "bytes") && Int(a["bytes"]) >= 0
+        @test haskey(a, "sha256") && occursin(_SHA256_RE, String(a["sha256"]))
+        @test haskey(a, "meta") && a["meta"] isa AbstractDict
+    end
+
+    @test env["warnings"] isa AbstractVector
+    if env["mode"] == "single"
+        @test env["nodes"] === nothing
+    else
+        @test env["nodes"] isa AbstractDict
+    end
+    if env["status"] == "ok"
+        @test env["error"] === nothing
+    elseif env["status"] == "error"
+        @test env["error"] !== nothing
+        assert_error_self_healing(env["error"])
+    end
+
+    return env
+end
+
+"""
+    assert_report_parity(obj, cli_text; backend=:text)
+
+Assert byte-for-byte equality (modulo CRLF normalization) between `cli_text` and
+direct `MacroEconometricModels.with_display_backend(backend)` + `report(io, obj)`.
+"""
+function assert_report_parity(obj, cli_text::AbstractString; backend::Symbol = :text)
+    ref_text = _MEM.with_display_backend(backend) do
+        sprint() do io
+            _MEM.report(io, obj)
+        end
+    end
+    norm_cli = _normalize_newlines(cli_text)
+    norm_ref = _normalize_newlines(ref_text)
+    @test !isempty(norm_ref)
+    @test norm_cli == norm_ref
+    return norm_ref
+end
+
+function _cells_equivalent(ref_val, wire_val)::Bool
+    if ref_val === nothing || ref_val isa Missing
+        return wire_val === nothing || wire_val isa Missing
+    elseif ref_val isa AbstractFloat
+        if isnan(ref_val)
+            return wire_val == "NaN" || (wire_val isa AbstractFloat && isnan(wire_val))
+        elseif isinf(ref_val)
+            expected = ref_val > 0 ? "Inf" : "-Inf"
+            return wire_val == expected || (wire_val isa AbstractFloat && wire_val == ref_val)
+        elseif wire_val isa Real
+            return isapprox(Float64(ref_val), Float64(wire_val); rtol = 1e-12, atol = 1e-12)
+        end
+        return false
+    elseif ref_val isa Symbol
+        return string(ref_val) == string(wire_val)
+    end
+    return isequal(ref_val, wire_val) || string(ref_val) == string(wire_val)
+end
+
+"""
+    assert_tables_stream(obj, envelope_tables)
+
+Verify that `envelope_tables` faithfully stream `Tables.columntable(obj)` column names,
+row counts, and cell values (including lossless `"NaN"`/`"Inf"`/`"-Inf"` float encoding
+and `null` for `missing`).
+"""
+function assert_tables_stream(obj, envelope_tables)
+    @test envelope_tables isa AbstractVector
+    @test !isempty(envelope_tables)
+    first_tbl = envelope_tables[1]
+
+    if Tables.istable(obj)
+        ct = Tables.columntable(obj)
+        ref_cols = keys(ct)
+        ref_nrows = isempty(ref_cols) ? 0 : length(first(values(ct)))
+
+        if first_tbl isa Friedman.TablePayload
+            @test first_tbl.nrows_total == ref_nrows
+            @test collect(keys(first_tbl.columns)) == collect(ref_cols)
+            for c in ref_cols
+                ref_vec = getfield(ct, c)
+                got_vec = getfield(first_tbl.columns, c)
+                for i in 1:first_tbl.nrows_returned
+                    @test _cells_equivalent(ref_vec[i], got_vec[i])
+                end
+            end
+        else
+            td = _to_str_dict(first_tbl)
+            @test Int(td["nrows_total"]) == ref_nrows
+            schema_names = String[String(s["name"]) for s in td["schema"]]
+            @test schema_names == String[String(c) for c in ref_cols]
+            nret = Int(td["nrows_returned"])
+            if td["layout"] == "columnar"
+                cols_d = _to_str_dict(td["columns"])
+                for c in ref_cols
+                    ref_vec = getfield(ct, c)
+                    got_vec = cols_d[String(c)]
+                    @test length(got_vec) == nret
+                    for i in 1:nret
+                        @test _cells_equivalent(ref_vec[i], got_vec[i])
+                    end
+                end
+            else
+                rows_v = td["rows"]
+                @test length(rows_v) == nret
+                for i in 1:nret
+                    for (j, c) in enumerate(ref_cols)
+                        @test _cells_equivalent(getfield(ct, c)[i], rows_v[i][j])
+                    end
+                end
+            end
+        end
+    else
+        if first_tbl isa Friedman.TablePayload
+            @test !isempty(first_tbl.schema)
+            @test first_tbl.nrows_returned >= 0
+        else
+            td = _to_str_dict(first_tbl)
+            @test !isempty(td["schema"])
+        end
+    end
+    return true
+end
+
+"""
+    assert_jld2_roundtrip(obj, tmpdir)
+
+Persist `obj` to a temporary `.jld2` archive via `Friedman.save_handle`, inspect its
+O(1) header via `Friedman.inspect_handle`, reload via `Friedman.load_handle` with
+SHA-256 verification, and assert type and report/table fidelity.
+"""
+function assert_jld2_roundtrip(obj, tmpdir::AbstractString)
+    ctx = Friedman.ExecutionContext(; cwd = String(tmpdir), data_root = String(tmpdir))
+    fname = "roundtrip_$(string(nameof(typeof(obj)))).jld2"
+    art = Friedman.save_handle(obj, fname; ctx = ctx)
+    @test art.format == "jld2"
+    @test art.bytes > 0
+    @test occursin(_SHA256_RE, art.sha256)
+    @test art.meta["format_version"] == 2
+    @test isfile(art.path)
+
+    info = Friedman.inspect_handle(fname; ctx = ctx)
+    @test info["format_version"] == 2
+    @test info["type"] == string(nameof(typeof(obj)))
+
+    reloaded = Friedman.load_handle(fname; ctx = ctx, verify_integrity = true, cache = nothing)
+    @test typeof(reloaded) == typeof(obj)
+    if hasmethod(_MEM.report, Tuple{IO,typeof(obj)})
+        orig_rep, _ = Friedman.render_report(obj; backend = :text)
+        rel_rep, _ = Friedman.render_report(reloaded; backend = :text)
+        @test _normalize_newlines(rel_rep) == _normalize_newlines(orig_rep)
+    end
+    return reloaded
+end
+
+"""
+    assert_plot_export(obj, tmpdir; formats=(:svg, :png, :pdf, :html)) -> Dict{Symbol,Friedman.ArtifactPayload}
+
+Export `obj` headlessly via `Friedman.export_plot` across all requested formats and
+validate file existence, SHA-256 digests, and binary/XML/HTML headers.
+"""
+function assert_plot_export(
+    obj,
+    tmpdir::AbstractString;
+    formats::Tuple = (:svg, :png, :pdf, :html),
+)::Dict{Symbol,Friedman.ArtifactPayload}
+    ctx = Friedman.ExecutionContext(; cwd = String(tmpdir), data_root = String(tmpdir))
+    out = Dict{Symbol,Friedman.ArtifactPayload}()
+    for fmt in formats
+        ext = string(fmt)
+        art = Friedman.export_plot(obj, "figure.$(ext)"; ctx = ctx)
+        @test art.kind == "plot"
+        @test art.format == ext
+        @test art.bytes > 0
+        @test occursin(_SHA256_RE, art.sha256)
+        @test isfile(art.path)
+
+        raw = read(art.path)
+        if fmt === :svg
+            s = String(raw)
+            @test occursin("<svg", s)
+            @test occursin("</svg>", s)
+        elseif fmt === :png
+            @test length(raw) >= 24
+            @test raw[1:8] == _PNG_MAGIC
+            @test get(art.meta, "width", 0) > 0
+            @test get(art.meta, "height", 0) > 0
+        elseif fmt === :pdf
+            @test length(raw) >= 7
+            @test startswith(String(raw[1:7]), "%PDF-1.")
+        elseif fmt === :html
+            s = String(raw)
+            @test occursin("<!DOCTYPE html>", s) || occursin("<html", s)
+        end
+        out[fmt] = art
+    end
+    return out
+end
+
+end # module TestContracts
