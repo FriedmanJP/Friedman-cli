@@ -1,0 +1,931 @@
+/*
+ * Friedman-cli
+ * Copyright (C) 2025-2026 Wookyung Chung <chung@friedman.jp>
+ *
+ * This file is part of Friedman-cli.
+ * Licensed under GPL-3.0-only. See LICENSE for details.
+ */
+
+#if defined(__APPLE__)
+#  ifndef _DARWIN_C_SOURCE
+#    define _DARWIN_C_SOURCE
+#  endif
+#elif !defined(_WIN32)
+#  ifndef _POSIX_C_SOURCE
+#    define _POSIX_C_SOURCE 200809L
+#  endif
+#  ifndef _DEFAULT_SOURCE
+#    define _DEFAULT_SOURCE
+#  endif
+#endif
+
+#include <ctype.h>
+#include <errno.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#ifdef _WIN32
+#  ifndef _WIN32_WINNT
+#    define _WIN32_WINNT 0x0601
+#  endif
+#  ifndef WIN32_LEAN_AND_MEAN
+#    define WIN32_LEAN_AND_MEAN
+#  endif
+#  include <windows.h>
+#  include <sddl.h>
+#  include <direct.h>
+#else
+#  include <fcntl.h>
+#  include <sys/file.h>
+#  include <sys/socket.h>
+#  include <sys/stat.h>
+#  include <sys/un.h>
+#  include <sys/wait.h>
+#  include <time.h>
+#  include <unistd.h>
+#endif
+
+#include "frdc_thin.h"
+
+static int ipc_env_is_truthy(const char *val) {
+    if (!val) return 0;
+    while (*val == ' ' || *val == '\t' || *val == '\r' || *val == '\n') val++;
+    if (*val == '\0') return 0;
+    if (strcmp(val, "1") == 0) return 1;
+    char low[16];
+    size_t i = 0;
+    while (val[i] != '\0' && i + 1 < sizeof(low)) {
+        low[i] = (char)tolower((unsigned char)val[i]);
+        i++;
+    }
+    low[i] = '\0';
+    return (strcmp(low, "true") == 0 || strcmp(low, "yes") == 0 || strcmp(low, "on") == 0);
+}
+
+static int ipc_autostart_blocked_by_env(void) {
+    return ipc_env_is_truthy(getenv("FRDC_NO_AUTOSTART"));
+}
+
+static unsigned int ipc_start_timeout_ms(void) {
+    const char *raw = getenv("FRDC_DAEMON_START_TIMEOUT_MS");
+    if (raw && raw[0] != '\0') {
+        char *endp = NULL;
+        unsigned long v = strtoul(raw, &endp, 10);
+        if (endp && *endp == '\0' && v >= 100UL && v <= 120000UL) {
+            return (unsigned int)v;
+        }
+    }
+    return 15000U;
+}
+
+static void ipc_sanitized_user_tag(char *out, size_t cap) {
+#ifdef _WIN32
+    const char *raw = getenv("USERNAME");
+#else
+    const char *raw = getenv("USER");
+#endif
+    if (!raw || raw[0] == '\0') {
+        snprintf(out, cap, "user");
+        return;
+    }
+    size_t w = 0;
+    for (size_t i = 0; raw[i] != '\0' && w < 16U && w + 1 < cap; i++) {
+        unsigned char c = (unsigned char)raw[i];
+        if (isalnum(c) || c == '_' || c == '-') {
+            out[w++] = (char)c;
+        } else {
+            out[w++] = '_';
+        }
+    }
+    if (w == 0) {
+        snprintf(out, cap, "user");
+    } else {
+        out[w] = '\0';
+    }
+}
+
+static void ipc_trim_copy(const char *src, char *dst, size_t cap) {
+    if (!src || cap == 0) {
+        if (cap > 0) dst[0] = '\0';
+        return;
+    }
+    while (*src == ' ' || *src == '\t' || *src == '\r' || *src == '\n') src++;
+    size_t len = strlen(src);
+    while (len > 0 && (src[len - 1] == ' ' || src[len - 1] == '\t' ||
+                       src[len - 1] == '\r' || src[len - 1] == '\n')) {
+        len--;
+    }
+    if (len >= cap) len = cap - 1;
+    memcpy(dst, src, len);
+    dst[len] = '\0';
+}
+
+int frdc_resolve_socket_path(const char *override_sock, char *out, size_t cap) {
+    if (!out || cap < 32U) return -1;
+    out[0] = '\0';
+
+    if (override_sock) {
+        ipc_trim_copy(override_sock, out, cap);
+        if (out[0] != '\0') return 0;
+    }
+
+    const char *env_sock = getenv("FRDC_SOCKET");
+    if (env_sock) {
+        ipc_trim_copy(env_sock, out, cap);
+        if (out[0] != '\0') return 0;
+    }
+
+    char user[32];
+    ipc_sanitized_user_tag(user, sizeof(user));
+
+#ifdef _WIN32
+    int n = snprintf(out, cap, "\\\\.\\pipe\\frdc-v2-%s", user);
+    return (n > 0 && (size_t)n < cap) ? 0 : -1;
+#else
+    const char *tmp = getenv("TMPDIR");
+    if (!tmp || tmp[0] == '\0') tmp = "/tmp";
+    size_t tlen = strlen(tmp);
+    while (tlen > 1 && tmp[tlen - 1] == '/') tlen--;
+
+    char cand[256];
+    int n = snprintf(cand, sizeof(cand), "%.*s/frdc-v2-%s.sock", (int)tlen, tmp, user);
+    if (n > 0 && (size_t)n <= 100U && (size_t)n < cap) {
+        memcpy(out, cand, (size_t)n + 1);
+        return 0;
+    }
+
+    char short_user[16];
+    snprintf(short_user, sizeof(short_user), "%.12s", user);
+    n = snprintf(out, cap, "/tmp/frdc-v2-%s.sock", short_user);
+    return (n > 0 && (size_t)n < cap) ? 0 : -1;
+#endif
+}
+
+void frdc_ipc_frame_free(frdc_ipc_frame_t *frame) {
+    if (!frame) return;
+    free(frame->payload);
+    frame->payload = NULL;
+    frame->payload_len = 0;
+}
+
+static void ipc_encode_header(
+    uint8_t hdr[FRDIPC_HEADER_SIZE],
+    uint8_t msg_type,
+    uint16_t flags,
+    uint32_t req_id,
+    uint32_t payload_len)
+{
+    frdc_wr_u32_be(hdr + 0, FRDIPC_MAGIC);
+    hdr[4] = (uint8_t)FRDIPC_VERSION;
+    hdr[5] = msg_type;
+    frdc_wr_u16_be(hdr + 6, flags);
+    frdc_wr_u32_be(hdr + 8, req_id);
+    frdc_wr_u32_be(hdr + 12, payload_len);
+}
+
+static int ipc_decode_header(
+    const uint8_t hdr[FRDIPC_HEADER_SIZE],
+    frdc_ipc_frame_t *out,
+    char *err_buf,
+    size_t err_cap)
+{
+    uint32_t magic = frdc_rd_u32_be(hdr + 0);
+    if (magic != FRDIPC_MAGIC) {
+        if (err_buf && err_cap > 0) {
+            snprintf(err_buf, err_cap, "Invalid FRDIPC magic 0x%08x", (unsigned int)magic);
+        }
+        return -1;
+    }
+    if (hdr[4] != (uint8_t)FRDIPC_VERSION) {
+        if (err_buf && err_cap > 0) {
+            snprintf(err_buf, err_cap, "Unsupported FRDIPC version %u", (unsigned int)hdr[4]);
+        }
+        return -1;
+    }
+    uint32_t plen = frdc_rd_u32_be(hdr + 12);
+    if (plen > FRDIPC_MAX_PAYLOAD) {
+        if (err_buf && err_cap > 0) {
+            snprintf(err_buf, err_cap, "FRDIPC payload length %u exceeds limit", (unsigned int)plen);
+        }
+        return -1;
+    }
+    out->msg_type = hdr[5];
+    out->flags = frdc_rd_u16_be(hdr + 6);
+    out->req_id = frdc_rd_u32_be(hdr + 8);
+    out->payload_len = plen;
+    out->payload = NULL;
+    return 0;
+}
+
+#ifdef _WIN32
+
+static int win_utf8_to_wide(const char *s, wchar_t *wout, int wcap) {
+    if (!s || !wout || wcap <= 0) return -1;
+    int n = MultiByteToWideChar(CP_UTF8, 0, s, -1, wout, wcap);
+    return (n > 0) ? 0 : -1;
+}
+
+static HANDLE win_pipe_open(const wchar_t *wpipe) {
+    for (int attempt = 0; attempt < 4; attempt++) {
+        HANDLE h = CreateFileW(
+            wpipe,
+            GENERIC_READ | GENERIC_WRITE,
+            0,
+            NULL,
+            OPEN_EXISTING,
+            FILE_FLAG_OVERLAPPED,
+            NULL);
+        if (h != INVALID_HANDLE_VALUE) {
+            return h;
+        }
+        DWORD err = GetLastError();
+        if (err == ERROR_PIPE_BUSY) {
+            if (!WaitNamedPipeW(wpipe, 2000)) {
+                return INVALID_HANDLE_VALUE;
+            }
+            continue;
+        }
+        return INVALID_HANDLE_VALUE;
+    }
+    return INVALID_HANDLE_VALUE;
+}
+
+static int win_pipe_write_all(HANDLE h, const uint8_t *buf, size_t len) {
+    HANDLE ev = CreateEventW(NULL, TRUE, FALSE, NULL);
+    if (!ev) return -1;
+
+    size_t sent = 0;
+    while (sent < len) {
+        DWORD chunk = (len - sent > 65536U) ? 65536U : (DWORD)(len - sent);
+        DWORD written = 0;
+        OVERLAPPED ov;
+        memset(&ov, 0, sizeof(ov));
+        ov.hEvent = ev;
+        ResetEvent(ev);
+
+        BOOL ok = WriteFile(h, buf + sent, chunk, &written, &ov);
+        if (!ok) {
+            DWORD err = GetLastError();
+            if (err != ERROR_IO_PENDING) {
+                CloseHandle(ev);
+                return -1;
+            }
+            if (!GetOverlappedResult(h, &ov, &written, TRUE)) {
+                CloseHandle(ev);
+                return -1;
+            }
+        }
+        if (written == 0) {
+            CloseHandle(ev);
+            return -1;
+        }
+        sent += (size_t)written;
+    }
+    CloseHandle(ev);
+    return 0;
+}
+
+static int win_pipe_read_exact(HANDLE h, uint8_t *buf, size_t len) {
+    HANDLE ev = CreateEventW(NULL, TRUE, FALSE, NULL);
+    if (!ev) return -1;
+
+    size_t got = 0;
+    while (got < len) {
+        DWORD chunk = (len - got > 65536U) ? 65536U : (DWORD)(len - got);
+        DWORD nread = 0;
+        OVERLAPPED ov;
+        memset(&ov, 0, sizeof(ov));
+        ov.hEvent = ev;
+        ResetEvent(ev);
+
+        BOOL ok = ReadFile(h, buf + got, chunk, &nread, &ov);
+        if (!ok) {
+            DWORD err = GetLastError();
+            if (err != ERROR_IO_PENDING) {
+                CloseHandle(ev);
+                return -1;
+            }
+            if (!GetOverlappedResult(h, &ov, &nread, TRUE)) {
+                CloseHandle(ev);
+                return -1;
+            }
+        }
+        if (nread == 0) {
+            CloseHandle(ev);
+            return -1;
+        }
+        got += (size_t)nread;
+    }
+    CloseHandle(ev);
+    return 0;
+}
+
+static HANDLE win_create_owner_mutex(void) {
+    char user[32];
+    ipc_sanitized_user_tag(user, sizeof(user));
+    char mname[96];
+    snprintf(mname, sizeof(mname), "Local\\frdc-v2-autostart-%s", user);
+    wchar_t wmname[128];
+    if (win_utf8_to_wide(mname, wmname, 128) != 0) return NULL;
+
+    PSECURITY_DESCRIPTOR sd = NULL;
+    SECURITY_ATTRIBUTES sa;
+    SECURITY_ATTRIBUTES *psa = NULL;
+
+    HANDLE hTok = NULL;
+    if (OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &hTok)) {
+        DWORD needed = 0;
+        GetTokenInformation(hTok, TokenUser, NULL, 0, &needed);
+        if (needed > 0) {
+            TOKEN_USER *tu = (TOKEN_USER *)malloc(needed);
+            if (tu) {
+                if (GetTokenInformation(hTok, TokenUser, tu, needed, &needed)) {
+                    LPWSTR sid_str = NULL;
+                    if (ConvertSidToStringSidW(tu->User.Sid, &sid_str) && sid_str) {
+                        wchar_t sddl[256];
+                        int n = _snwprintf(sddl, 256, L"D:(A;;GA;;;%ls)", sid_str);
+                        if (n > 0 && n < 256) {
+                            if (ConvertStringSecurityDescriptorToSecurityDescriptorW(
+                                    sddl, SDDL_REVISION_1, &sd, NULL)) {
+                                memset(&sa, 0, sizeof(sa));
+                                sa.nLength = sizeof(sa);
+                                sa.lpSecurityDescriptor = sd;
+                                sa.bInheritHandle = FALSE;
+                                psa = &sa;
+                            }
+                        }
+                        LocalFree(sid_str);
+                    }
+                }
+                free(tu);
+            }
+        }
+        CloseHandle(hTok);
+    }
+
+    HANDLE hMutex = CreateMutexW(psa, FALSE, wmname);
+    if (sd) LocalFree(sd);
+    return hMutex;
+}
+
+static int win_ends_with_cmd(const char *path) {
+    size_t n = strlen(path);
+    if (n < 4) return 0;
+    const char *ext = path + (n - 4);
+    return (tolower((unsigned char)ext[0]) == '.' &&
+            ((tolower((unsigned char)ext[1]) == 'c' &&
+              tolower((unsigned char)ext[2]) == 'm' &&
+              tolower((unsigned char)ext[3]) == 'd') ||
+             (tolower((unsigned char)ext[1]) == 'b' &&
+              tolower((unsigned char)ext[2]) == 'a' &&
+              tolower((unsigned char)ext[3]) == 't')));
+}
+
+static HANDLE win_connect_or_autostart(
+    const char *sock_path,
+    const char *engine_path,
+    int allow_autostart)
+{
+    wchar_t wpipe[FRDC_PATH_MAX];
+    if (win_utf8_to_wide(sock_path, wpipe, (int)FRDC_PATH_MAX) != 0) {
+        return INVALID_HANDLE_VALUE;
+    }
+
+    HANDLE h = win_pipe_open(wpipe);
+    if (h != INVALID_HANDLE_VALUE) return h;
+
+    if (!allow_autostart || ipc_autostart_blocked_by_env() ||
+        !engine_path || engine_path[0] == '\0') {
+        return INVALID_HANDLE_VALUE;
+    }
+
+    HANDLE hMutex = win_create_owner_mutex();
+    if (hMutex) {
+        DWORD wr = WaitForSingleObject(hMutex, ipc_start_timeout_ms());
+        if (wr != WAIT_OBJECT_0 && wr != WAIT_ABANDONED) {
+            CloseHandle(hMutex);
+            return INVALID_HANDLE_VALUE;
+        }
+    }
+
+    h = win_pipe_open(wpipe);
+    if (h != INVALID_HANDLE_VALUE) {
+        if (hMutex) {
+            ReleaseMutex(hMutex);
+            CloseHandle(hMutex);
+        }
+        return h;
+    }
+
+    char cmd_utf8[FRDC_PATH_MAX * 2];
+    int cn;
+    if (win_ends_with_cmd(engine_path)) {
+        cn = snprintf(cmd_utf8, sizeof(cmd_utf8),
+                      "cmd.exe /c \"\"%s\" daemon start --socket \"%s\"\"",
+                      engine_path, sock_path);
+    } else {
+        cn = snprintf(cmd_utf8, sizeof(cmd_utf8),
+                      "\"%s\" daemon start --socket \"%s\"",
+                      engine_path, sock_path);
+    }
+
+    HANDLE child_proc = NULL;
+    if (cn > 0 && (size_t)cn < sizeof(cmd_utf8)) {
+        wchar_t wcmd[FRDC_PATH_MAX * 2];
+        if (win_utf8_to_wide(cmd_utf8, wcmd, (int)(FRDC_PATH_MAX * 2)) == 0) {
+            STARTUPINFOW si;
+            PROCESS_INFORMATION pi;
+            memset(&si, 0, sizeof(si));
+            memset(&pi, 0, sizeof(pi));
+            si.cb = sizeof(si);
+            if (CreateProcessW(
+                    NULL, wcmd, NULL, NULL, FALSE,
+                    DETACHED_PROCESS | CREATE_NO_WINDOW,
+                    NULL, NULL, &si, &pi)) {
+                CloseHandle(pi.hThread);
+                child_proc = pi.hProcess;
+            }
+        }
+    }
+
+    if (child_proc) {
+        double deadline = frdc_monotonic_ms() + (double)ipc_start_timeout_ms();
+        while (frdc_monotonic_ms() < deadline) {
+            if (WaitNamedPipeW(wpipe, 200)) {
+                h = win_pipe_open(wpipe);
+                if (h != INVALID_HANDLE_VALUE) break;
+            }
+            if (WaitForSingleObject(child_proc, 50) == WAIT_OBJECT_0) {
+                h = win_pipe_open(wpipe);
+                break;
+            }
+        }
+        CloseHandle(child_proc);
+    }
+
+    if (hMutex) {
+        ReleaseMutex(hMutex);
+        CloseHandle(hMutex);
+    }
+    return h;
+}
+
+#else /* POSIX */
+
+static int posix_connect_unix(const char *sock_path) {
+    struct sockaddr_un addr;
+    memset(&addr, 0, sizeof(addr));
+    size_t slen = strlen(sock_path);
+    if (slen == 0 || slen >= sizeof(addr.sun_path)) {
+        return -1;
+    }
+
+    int fd = socket(AF_UNIX, SOCK_STREAM, 0);
+    if (fd < 0) return -1;
+
+#ifdef SO_NOSIGPIPE
+    {
+        int one = 1;
+        (void)setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &one, sizeof(one));
+    }
+#endif
+
+    addr.sun_family = AF_UNIX;
+    memcpy(addr.sun_path, sock_path, slen + 1);
+
+    for (;;) {
+        if (connect(fd, (struct sockaddr *)&addr, (socklen_t)sizeof(addr)) == 0) {
+            return fd;
+        }
+        if (errno == EINTR) continue;
+        close(fd);
+        return -1;
+    }
+}
+
+static int posix_write_all(int fd, const uint8_t *buf, size_t len) {
+    size_t sent = 0;
+    while (sent < len) {
+        ssize_t n;
+#ifdef MSG_NOSIGNAL
+        n = send(fd, buf + sent, len - sent, MSG_NOSIGNAL);
+#else
+        n = write(fd, buf + sent, len - sent);
+#endif
+        if (n < 0) {
+            if (errno == EINTR) continue;
+            return -1;
+        }
+        if (n == 0) return -1;
+        sent += (size_t)n;
+    }
+    return 0;
+}
+
+static int posix_read_exact(int fd, uint8_t *buf, size_t len) {
+    size_t got = 0;
+    while (got < len) {
+        ssize_t n = read(fd, buf + got, len - got);
+        if (n < 0) {
+            if (errno == EINTR) continue;
+            return -1;
+        }
+        if (n == 0) return -1;
+        got += (size_t)n;
+    }
+    return 0;
+}
+
+static void posix_sleep_ms(unsigned int ms) {
+    struct timespec ts;
+    ts.tv_sec = (time_t)(ms / 1000U);
+    ts.tv_nsec = (long)((ms % 1000U) * 1000000UL);
+    (void)nanosleep(&ts, NULL);
+}
+
+static int posix_connect_or_autostart(
+    const char *sock_path,
+    const char *engine_path,
+    int allow_autostart)
+{
+    int fd = posix_connect_unix(sock_path);
+    if (fd >= 0) return fd;
+
+    if (!allow_autostart || ipc_autostart_blocked_by_env() ||
+        !engine_path || engine_path[0] == '\0') {
+        return -1;
+    }
+    if (access(engine_path, X_OK) != 0) {
+        return -1;
+    }
+
+    char lock_path[FRDC_PATH_MAX];
+    int ln = snprintf(lock_path, sizeof(lock_path), "%s.lock", sock_path);
+    if (ln <= 0 || (size_t)ln >= sizeof(lock_path)) {
+        char user[32];
+        ipc_sanitized_user_tag(user, sizeof(user));
+        snprintf(lock_path, sizeof(lock_path), "/tmp/frdc-v2-%s.lock", user);
+    }
+
+    int lock_fd = open(lock_path, O_CREAT | O_RDWR, 0600);
+    if (lock_fd >= 0) {
+        while (flock(lock_fd, LOCK_EX) != 0) {
+            if (errno != EINTR) break;
+        }
+    }
+
+    fd = posix_connect_unix(sock_path);
+    if (fd >= 0) {
+        if (lock_fd >= 0) {
+            (void)flock(lock_fd, LOCK_UN);
+            close(lock_fd);
+        }
+        return fd;
+    }
+
+    pid_t pid = fork();
+    if (pid == 0) {
+        (void)setsid();
+        if (lock_fd >= 0) close(lock_fd);
+        int devnull = open("/dev/null", O_RDWR);
+        if (devnull >= 0) {
+            (void)dup2(devnull, STDIN_FILENO);
+            (void)dup2(devnull, STDOUT_FILENO);
+            (void)dup2(devnull, STDERR_FILENO);
+            if (devnull > STDERR_FILENO) close(devnull);
+        }
+        execl(engine_path, engine_path, "daemon", "start",
+              "--socket", sock_path, (char *)NULL);
+        _exit(127);
+    }
+
+    if (pid > 0) {
+        double deadline = frdc_monotonic_ms() + (double)ipc_start_timeout_ms();
+        while (frdc_monotonic_ms() < deadline) {
+            fd = posix_connect_unix(sock_path);
+            if (fd >= 0) break;
+            int status = 0;
+            pid_t w = waitpid(pid, &status, WNOHANG);
+            if (w == pid) {
+                fd = posix_connect_unix(sock_path);
+                break;
+            }
+            posix_sleep_ms(50U);
+        }
+    }
+
+    if (lock_fd >= 0) {
+        (void)flock(lock_fd, LOCK_UN);
+        close(lock_fd);
+    }
+    return fd;
+}
+
+#endif /* _WIN32 */
+
+int frdc_ipc_exchange(
+    const char *sock_path,
+    const char *engine_path,
+    int allow_autostart,
+    uint8_t msg_type,
+    uint16_t flags,
+    uint32_t req_id,
+    const uint8_t *payload,
+    uint32_t payload_len,
+    frdc_ipc_frame_t *reply_out,
+    char *err_buf,
+    size_t err_cap)
+{
+    if (!sock_path || !reply_out) return -1;
+    memset(reply_out, 0, sizeof(*reply_out));
+    if (err_buf && err_cap > 0) err_buf[0] = '\0';
+
+    if (payload_len > FRDIPC_MAX_PAYLOAD) {
+        if (err_buf && err_cap > 0) {
+            snprintf(err_buf, err_cap, "FRDIPC payload exceeds maximum size");
+        }
+        return -1;
+    }
+
+    uint8_t req_hdr[FRDIPC_HEADER_SIZE];
+    ipc_encode_header(req_hdr, msg_type, flags, req_id, payload_len);
+
+#ifdef _WIN32
+    HANDLE h = win_connect_or_autostart(sock_path, engine_path, allow_autostart);
+    if (h == INVALID_HANDLE_VALUE) {
+        if (err_buf && err_cap > 0) {
+            snprintf(err_buf, err_cap, "Unable to connect to daemon pipe '%s'", sock_path);
+        }
+        return -1;
+    }
+
+    if (win_pipe_write_all(h, req_hdr, FRDIPC_HEADER_SIZE) != 0 ||
+        (payload_len > 0 && win_pipe_write_all(h, payload, payload_len) != 0)) {
+        CloseHandle(h);
+        if (err_buf && err_cap > 0) {
+            snprintf(err_buf, err_cap, "Failed to write FRDIPC request frame");
+        }
+        return -1;
+    }
+
+    uint8_t rep_hdr[FRDIPC_HEADER_SIZE];
+    if (win_pipe_read_exact(h, rep_hdr, FRDIPC_HEADER_SIZE) != 0) {
+        CloseHandle(h);
+        if (err_buf && err_cap > 0) {
+            snprintf(err_buf, err_cap, "Failed to read FRDIPC response header");
+        }
+        return -1;
+    }
+
+    if (ipc_decode_header(rep_hdr, reply_out, err_buf, err_cap) != 0) {
+        CloseHandle(h);
+        return -1;
+    }
+
+    if (reply_out->payload_len > 0) {
+        reply_out->payload = (uint8_t *)malloc((size_t)reply_out->payload_len + 1U);
+        if (!reply_out->payload) {
+            CloseHandle(h);
+            return -1;
+        }
+        if (win_pipe_read_exact(h, reply_out->payload, reply_out->payload_len) != 0) {
+            frdc_ipc_frame_free(reply_out);
+            CloseHandle(h);
+            if (err_buf && err_cap > 0) {
+                snprintf(err_buf, err_cap, "Truncated FRDIPC response payload");
+            }
+            return -1;
+        }
+        reply_out->payload[reply_out->payload_len] = '\0';
+    }
+
+    CloseHandle(h);
+    return 0;
+#else
+    int fd = posix_connect_or_autostart(sock_path, engine_path, allow_autostart);
+    if (fd < 0) {
+        if (err_buf && err_cap > 0) {
+            snprintf(err_buf, err_cap, "Unable to connect to daemon socket '%s'", sock_path);
+        }
+        return -1;
+    }
+
+    if (posix_write_all(fd, req_hdr, FRDIPC_HEADER_SIZE) != 0 ||
+        (payload_len > 0 && posix_write_all(fd, payload, payload_len) != 0)) {
+        close(fd);
+        if (err_buf && err_cap > 0) {
+            snprintf(err_buf, err_cap, "Failed to write FRDIPC request frame");
+        }
+        return -1;
+    }
+
+    uint8_t rep_hdr[FRDIPC_HEADER_SIZE];
+    if (posix_read_exact(fd, rep_hdr, FRDIPC_HEADER_SIZE) != 0) {
+        close(fd);
+        if (err_buf && err_cap > 0) {
+            snprintf(err_buf, err_cap, "Failed to read FRDIPC response header");
+        }
+        return -1;
+    }
+
+    if (ipc_decode_header(rep_hdr, reply_out, err_buf, err_cap) != 0) {
+        close(fd);
+        return -1;
+    }
+
+    if (reply_out->payload_len > 0) {
+        reply_out->payload = (uint8_t *)malloc((size_t)reply_out->payload_len + 1U);
+        if (!reply_out->payload) {
+            close(fd);
+            return -1;
+        }
+        if (posix_read_exact(fd, reply_out->payload, reply_out->payload_len) != 0) {
+            frdc_ipc_frame_free(reply_out);
+            close(fd);
+            if (err_buf && err_cap > 0) {
+                snprintf(err_buf, err_cap, "Truncated FRDIPC response payload");
+            }
+            return -1;
+        }
+        reply_out->payload[reply_out->payload_len] = '\0';
+    }
+
+    close(fd);
+    return 0;
+#endif
+}
+
+static int ipc_argv_needs_stdin(int argc, char **argv) {
+    for (int i = 1; i < argc; i++) {
+        if (argv[i] && strcmp(argv[i], "-") == 0) {
+            return 1;
+        }
+    }
+    return 0;
+}
+
+static char *ipc_read_all_stdin(size_t *out_len) {
+    size_t cap = 4096U;
+    size_t len = 0;
+    char *buf = (char *)malloc(cap);
+    if (!buf) return NULL;
+
+    for (;;) {
+        if (len + 4096U + 1U > cap) {
+            if (cap >= (size_t)(FRDIPC_MAX_PAYLOAD / 2U)) {
+                free(buf);
+                return NULL;
+            }
+            size_t ncap = cap * 2U;
+            char *nbuf = (char *)realloc(buf, ncap);
+            if (!nbuf) {
+                free(buf);
+                return NULL;
+            }
+            buf = nbuf;
+            cap = ncap;
+        }
+        size_t n = fread(buf + len, 1, 4096U, stdin);
+        len += n;
+        if (n < 4096U) break;
+    }
+    buf[len] = '\0';
+    *out_len = len;
+    return buf;
+}
+
+int frdc_daemon_exec(
+    const char *engine_path,
+    int argc,
+    char **argv,
+    int *exit_code_out)
+{
+    char sock_path[FRDC_PATH_MAX];
+    if (frdc_resolve_socket_path(NULL, sock_path, sizeof(sock_path)) != 0) {
+        return -1;
+    }
+
+    char cwd_buf[FRDC_PATH_MAX];
+    cwd_buf[0] = '\0';
+#ifdef _WIN32
+    (void)_getcwd(cwd_buf, (int)sizeof(cwd_buf));
+#else
+    if (!getcwd(cwd_buf, sizeof(cwd_buf))) cwd_buf[0] = '\0';
+#endif
+
+    char *stdin_buf = NULL;
+    size_t stdin_len = 0;
+    if (ipc_argv_needs_stdin(argc, argv)) {
+        stdin_buf = ipc_read_all_stdin(&stdin_len);
+    }
+
+    yyjson_mut_doc *doc = yyjson_mut_doc_new(NULL);
+    if (!doc) {
+        free(stdin_buf);
+        return -1;
+    }
+
+    yyjson_mut_val *root = yyjson_mut_obj(doc);
+    yyjson_mut_doc_set_root(doc, root);
+
+    yyjson_mut_val *arr = yyjson_mut_arr(doc);
+    for (int i = 1; i < argc; i++) {
+        yyjson_mut_arr_add_str(doc, arr, argv[i] ? argv[i] : "");
+    }
+    yyjson_mut_obj_add_val(doc, root, "argv", arr);
+
+    if (cwd_buf[0] != '\0') {
+        yyjson_mut_obj_add_str(doc, root, "cwd", cwd_buf);
+    }
+
+    const char *data_root = getenv("FRDC_DATA_ROOT");
+    if (data_root && data_root[0] != '\0') {
+        yyjson_mut_obj_add_str(doc, root, "data_root", data_root);
+    }
+
+    if (stdin_buf) {
+        yyjson_mut_obj_add_strn(doc, root, "stdin", stdin_buf, stdin_len);
+    }
+
+    size_t req_len = 0;
+    char *req_json = yyjson_mut_write(doc, 0, &req_len);
+    yyjson_mut_doc_free(doc);
+    free(stdin_buf);
+
+    if (!req_json || req_len > FRDIPC_MAX_PAYLOAD) {
+        free(req_json);
+        return -1;
+    }
+
+#ifdef _WIN32
+    uint32_t req_id = (uint32_t)GetCurrentProcessId();
+#else
+    uint32_t req_id = (uint32_t)getpid();
+#endif
+    if (req_id == 0U) req_id = 1U;
+
+    frdc_ipc_frame_t reply;
+    char err_buf[256];
+    int rc = frdc_ipc_exchange(
+        sock_path,
+        engine_path,
+        1,
+        FRDIPC_MSG_EXEC_REQ,
+        0U,
+        req_id,
+        (const uint8_t *)req_json,
+        (uint32_t)req_len,
+        &reply,
+        err_buf,
+        sizeof(err_buf));
+    free(req_json);
+
+    if (rc != 0) {
+        return -1;
+    }
+
+    if (reply.msg_type != FRDIPC_MSG_EXEC_DONE || !reply.payload) {
+        frdc_ipc_frame_free(&reply);
+        return -1;
+    }
+
+    yyjson_doc *rdoc = yyjson_read((const char *)reply.payload, (size_t)reply.payload_len, 0);
+    if (!rdoc) {
+        frdc_ipc_frame_free(&reply);
+        return -1;
+    }
+
+    yyjson_val *rroot = yyjson_doc_get_root(rdoc);
+    yyjson_val *v_code = yyjson_obj_get(rroot, "exit_code");
+    yyjson_val *v_out = yyjson_obj_get(rroot, "output");
+    yyjson_val *v_err = yyjson_obj_get(rroot, "stderr");
+
+    int exit_code = (v_code && yyjson_is_int(v_code)) ? yyjson_get_int(v_code) : 1;
+
+    if (v_err && yyjson_is_str(v_err)) {
+        const char *es = yyjson_get_str(v_err);
+        size_t elen = yyjson_get_len(v_err);
+        if (elen > 0) {
+            (void)fwrite(es, 1, elen, stderr);
+            if (es[elen - 1] != '\n') (void)fputc('\n', stderr);
+            (void)fflush(stderr);
+        }
+    }
+
+    if (v_out && yyjson_is_str(v_out)) {
+        const char *os = yyjson_get_str(v_out);
+        size_t olen = yyjson_get_len(v_out);
+        if (olen > 0) {
+            (void)fwrite(os, 1, olen, stdout);
+            if (os[olen - 1] != '\n') (void)fputc('\n', stdout);
+            (void)fflush(stdout);
+        }
+    }
+
+    yyjson_doc_free(rdoc);
+    frdc_ipc_frame_free(&reply);
+
+    if (exit_code_out) *exit_code_out = exit_code;
+    return 0;
+}

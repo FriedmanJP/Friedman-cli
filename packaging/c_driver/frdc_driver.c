@@ -2,17 +2,24 @@
 // Derived from PackageCompiler.jl's src/embedding_wrapper.c (MIT License,
 // Copyright (c) 2018-2026 Kristoffer Carlsson and contributors).
 //
-// Modifications for Friedman-cli ([PERF-W2] #356):
+// Friedman-cli modifications:
+// Copyright (C) 2025-2026 Wookyung Chung <chung@friedman.jp>
+// Licensed under GPL-3.0-only. See LICENSE for details.
+//
+// Runtime initialization performed prior to jl_init():
+//   - Configures JULIA_NUM_THREADS=<T>,2 (adding 2 :interactive threads for
+//     the responsive daemon control plane) and pins OPENBLAS_NUM_THREADS=1
+//     unless explicitly overridden.
+//   - Resolves bundled MacroEconometricModels data and asset directories
+//     (MEMS_DATA_DIR / MEMS_ASSETS_DIR) when present under <root>/share/mems/.
 //   - Resolves a version+build-stamp-keyed per-user writable local cache dir
 //     (overridable via FRDC_CACHE_DIR) and validates recursive mkdir, local
 //     filesystem (rejecting NFS/SMB/CIFS/FUSE/network drives), and an actual
 //     write probe before enabling JULIA_OBJCACHE=1 and prepending the cache
 //     dir ahead of JULIA_DEPOT_PATH.
 //   - Respects FRDC_OBJCACHE=0 and JULIA_OBJCACHE=0 opt-outs with zero disk
-//     writes.
-//   - Fails open silently to JULIA_OBJCACHE=0 with ZERO stderr on any
-//     read-only, MSIX, sandboxed, network-FS, or unset-HOME environment.
-//   - Best-effort prunes stale `objcache-*` directories from older builds.
+//     writes, failing open silently on read-only, sandboxed, or network-FS
+//     environments, and best-effort pruning stale `objcache-*` directories.
 
 #ifdef __APPLE__
 #ifndef _DARWIN_C_SOURCE
@@ -518,7 +525,7 @@ static int drv_setup_objcache(const char *root_dir, char *cache_dir_out, size_t 
     return 1;
 }
 
-// Container- and P-core-aware `auto` thread budget: min(physical/P-cores, cgroup quota, 4) ([PERF-W4] #358).
+// Container- and P-core-aware `auto` thread budget: min(physical/P-cores, cgroup quota, 4).
 static int drv_detect_auto_threads(void) {
     int cores = 1;
 #ifdef _WIN32
@@ -633,9 +640,15 @@ static int drv_parse_threads_val(const char *raw, int *out_n) {
     return 0;
 }
 
-// Parse --threads / FRDC_THREADS / JULIA_NUM_THREADS BEFORE jl_init() ([PERF-W4] #358).
-// Invalid values are left untouched so Julia's _extract_global_flags! emits schema-valid usage/bad-threads (exit 2).
+// Parse --threads / FRDC_THREADS / JULIA_NUM_THREADS BEFORE jl_init().
+// Sets JULIA_NUM_THREADS=<T>,2 (adding 2 :interactive threads for daemon control)
+// and pins OPENBLAS_NUM_THREADS=1 when not explicitly overridden.
 static void drv_setup_threads(int argc, char **argv) {
+    const char *ob = getenv("OPENBLAS_NUM_THREADS");
+    if (!ob || ob[0] == '\0') {
+        drv_set_env("OPENBLAS_NUM_THREADS", "1");
+    }
+
     const char *cli_val = NULL;
     int cli_bad = 0;
     for (int i = 1; i < argc; i++) {
@@ -651,42 +664,84 @@ static void drv_setup_threads(int argc, char **argv) {
         }
     }
 
-    int effective = 1;
-    int set_julia_env = 0;
+    int effective = 0;
     if (!cli_bad && cli_val != NULL) {
-        if (drv_parse_threads_val(cli_val, &effective) == 0) {
-            set_julia_env = 1;
-        } else {
+        if (drv_parse_threads_val(cli_val, &effective) != 0) {
             return;
         }
     } else if (!cli_bad) {
         const char *env_frdc = getenv("FRDC_THREADS");
         if (env_frdc && env_frdc[0] != '\0') {
-            if (drv_parse_threads_val(env_frdc, &effective) == 0) {
-                set_julia_env = 1;
-            } else {
+            if (drv_parse_threads_val(env_frdc, &effective) != 0) {
                 return;
             }
         } else {
             const char *env_jl = getenv("JULIA_NUM_THREADS");
             if (env_jl && env_jl[0] != '\0') {
-                int tmp = 1;
-                if (drv_parse_threads_val(env_jl, &tmp) == 0) {
-                    effective = tmp;
+                if (strchr(env_jl, ',') != NULL) {
+                    // Caller explicitly configured default+interactive threadpools.
+                    return;
                 }
+                if (drv_parse_threads_val(env_jl, &effective) != 0) {
+                    return;
+                }
+            } else {
+                effective = drv_detect_auto_threads();
             }
+        }
+    } else {
+        return;
+    }
+
+    if (effective < 1) effective = 1;
+    char nbuf[32];
+    snprintf(nbuf, sizeof(nbuf), "%d,2", effective);
+    drv_set_env("JULIA_NUM_THREADS", nbuf);
+}
+
+static int drv_is_dir(const char *path) {
+    if (!path || path[0] == '\0') return 0;
+#ifdef _WIN32
+    wchar_t wpath[FRDC_DRV_PATH_MAX];
+    if (MultiByteToWideChar(CP_UTF8, 0, path, -1, wpath, FRDC_DRV_PATH_MAX) <= 0) {
+        return 0;
+    }
+    DWORD attrs = GetFileAttributesW(wpath);
+    return (attrs != INVALID_FILE_ATTRIBUTES && (attrs & FILE_ATTRIBUTE_DIRECTORY)) ? 1 : 0;
+#else
+    struct stat st;
+    memset(&st, 0, sizeof(st));
+    return (stat(path, &st) == 0 && S_ISDIR(st.st_mode)) ? 1 : 0;
+#endif
+}
+
+// Point MacroEconometricModels at bundled data/assets directories when present
+// under <root>/share/mems/{data,assets} and not overridden by caller environment.
+static void drv_setup_mems_assets(const char *root_dir) {
+    if (!root_dir || root_dir[0] == '\0') return;
+    char pbuf[FRDC_DRV_PATH_MAX];
+
+    const char *cur_data = getenv("MEMS_DATA_DIR");
+    if (!cur_data || cur_data[0] == '\0') {
+#ifdef _WIN32
+        int n = snprintf(pbuf, sizeof(pbuf), "%s\\share\\mems\\data", root_dir);
+#else
+        int n = snprintf(pbuf, sizeof(pbuf), "%s/share/mems/data", root_dir);
+#endif
+        if (n > 0 && (size_t)n < sizeof(pbuf) && drv_is_dir(pbuf)) {
+            drv_set_env("MEMS_DATA_DIR", pbuf);
         }
     }
 
-    if (set_julia_env) {
-        char nbuf[32];
-        snprintf(nbuf, sizeof(nbuf), "%d", effective);
-        drv_set_env("JULIA_NUM_THREADS", nbuf);
-    }
-    if (effective > 1) {
-        const char *ob = getenv("OPENBLAS_NUM_THREADS");
-        if (!ob || ob[0] == '\0') {
-            drv_set_env("OPENBLAS_NUM_THREADS", "1");
+    const char *cur_assets = getenv("MEMS_ASSETS_DIR");
+    if (!cur_assets || cur_assets[0] == '\0') {
+#ifdef _WIN32
+        int n = snprintf(pbuf, sizeof(pbuf), "%s\\share\\mems\\assets", root_dir);
+#else
+        int n = snprintf(pbuf, sizeof(pbuf), "%s/share/mems/assets", root_dir);
+#endif
+        if (n > 0 && (size_t)n < sizeof(pbuf) && drv_is_dir(pbuf)) {
+            drv_set_env("MEMS_ASSETS_DIR", pbuf);
         }
     }
 }
@@ -803,7 +858,7 @@ int main(int argc, char *argv[]) {
         return 1;
     }
 
-    // Configure JULIA_NUM_THREADS / OPENBLAS_NUM_THREADS before jl_init() (#358)
+    // Configure JULIA_NUM_THREADS (<T>,2) and OPENBLAS_NUM_THREADS=1 before jl_init()
     drv_setup_threads(program_argc, argv);
 
     // Resolve safe per-user writable local objcache dir before configuring DEPOT_PATH
@@ -811,6 +866,9 @@ int main(int argc, char *argv[]) {
     char objcache_dir[FRDC_DRV_PATH_MAX];
     objcache_dir[0] = '\0';
     drv_setup_objcache(root_dir, objcache_dir, sizeof(objcache_dir));
+
+    // Configure bundled MacroEconometricModels data and asset directories
+    drv_setup_mems_assets(root_dir);
 
     // Set up LOAD_PATH and DEPOT_PATH (prepending objcache_dir when enabled)
     set_depot_load_path(root_dir, objcache_dir);

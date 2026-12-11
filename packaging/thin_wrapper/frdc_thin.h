@@ -1,0 +1,228 @@
+/*
+ * Friedman-cli
+ * Copyright (C) 2025-2026 Wookyung Chung <chung@friedman.jp>
+ *
+ * This file is part of Friedman-cli.
+ * Licensed under GPL-3.0-only. See LICENSE for details.
+ */
+
+#ifndef FRDC_THIN_H
+#define FRDC_THIN_H
+
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+
+#include "yyjson.h"
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+/* Path and payload limits */
+#define FRDC_PATH_MAX           4096U
+#define FRDC_PACK_MAX_BYTES     (64U * 1024U * 1024U)
+
+/* FRDCACHE v3 binary header specification (48 bytes, little-endian)
+ *
+ * Offset  Size  Type      Field
+ * 0       8     char[8]   magic        = "FRDCACHE"
+ * 8       4     uint32_t  version      = 3
+ * 12      4     uint32_t  flags        (bit 0 = RFC-1950 zlib compressed)
+ * 16      4     uint32_t  crc32        (IEEE 802.3 0xEDB88320 over payload)
+ * 20      4     uint32_t  raw_len      (uncompressed UTF-8 JSON size)
+ * 24      4     uint32_t  comp_len     (stored payload size after byte 47)
+ * 28      8     uint64_t  source_stamp (0 for release, mtime for dev)
+ * 36      4     uint32_t  op_count     (length of JSON "ops" array)
+ * 40      4     uint32_t  pillar_count (length of JSON "pillars" array)
+ * 44      4     uint32_t  reserved     = 0
+ */
+#define FRDC_PACK_MAGIC         "FRDCACHE"
+#define FRDC_PACK_MAGIC_LEN     8U
+#define FRDC_PACK_VERSION       3U
+#define FRDC_PACK_HEADER_SIZE   48U
+#define FRDC_PACK_FLAG_ZLIB     0x00000001U
+
+/* FRDIPC v2 binary framing specification (16 bytes, big-endian)
+ *
+ * Offset  Size  Type      Field
+ * 0       4     uint32_t  magic       = 0x46524432 ("FRD2")
+ * 4       1     uint8_t   version     = 2
+ * 5       1     uint8_t   msg_type    (0x01..0x08)
+ * 6       2     uint16_t  flags
+ * 8       4     uint32_t  req_id
+ * 12      4     uint32_t  payload_len (<= 64 MiB)
+ */
+#define FRDIPC_MAGIC            0x46524432U
+#define FRDIPC_VERSION          2U
+#define FRDIPC_HEADER_SIZE      16U
+#define FRDIPC_MAX_PAYLOAD      (64U * 1024U * 1024U)
+
+#define FRDIPC_MSG_PING         0x01U
+#define FRDIPC_MSG_PONG         0x02U
+#define FRDIPC_MSG_EXEC_REQ     0x03U
+#define FRDIPC_MSG_EXEC_DONE    0x04U
+#define FRDIPC_MSG_CANCEL_REQ   0x05U
+#define FRDIPC_MSG_MCP_CALL     0x06U
+#define FRDIPC_MSG_MCP_RESULT   0x07U
+#define FRDIPC_MSG_SHUTDOWN     0x08U
+
+/* Pillar bitmask constants matching src/registry/spec.jl */
+#define FRDC_PILLAR_CORE         0x0001U
+#define FRDC_PILLAR_MATH         0x0002U
+#define FRDC_PILLAR_DATA         0x0004U
+#define FRDC_PILLAR_TIMESERIES   0x0008U
+#define FRDC_PILLAR_MULTIVARIATE 0x0010U
+#define FRDC_PILLAR_REGRESSION   0x0020U
+#define FRDC_PILLAR_TESTSTAT     0x0040U
+#define FRDC_PILLAR_STRUCTURAL   0x0080U
+#define FRDC_PILLAR_IO           0x0100U
+#define FRDC_PILLAR_REPORTING    0x0200U
+#define FRDC_PILLAR_PLOTTING     0x0400U
+#define FRDC_PILLAR_CONTROL      0x0800U
+#define FRDC_PILLAR_DOMAIN_MASK  0x07FFU
+#define FRDC_PILLAR_ALL_MASK     0x0FFFU
+#define FRDC_DOMAIN_PILLAR_COUNT 11U
+
+/* MCP topology modes and flat tool cap */
+#define FRDC_MCP_MODE_ALL       0
+#define FRDC_MCP_MODE_MINIMAL   1
+#define FRDC_MCP_MODE_FLAT      2
+#define FRDC_MCP_FLAT_CAP       64U
+
+typedef struct {
+    char     magic[8];
+    uint32_t version;
+    uint32_t flags;
+    uint32_t crc32;
+    uint32_t raw_len;
+    uint32_t comp_len;
+    uint64_t source_stamp;
+    uint32_t op_count;
+    uint32_t pillar_count;
+    uint32_t reserved;
+} frdc_pack_header_t;
+
+typedef struct {
+    frdc_pack_header_t header;
+    char       *json_buf;
+    size_t      json_len;
+    yyjson_doc *doc;
+    yyjson_val *root;
+    yyjson_val *pillars;
+    yyjson_val *ops;
+    yyjson_val *mcp_control;
+    yyjson_val *mcp_pillars;
+    const char *cli_version;
+    const char *mems_version;
+    const char *julia_version;
+    const char *mcp_protocol_version;
+} frdc_pack_t;
+
+typedef struct {
+    uint8_t   msg_type;
+    uint16_t  flags;
+    uint32_t  req_id;
+    uint8_t  *payload;
+    uint32_t  payload_len;
+} frdc_ipc_frame_t;
+
+typedef struct {
+    int         mode;
+    uint16_t    pillar_mask;
+    const char *pillars_raw;
+    const char *ops_filter;
+    int         use_daemon;
+    const char *engine_path;
+} frdc_mcp_opts_t;
+
+/* Byte-order and checksum helpers */
+uint32_t frdc_crc32(const uint8_t *data, size_t len);
+uint16_t frdc_rd_u16_be(const uint8_t *p);
+uint32_t frdc_rd_u32_be(const uint8_t *p);
+void     frdc_wr_u16_be(uint8_t *p, uint16_t v);
+void     frdc_wr_u32_be(uint8_t *p, uint32_t v);
+uint32_t frdc_rd_u32_le(const uint8_t *p);
+uint64_t frdc_rd_u64_le(const uint8_t *p);
+
+/* Monotonic wall clock in milliseconds */
+double   frdc_monotonic_ms(void);
+
+/* FRDCACHE v3 pack loading and teardown */
+int      frdc_pack_load(const char *path, frdc_pack_t *out);
+void     frdc_pack_free(frdc_pack_t *pack);
+
+/* Pillar masks, filters, and CLI token classifiers */
+uint16_t    frdc_pillar_bit(const char *name);
+const char *frdc_domain_pillar_name(size_t idx);
+int         frdc_parse_pillar_mask(const char *raw, uint16_t *mask_out,
+                                   char *err_buf, size_t err_cap);
+int         frdc_ops_filter_matches(const char *op_id, const char *ops_filter);
+int         frdc_is_negative_number(const char *tok);
+int         frdc_is_short_flag(const char *tok);
+
+/* Progressive schema / BM25 discovery builder (shared by CLI and MCP proxy) */
+yyjson_mut_val *frdc_build_schema_json(
+    yyjson_mut_doc *doc,
+    const frdc_pack_t *pack,
+    uint16_t mask,
+    const char *pillar,
+    const char *op,
+    const char *search,
+    int limit,
+    char *err_code,
+    size_t err_code_cap,
+    char *err_msg,
+    size_t err_msg_cap,
+    char *err_hint,
+    size_t err_hint_cap);
+
+/* Normative Envelope v2 error serializer */
+void frdc_emit_error_envelope(
+    const frdc_pack_t *pack,
+    const char *op,
+    const char *code,
+    int exit_code,
+    int retryable,
+    const char *message,
+    const char *field,
+    const char *expected,
+    const char *got,
+    const char *fix_hint,
+    double elapsed_ms);
+
+/* Executable path, engine dispatch, and daemon configuration */
+int frdc_get_exe_dir(char *out, size_t cap);
+int frdc_resolve_engine_path(const char *exe_dir, char *out, size_t cap);
+int frdc_exec_engine_direct(const char *engine_path, int argc, char **argv);
+int frdc_daemon_enabled(int no_daemon_flag);
+
+/* FRDIPC v2 daemon client (daemon_client.c) */
+int  frdc_resolve_socket_path(const char *override_sock, char *out, size_t cap);
+void frdc_ipc_frame_free(frdc_ipc_frame_t *frame);
+int  frdc_ipc_exchange(
+    const char *sock_path,
+    const char *engine_path,
+    int allow_autostart,
+    uint8_t msg_type,
+    uint16_t flags,
+    uint32_t req_id,
+    const uint8_t *payload,
+    uint32_t payload_len,
+    frdc_ipc_frame_t *reply_out,
+    char *err_buf,
+    size_t err_cap);
+int  frdc_daemon_exec(
+    const char *engine_path,
+    int argc,
+    char **argv,
+    int *exit_code_out);
+
+/* MCP JSON-RPC 2.0 proxy (mcp_proxy.c) */
+int  frdc_mcp_serve(const frdc_pack_t *pack, const frdc_mcp_opts_t *opts);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif /* FRDC_THIN_H */

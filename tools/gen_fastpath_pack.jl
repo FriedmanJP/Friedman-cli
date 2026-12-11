@@ -1,531 +1,361 @@
-#!/usr/bin/env julia
-# Friedman-cli — macroeconometric analysis from the terminal
-# Copyright (C) 2026 Wookyung Chung <chung@friedman.jp>
+# Friedman-cli
+# Copyright (C) 2025-2026 Wookyung Chung <chung@friedman.jp>
 #
-# Single-source FRDCACHE v2 binary metadata pack generator ([FASTPATH-W1] #293, #299, [ABBREV-W4] #339).
-# Pure Julia using only stdlib Zlib_jll + Friedman (zero new Project.toml dependencies).
+# This file is part of Friedman-cli.
+# Licensed under GPL-3.0-only. See LICENSE for details.
+
+# Single-source FRDCACHE v3 binary metadata pack generator.
+# Uses only Friedman and Julia's bundled Zlib_jll stdlib (zero extra dependencies).
 #
 # Usage:
-#   julia --project tools/gen_fastpath_pack.jl --output <path> [--source-stamp <unix_secs>]
+#   julia --startup-file=no --project=. tools/gen_fastpath_pack.jl \
+#       --output <path> [--source-stamp <uint64>] [--no-compress]
 #
-# Binary layout (little-endian, deterministic):
-#   Header (112 bytes):
-#     [0..7]     magic = "FRDCACHE" (8 bytes)
-#     [8..11]    format_version::UInt32 = 2
-#     [12..15]   flags::UInt32 = 0
-#     [16..19]   header_index_crc32::UInt32 (IEEE CRC32 over bytes [20 .. index_end-1])
-#     [20..23]   n_meta::UInt32
-#     [24..27]   n_nodes::UInt32
-#     [28..31]   n_repls::UInt32
-#     [32..35]   n_aliases::UInt32
-#     [36..39]   n_blocks::UInt32
-#     [40..43]   n_entries::UInt32
-#     [44..51]   meta_off::UInt32,     meta_len::UInt32
-#     [52..59]   node_off::UInt32,     node_len::UInt32
-#     [60..67]   repl_off::UInt32,     repl_len::UInt32
-#     [68..75]   alias_off::UInt32,    alias_len::UInt32
-#     [76..83]   block_off::UInt32,    block_len::UInt32
-#     [84..91]   entry_off::UInt32,    entry_len::UInt32
-#     [92..99]   key_pool_off::UInt32, key_pool_len::UInt32
-#     [100..107] source_stamp_unix::UInt64 (0 for reproducible release packs)
-#     [108..111] reserved::UInt32 = 0
-#
-#   Sections (contiguous immediately after header, ending at index_end):
-#     meta_tbl  : n_meta    × 16B (key_off, key_len, val_off, val_len) — sorted by key
-#     node_tbl  : n_nodes   × 12B (path_off, path_len, flags) — sorted by path
-#     repl_tbl  : n_repls   × 16B (old_off, old_len, new_off, new_len) — sorted by old
-#     alias_tbl : n_aliases × 16B (key_off, key_len, val_off, val_len) — sorted by "<parent>|<alias>"
-#     block_tbl : n_blocks  × 16B (file_off, comp_len, raw_len, raw_crc32)
-#     entry_tbl : n_entries × 20B (key_off, key_len, block_idx, raw_off, raw_len) — sorted by key
-#     key_pool  : deduplicated NUL-terminated UTF-8 strings (offset 0 is "")
-#
-#   Compressed payload blocks (starting at index_end):
-#     RFC 1950 zlib level-9 compressed blocks indexed by block_tbl.
+# Binary layout (little-endian, deterministic, 48-byte fixed header):
+#   [0..7]   magic[8]     = "FRDCACHE" (exact ASCII, no NUL)
+#   [8..11]  version      :: UInt32 = 3
+#   [12..15] flags        :: UInt32 (bit 0 = 0x1 => RFC-1950 zlib payload; 0 => raw UTF-8 JSON)
+#   [16..19] crc32        :: UInt32 (IEEE 802.3 poly 0xedb88320 over stored payload bytes)
+#   [20..23] raw_len      :: UInt32 (uncompressed UTF-8 JSON byte length)
+#   [24..27] comp_len     :: UInt32 (stored payload byte length; == raw_len if flags & 1 == 0)
+#   [28..35] source_stamp :: UInt64 (0 for reproducible release packs; mtime for dev builds)
+#   [36..39] op_count     :: UInt32 (number of operations in catalog)
+#   [40..43] pillar_count :: UInt32 (number of pillars in catalog, including control)
+#   [44..47] reserved     :: UInt32 = 0
+#   [48 .. 48 + comp_len - 1] stored payload bytes
 
 using Friedman
-using JSON3
-using Zlib_jll
 
-const FRDCACHE_MAGIC = Vector{UInt8}("FRDCACHE")
-const FRDCACHE_VERSION = UInt32(2)
-const FRDCACHE_HEADER_SIZE = UInt32(112)
+const FRDCACHE_MAGIC = Vector{UInt8}(codeunits("FRDCACHE"))
+const FRDCACHE_VERSION = UInt32(3)
+const FRDCACHE_HEADER_SIZE = UInt32(48)
+const FRDCACHE_FLAG_ZLIB = UInt32(1)
+const _ZLIB_JLL_UUID = Base.UUID("83775a58-1f1d-513f-b197-d71354ab007a")
+const _MCP_PROTOCOL_VERSION = "2024-11-05"
+const _ENVELOPE_SCHEMA_VERSION = 2
 
-# node_tbl bitflags
-const NODE_IS_LEAF          = UInt32(1 << 0)
-const NODE_HAS_REQUIRED_ARG = UInt32(1 << 1)
-const NODE_OWNS_SEED        = UInt32(1 << 2)
-const NODE_OWNS_SHORT_Q     = UInt32(1 << 3)
-const NODE_OWNS_COMPACT     = UInt32(1 << 4)
-const NODE_HAS_FORMAT_OPT   = UInt32(1 << 5)
+const _PILLAR_SUMMARIES = Dict{Symbol,String}(
+    :core => "Handle inspection, manifest verification, reproducibility, and script export.",
+    :math => "Mathematical utilities, matrix transforms, spectral decompositions, and numerical routines.",
+    :data => "Dataset loading, built-in example series, transformations, summaries, and simulation.",
+    :timeseries => "Univariate ARIMA, filtering, spectral analysis, volatility, and nonlinear time series.",
+    :multivariate => "VAR, BVAR, SVAR, LP, FAVAR, dynamic factor models, and post-estimation IRF/FEVD/HD.",
+    :regression => "Cross-sectional, discrete choice, quantile, panel, IV, and GMM regression models.",
+    :teststat => "Unit root, cointegration, structural break, panel, and residual diagnostic tests.",
+    :structural => "DSGE, heterogeneous-agent economies, presets, steady states, perturbation, and policy analysis.",
+    :io => "Input-output production networks, Leontief/Ghosh multipliers, and shock propagation.",
+    :reporting => "Publication-ready text, LaTeX, and HTML tables and model summaries.",
+    :plotting => "Headless SVG, PNG, PDF, and interactive HTML econometric visualizations.",
+    :control => "Schema discovery, DAG pipeline execution, daemon lifecycle, and MCP server control.",
+)
 
-function _zlib_crc32(data::AbstractVector{UInt8})::UInt32
-    isempty(data) && return UInt32(0)
-    c = ccall((:crc32, Zlib_jll.libz), Culong,
-              (Culong, Ptr{UInt8}, Cuint),
-              Culong(0), data, Cuint(length(data)))
-    return UInt32(c & 0xffffffff)
-end
-
-function _zlib_compress9(src::Vector{UInt8})::Vector{UInt8}
-    srclen = Culong(length(src))
-    bound = ccall((:compressBound, Zlib_jll.libz), Culong, (Culong,), srclen)
-    dst = Vector{UInt8}(undef, Int(bound))
-    destlen = Ref{Culong}(bound)
-    rc = ccall((:compress2, Zlib_jll.libz), Cint,
-               (Ptr{UInt8}, Ref{Culong}, Ptr{UInt8}, Culong, Cint),
-               dst, destlen, src, srclen, Cint(9))
-    rc == 0 || error("zlib compress2 failed with code $rc")
-    resize!(dst, Int(destlen[]))
-    return dst
-end
-
-mutable struct _StringPool
-    buf::Vector{UInt8}
-    index::Dict{String,Tuple{UInt32,UInt32}}
-end
-
-function _StringPool()
-    # Reserve offset 0 for "" (NUL-terminated)
-    p = _StringPool(UInt8[0x00], Dict{String,Tuple{UInt32,UInt32}}("" => (UInt32(0), UInt32(0))))
-    return p
-end
-
-function _intern!(pool::_StringPool, s::AbstractString)::Tuple{UInt32,UInt32}
-    str = String(s)
-    hit = get(pool.index, str, nothing)
-    hit === nothing || return hit
-    off = UInt32(length(pool.buf))
-    cu = codeunits(str)
-    len = UInt32(length(cu))
-    append!(pool.buf, cu)
-    push!(pool.buf, 0x00)
-    res = (off, len)
-    pool.index[str] = res
-    return res
-end
-
-function _capture_stdout_bytes(f::Function)::Vector{UInt8}
-    path, io = mktemp()
-    try
-        redirect_stdout(io) do
-            f()
+const _CRC32_TABLE = let tbl = Vector{UInt32}(undef, 256)
+    for i in 0:255
+        c = UInt32(i)
+        for _ in 1:8
+            c = (c & UInt32(1)) != UInt32(0) ? (UInt32(0xedb88320) ⊻ (c >> 1)) : (c >> 1)
         end
-        close(io)
-        return read(path)
+        tbl[i + 1] = c
+    end
+    Tuple(tbl)
+end
+
+"""
+    _crc32_ieee(data::AbstractVector{UInt8}) -> UInt32
+
+Compute standard IEEE 802.3 CRC32 (reflected polynomial `0xedb88320`, init
+`0xffffffff`, final XOR `0xffffffff`) over `data`.
+"""
+function _crc32_ieee(data::AbstractVector{UInt8})::UInt32
+    c = UInt32(0xffffffff)
+    @inbounds for b in data
+        idx = Int((c ⊻ UInt32(b)) & UInt32(0xff)) + 1
+        c = _CRC32_TABLE[idx] ⊻ (c >> 8)
+    end
+    return c ⊻ UInt32(0xffffffff)
+end
+
+function _resolve_libz_handle()::Tuple{Union{Nothing,Ptr{Cvoid}},Bool}
+    try
+        zmod = Base.require(Base.PkgId(_ZLIB_JLL_UUID, "Zlib_jll"))
+        if isdefined(zmod, :libz_handle)
+            h = getfield(zmod, :libz_handle)
+            if h isa Ptr{Cvoid} && h != C_NULL
+                return (h, false)
+            end
+        end
+        if isdefined(zmod, :libz)
+            lib = String(getfield(zmod, :libz))
+            if !isempty(lib)
+                h = Base.Libc.Libdl.dlopen(lib; throw_error = false)
+                h !== nothing && return (h, true)
+            end
+        end
+    catch
+    end
+    for cand in ("@rpath/libz.1.dylib", "libz.so.1", "libz.dll", "libz", "libz.dylib", "zlib1")
+        h = Base.Libc.Libdl.dlopen(cand; throw_error = false)
+        h !== nothing && return (h, true)
+    end
+    return (nothing, false)
+end
+
+function _zlib_compress(src::Vector{UInt8}; level::Int = 6)::Union{Nothing,Vector{UInt8}}
+    h, should_close = _resolve_libz_handle()
+    h === nothing && return nothing
+    try
+        fn_bound = Base.Libc.Libdl.dlsym(h, :compressBound; throw_error = false)
+        fn_comp2 = Base.Libc.Libdl.dlsym(h, :compress2; throw_error = false)
+        (fn_bound === nothing || fn_comp2 === nothing) && return nothing
+        srclen = Culong(length(src))
+        bound = ccall(fn_bound, Culong, (Culong,), srclen)
+        dst = Vector{UInt8}(undef, Int(bound))
+        destlen = Ref{Culong}(bound)
+        rc = ccall(
+            fn_comp2,
+            Cint,
+            (Ptr{UInt8}, Ref{Culong}, Ptr{UInt8}, Culong, Cint),
+            dst,
+            destlen,
+            src,
+            srclen,
+            Cint(level),
+        )
+        rc == 0 || error("zlib compress2 failed with status $(rc)")
+        resize!(dst, Int(destlen[]))
+        return dst
     finally
-        try; close(io); catch; end
-        try; rm(path; force=true); catch; end
+        should_close && Base.Libc.Libdl.dlclose(h)
     end
 end
 
-function _capture_help_color(f::Function)::Vector{UInt8}
+function _pack_json_safe(x)
+    x isa Symbol && return string(x)
+    if x isa AbstractVector
+        return Any[_pack_json_safe(el) for el in x]
+    elseif x isa Tuple
+        return Any[_pack_json_safe(el) for el in x]
+    elseif x isa AbstractDict
+        return Dict{String,Any}(string(k) => _pack_json_safe(v) for (k, v) in pairs(x))
+    end
+    return x
+end
+
+function _pack_param_dict(p::Friedman.ParamSpec)::Dict{String,Any}
+    return Dict{String,Any}(
+        "name" => string(p.name),
+        "flag" => p.cli_flag,
+        "type" => string(p.type),
+        "required" => p.required,
+        "default" => _pack_json_safe(p.default),
+        "choices" => p.choices === nothing ? nothing : copy(p.choices),
+        "description" => p.description,
+    )
+end
+
+function _pack_op_dict(spec::Friedman.OpSpec)::Dict{String,Any}
+    return Dict{String,Any}(
+        "id" => spec.id,
+        "path" => copy(spec.path),
+        "pillar" => string(spec.pillar),
+        "bit" => Int(Friedman.PILLAR_BITS[spec.pillar]),
+        "summary" => spec.summary,
+        "tags" => copy(spec.tags),
+        "accepts_handle" => spec.accepts_handle,
+        "produces_handle" => spec.produces_handle,
+        "supports_plot" => spec.supports_plot,
+        "upstream_fn" => spec.upstream_fn === nothing ? nothing : string(spec.upstream_fn),
+        "params" => Dict{String,Any}[_pack_param_dict(p) for p in spec.params],
+        "schema" => Friedman.op_json_schema(spec),
+    )
+end
+
+function _build_catalog()::Dict{String,Any}
+    ops = Friedman.list_ops(; pillar_mask = Friedman.PILLAR_ALL_MASK)
+    counts = Dict{Symbol,Int}()
+    for spec in ops
+        counts[spec.pillar] = get(counts, spec.pillar, 0) + 1
+    end
+
+    all_pillars = Symbol[p for p in Friedman.PILLAR_ORDER]
+    push!(all_pillars, :control)
+
+    pillars_payload = Vector{Dict{String,Any}}(undef, length(all_pillars))
+    for (i, p) in enumerate(all_pillars)
+        pillars_payload[i] = Dict{String,Any}(
+            "name" => string(p),
+            "bit" => Int(Friedman.PILLAR_BITS[p]),
+            "count" => get(counts, p, 0),
+            "summary" => get(_PILLAR_SUMMARIES, p, "Econometric operations for $(p)."),
+        )
+    end
+
+    ops_payload = Dict{String,Any}[_pack_op_dict(spec) for spec in ops]
+
+    all_mcp_tools = Friedman.build_mcp_tools(;
+        mode = :all,
+        pillar_mask = Friedman.PILLAR_ALL_MASK,
+    )
+    expected_control = ("frdc_discover", "frdc_exec", "frdc_run_dag", "frdc_handle", "frdc_schema")
+    expected_pillars = Tuple("frdc_" * string(p) for p in Friedman.PILLAR_ORDER)
+
+    control_set = Set{String}(expected_control)
+    pillar_set = Set{String}(expected_pillars)
+    mcp_control_tools = Dict{String,Any}[t for t in all_mcp_tools if String(t["name"]) in control_set]
+    mcp_pillar_tools = Dict{String,Any}[t for t in all_mcp_tools if String(t["name"]) in pillar_set]
+
+    length(mcp_control_tools) == length(expected_control) ||
+        error("Expected $(length(expected_control)) MCP control tools, got $(length(mcp_control_tools))")
+    length(mcp_pillar_tools) == length(expected_pillars) ||
+        error("Expected $(length(expected_pillars)) MCP pillar tools, got $(length(mcp_pillar_tools))")
+
+    return Dict{String,Any}(
+        "cli_version" => String(Friedman.FRDC_VERSION),
+        "mems_version" => String(Friedman.MEMS_VERSION),
+        "julia_version" => string(VERSION),
+        "envelope_schema_version" => _ENVELOPE_SCHEMA_VERSION,
+        "mcp_protocol_version" => _MCP_PROTOCOL_VERSION,
+        "pillars" => pillars_payload,
+        "ops" => ops_payload,
+        "mcp_control_tools" => mcp_control_tools,
+        "mcp_pillar_tools" => mcp_pillar_tools,
+    )
+end
+
+function _canonical_json_bytes(catalog::Dict{String,Any})::Vector{UInt8}
     io = IOBuffer()
-    ctx = IOContext(io, :color => true)
-    f(ctx)
+    Friedman.write_json_value(io, catalog)
     return take!(io)
 end
 
-function _capture_catalog(cmd::Vector{String})
-    # Capture table, csv, and json `data` payload directly through run_cli / dispatch
-    # so formatting matches live execution byte-for-byte.
-    table_bytes = _capture_stdout_bytes() do
-        Friedman.run_cli(vcat(["--quiet"], cmd, ["--format", "table"]))
-    end
-    csv_bytes = _capture_stdout_bytes() do
-        Friedman.run_cli(vcat(["--quiet"], cmd, ["--format", "csv"]))
-    end
-    json_bytes = _capture_stdout_bytes() do
-        Friedman.run_cli(vcat(["--quiet"], cmd, ["--format", "json"]))
-    end
-    # Extract exact `data` JSON object string for Tier 3 envelope assembly
-    doc = JSON3.read(String(json_bytes))
-    data_json = Vector{UInt8}(JSON3.write(doc.data))
-    return (table=table_bytes, csv=csv_bytes, json_data=data_json)
-end
+"""
+    generate_fastpath_pack(output_path::AbstractString; source_stamp::UInt64=UInt64(0), compress::Bool=true)
 
-function _build_mcp_payloads()
-    tools = Friedman._mcp_tools()
-    n_tools = UInt32(length(tools))
-    str_pool_off = UInt32(8 + 52 * length(tools))
-    full_buf = UInt8[]
-    compact_buf = UInt8[]
-    pool = _StringPool()
-    idx_io = IOBuffer()
-    write(idx_io, htol(n_tools))
-    write(idx_io, htol(str_pool_off))
+Build and atomically write a deterministic `FRDCACHE v3` binary catalog pack
+from the live `Friedman` operation registry and MCP tool definitions.
+"""
+function generate_fastpath_pack(
+    output_path::AbstractString;
+    source_stamp::UInt64 = UInt64(0),
+    compress::Bool = true,
+)
+    catalog = _build_catalog()
+    raw_bytes = _canonical_json_bytes(catalog)
+    raw_len = length(raw_bytes)
+    raw_len <= Int(typemax(UInt32)) || error("Catalog payload exceeds UInt32 size limit: $(raw_len)")
 
-    for (tname, leaf, path) in tools
-        length(path) <= 4 || error("MCP tool path exceeds 4 segments: $path")
-        name_off, name_len = _intern!(pool, tname)
-        fam_off, fam_len = _intern!(pool, leaf.family)
-        seg_offs = ntuple(4) do j
-            j <= length(path) ? _intern!(pool, path[j])[1] : UInt32(0)
-        end
-
-        full_obj = Dict{String,Any}(
-            "name" => tname,
-            "description" => Friedman._mcp_tool_description(leaf; compact=false),
-            "family" => leaf.family,
-            "inputSchema" => Friedman._mcp_input_schema(leaf, path; compact=false),
-        )
-        full_str = JSON3.write(full_obj)
-        full_off = UInt32(length(full_buf))
-        full_len = UInt32(ncodeunits(full_str))
-        append!(full_buf, codeunits(full_str))
-
-        compact_obj = Dict{String,Any}(
-            "name" => tname,
-            "description" => Friedman._mcp_tool_description(leaf; compact=true),
-            "family" => leaf.family,
-            "inputSchema" => Friedman._mcp_input_schema(leaf, path; compact=true),
-        )
-        compact_str = JSON3.write(compact_obj)
-        compact_off = UInt32(length(compact_buf))
-        compact_len = UInt32(ncodeunits(compact_str))
-        append!(compact_buf, codeunits(compact_str))
-
-        for v in (name_off, name_len, fam_off, fam_len, UInt32(length(path)),
-                  seg_offs[1], seg_offs[2], seg_offs[3], seg_offs[4],
-                  full_off, full_len, compact_off, compact_len)
-            write(idx_io, htol(v))
+    flags = UInt32(0)
+    stored_bytes = raw_bytes
+    if compress
+        compressed = _zlib_compress(raw_bytes; level = 6)
+        if compressed !== nothing
+            stored_bytes = compressed
+            flags = FRDCACHE_FLAG_ZLIB
         end
     end
-    write(idx_io, pool.buf)
-    return (index=take!(idx_io), full=full_buf, compact=compact_buf, count=length(tools))
-end
 
-function _write_sorted_json_dict(d::AbstractDict{String,String})::String
-    io = IOBuffer()
-    write(io, '{')
-    ks = sort!(collect(keys(d)))
-    for (i, k) in enumerate(ks)
-        i > 1 && write(io, ',')
-        write(io, JSON3.write(k))
-        write(io, ':')
-        write(io, JSON3.write(d[k]))
-    end
-    write(io, '}')
-    return String(take!(io))
-end
+    comp_len = length(stored_bytes)
+    comp_len <= Int(typemax(UInt32)) || error("Stored payload exceeds UInt32 size limit: $(comp_len)")
 
-function generate_fastpath_pack(output_path::AbstractString;
-                                source_stamp::UInt64=UInt64(0),
-                                source_root::String="")
-    app = Friedman.APP
-    root = app.root
+    payload_crc = _crc32_ieee(stored_bytes)
+    op_count = length(catalog["ops"])
+    pillar_count = length(catalog["pillars"])
 
-    # 1. Collect metadata table
-    manifest = Friedman._envelope_manifest()
-    deps_str = Dict{String,String}(String(k) => String(v) for (k, v) in manifest["dependency_versions"])
-    warranty_bytes = _capture_stdout_bytes() do
-        Friedman.dispatch(app, ["--warranty"])
-    end
-    conditions_bytes = _capture_stdout_bytes() do
-        Friedman.dispatch(app, ["--conditions"])
-    end
+    hdr_io = IOBuffer()
+    write(hdr_io, FRDCACHE_MAGIC)
+    write(hdr_io, htol(FRDCACHE_VERSION))
+    write(hdr_io, htol(flags))
+    write(hdr_io, htol(payload_crc))
+    write(hdr_io, htol(UInt32(raw_len)))
+    write(hdr_io, htol(UInt32(comp_len)))
+    write(hdr_io, htol(source_stamp))
+    write(hdr_io, htol(UInt32(op_count)))
+    write(hdr_io, htol(UInt32(pillar_count)))
+    write(hdr_io, htol(UInt32(0)))
+    hdr_bytes = take!(hdr_io)
+    length(hdr_bytes) == Int(FRDCACHE_HEADER_SIZE) ||
+        error("Internal FRDCACHE header size mismatch: $(length(hdr_bytes)) != $(FRDCACHE_HEADER_SIZE)")
 
-    meta_pairs = Pair{String,String}[
-        "agent_guide_json_escaped" => JSON3.write(Friedman._AGENT_GUIDE_MD),
-        "cli_git_sha"              => String(manifest["git_sha"]),
-        "cli_name"                 => String(app.name),
-        "cli_version"              => string(Friedman.FRIEDMAN_VERSION),
-        "conditions_text"          => String(conditions_bytes),
-        "julia_version"            => string(VERSION),
-        "machine"                  => String(manifest["machine"]),
-        "manifest_deps_json"       => _write_sorted_json_dict(deps_str),
-        "mcp_instructions"         => String(Friedman._MCP_INSTRUCTIONS),
-        "mcp_protocol_version"     => String(Friedman._MCP_PROTOCOL_VERSION),
-        "mems_git_sha"             => String(Friedman._BUNDLED_MANIFEST_STATIC.git_sha),
-        "mems_version"             => String(Friedman._cached_mems_version()),
-        "os"                       => String(manifest["os"]),
-        "version_line"             => "$(app.name) v$(app.version)\n",
-        "warranty_text"            => String(warranty_bytes),
-    ]
-    if source_stamp > 0 && !isempty(source_root)
-        push!(meta_pairs, "source_root" => source_root)
-    end
-    sort!(meta_pairs; by=first)
-
-    # 2. Walk command tree for node_tbl, alias_tbl, help payloads, and schema payloads
-    node_rows = Tuple{String,UInt32}[]
-    alias_rows = Tuple{String,String}[]
-    # group_name => Vector{Tuple{entry_key, payload_bytes}}
-    groups = Dict{String,Vector{Tuple{String,Vector{UInt8}}}}()
-    push_entry!(grp::String, key::String, bytes::Vector{UInt8}) =
-        push!(get!(groups, grp, Tuple{String,Vector{UInt8}}[]), (key, bytes))
-
-    # Root entry & root aliases
-    push!(node_rows, ("", UInt32(0)))
-    for (al, target) in root.aliases
-        push!(alias_rows, ("|$al", target))
-    end
-    push_entry!("help:_root", "H:", _capture_help_color(io -> Friedman.print_help(io, app)))
-    push_entry!("help:_root", "H:repl", _capture_help_color(io -> Friedman.print_repl_help(io; prog="$(app.name) repl")))
-    push_entry!("schema:_root", "S:", Vector{UInt8}(JSON3.write(Friedman._schema_node(root, String[]))))
-
-    function walk_tree(node::Friedman.NodeCommand, path::Vector{String})
-        for name in sort!(collect(keys(node.subcmds)))
-            sub = node.subcmds[name]
-            p = vcat(path, [name])
-            pstr = join(p, " ")
-            prog = isempty(p) ? app.name : "$(app.name) $pstr"
-            top = p[1]
-            als = Friedman._aliases_for(node, name)
-            if sub isa Friedman.NodeCommand
-                push!(node_rows, (pstr, UInt32(0)))
-                for (al, target) in sub.aliases
-                    push!(alias_rows, ("$pstr|$al", target))
-                end
-                push_entry!("help:$top", "H:$pstr",
-                            _capture_help_color(io -> Friedman.print_help(io, sub; prog=prog, aliases=als)))
-                push_entry!("schema:$top", "S:$pstr",
-                            Vector{UInt8}(JSON3.write(Friedman._schema_node(sub, p; aliases=als))))
-                walk_tree(sub, p)
-            else
-                fl = NODE_IS_LEAF
-                any(a -> a.required, sub.args) && (fl |= NODE_HAS_REQUIRED_ARG)
-                any(o -> o.name == "seed", sub.options) && (fl |= NODE_OWNS_SEED)
-                (any(o -> o.short == "q", sub.options) || any(f -> f.short == "q", sub.flags)) &&
-                    (fl |= NODE_OWNS_SHORT_Q)
-                (any(o -> o.name == "compact", sub.options) || any(f -> f.name == "compact", sub.flags)) &&
-                    (fl |= NODE_OWNS_COMPACT)
-                any(o -> o.name == "format", sub.options) && (fl |= NODE_HAS_FORMAT_OPT)
-                push!(node_rows, (pstr, fl))
-                push_entry!("help:$top", "H:$pstr",
-                            _capture_help_color(io -> Friedman.print_help(io, sub; prog=prog, aliases=als)))
-                push_entry!("schema:$top", "S:$pstr",
-                            Vector{UInt8}(JSON3.write(Friedman._schema_leaf(sub, p; aliases=als))))
-            end
-        end
-    end
-    walk_tree(root, String[])
-    sort!(node_rows; by=first)
-    sort!(alias_rows; by=first)
-
-    # 3. Path replacements table
-    repl_rows = Tuple{String,String}[
-        (join(old_p, " "), join(new_p, " "))
-        for (old_p, new_p) in Friedman._PATH_REPLACEMENTS
-    ]
-    sort!(repl_rows; by=first)
-
-    # 4. Shell completions (1 block per shell)
-    push_entry!("comp:bash", "C:bash", Vector{UInt8}(Friedman.generate_bash_completion(app)))
-    push_entry!("comp:zsh",  "C:zsh",  Vector{UInt8}(Friedman.generate_zsh_completion(app)))
-    push_entry!("comp:fish", "C:fish", Vector{UInt8}(Friedman.generate_fish_completion(app)))
-
-    # 5. Static offline catalogs (Tier 3: data list & io sources)
-    dl = _capture_catalog(["data", "list"])
-    push_entry!("data:catalogs", "D:data_list:table",     dl.table)
-    push_entry!("data:catalogs", "D:data_list:csv",       dl.csv)
-    push_entry!("data:catalogs", "D:data_list:json_data", dl.json_data)
-    ios = _capture_catalog(["io", "sources"])
-    push_entry!("data:catalogs", "D:io_sources:table",     ios.table)
-    push_entry!("data:catalogs", "D:io_sources:csv",       ios.csv)
-    push_entry!("data:catalogs", "D:io_sources:json_data", ios.json_data)
-
-    # 6. MCP tool discovery blocks (#299)
-    mcp = _build_mcp_payloads()
-    push_entry!("mcp:index",   "M:index",   mcp.index)
-    push_entry!("mcp:full",    "M:full",    mcp.full)
-    push_entry!("mcp:compact", "M:compact", mcp.compact)
-
-    # 7. Compress groups into deterministic sorted block list & build entry records
-    group_names = sort!(collect(keys(groups)))
-    comp_blocks = Vector{Vector{UInt8}}(undef, length(group_names))
-    block_meta = Vector{Tuple{UInt32,UInt32,UInt32}}(undef, length(group_names)) # (comp_len, raw_len, raw_crc32)
-    raw_entries = Tuple{String,UInt32,UInt32,UInt32}[] # (key, block_idx0, raw_off, raw_len)
-
-    for (bi, gname) in enumerate(group_names)
-        items = sort!(groups[gname]; by=first)
-        raw_buf = UInt8[]
-        for (ekey, payload) in items
-            roff = UInt32(length(raw_buf))
-            rlen = UInt32(length(payload))
-            append!(raw_buf, payload)
-            push!(raw_entries, (ekey, UInt32(bi - 1), roff, rlen))
-        end
-        rcrc = _zlib_crc32(raw_buf)
-        cbuf = _zlib_compress9(raw_buf)
-        comp_blocks[bi] = cbuf
-        block_meta[bi] = (UInt32(length(cbuf)), UInt32(length(raw_buf)), rcrc)
-    end
-    sort!(raw_entries; by=first)
-
-    # 8. Intern all strings into shared key_pool (deterministic order)
-    pool = _StringPool()
-    meta_encoded = NTuple{4,UInt32}[]
-    for (k, v) in meta_pairs
-        ko, kl = _intern!(pool, k)
-        vo, vl = _intern!(pool, v)
-        push!(meta_encoded, (ko, kl, vo, vl))
-    end
-    node_encoded = NTuple{3,UInt32}[]
-    for (p, fl) in node_rows
-        po, pl = _intern!(pool, p)
-        push!(node_encoded, (po, pl, fl))
-    end
-    repl_encoded = NTuple{4,UInt32}[]
-    for (old_s, new_s) in repl_rows
-        oo, ol = _intern!(pool, old_s)
-        no, nl = _intern!(pool, new_s)
-        push!(repl_encoded, (oo, ol, no, nl))
-    end
-    alias_encoded = NTuple{4,UInt32}[]
-    for (ak, av) in alias_rows
-        ko, kl = _intern!(pool, ak)
-        vo, vl = _intern!(pool, av)
-        push!(alias_encoded, (ko, kl, vo, vl))
-    end
-    entry_encoded = NTuple{5,UInt32}[]
-    for (ekey, bidx, roff, rlen) in raw_entries
-        ko, kl = _intern!(pool, ekey)
-        push!(entry_encoded, (ko, kl, bidx, roff, rlen))
-    end
-
-    # 9. Compute exact section offsets
-    meta_off = FRDCACHE_HEADER_SIZE
-    meta_len = UInt32(16 * length(meta_encoded))
-    node_off = meta_off + meta_len
-    node_len = UInt32(12 * length(node_encoded))
-    repl_off = node_off + node_len
-    repl_len = UInt32(16 * length(repl_encoded))
-    alias_off = repl_off + repl_len
-    alias_len = UInt32(16 * length(alias_encoded))
-    block_off = alias_off + alias_len
-    block_len = UInt32(16 * length(block_meta))
-    entry_off = block_off + block_len
-    entry_len = UInt32(20 * length(entry_encoded))
-    key_pool_off = entry_off + entry_len
-    key_pool_len = UInt32(length(pool.buf))
-    index_end = key_pool_off + key_pool_len
-
-    # Assign block file offsets starting at index_end
-    block_encoded = Vector{NTuple{4,UInt32}}(undef, length(block_meta))
-    cur_off = index_end
-    for (i, (clen, rlen, rcrc)) in enumerate(block_meta)
-        block_encoded[i] = (cur_off, clen, rlen, rcrc)
-        cur_off += clen
-    end
-
-    # 10. Serialize header + index region [20 .. index_end-1] to compute CRC32
-    idx_body = IOBuffer()
-    for v in (
-        UInt32(length(meta_encoded)),
-        UInt32(length(node_encoded)),
-        UInt32(length(repl_encoded)),
-        UInt32(length(alias_encoded)),
-        UInt32(length(block_encoded)),
-        UInt32(length(entry_encoded)),
-        meta_off, meta_len,
-        node_off, node_len,
-        repl_off, repl_len,
-        alias_off, alias_len,
-        block_off, block_len,
-        entry_off, entry_len,
-        key_pool_off, key_pool_len,
-    )
-        write(idx_body, htol(v))
-    end
-    write(idx_body, htol(source_stamp))
-    write(idx_body, htol(UInt32(0))) # reserved
-
-    for rec in meta_encoded, v in rec
-        write(idx_body, htol(v))
-    end
-    for rec in node_encoded, v in rec
-        write(idx_body, htol(v))
-    end
-    for rec in repl_encoded, v in rec
-        write(idx_body, htol(v))
-    end
-    for rec in alias_encoded, v in rec
-        write(idx_body, htol(v))
-    end
-    for rec in block_encoded, v in rec
-        write(idx_body, htol(v))
-    end
-    for rec in entry_encoded, v in rec
-        write(idx_body, htol(v))
-    end
-    write(idx_body, pool.buf)
-
-    idx_bytes = take!(idx_body)
-    length(idx_bytes) == Int(index_end - 20) ||
-        error("internal size mismatch: $(length(idx_bytes)) != $(index_end - 20)")
-    header_crc = _zlib_crc32(idx_bytes)
-
-    # 11. Write final binary file atomically
-    out_dir = dirname(abspath(output_path))
+    abs_out = abspath(String(output_path))
+    out_dir = dirname(abs_out)
     isdir(out_dir) || mkpath(out_dir)
-    tmp_path = output_path * ".tmp." * string(getpid())
-    open(tmp_path, "w") do io
-        write(io, FRDCACHE_MAGIC)
-        write(io, htol(FRDCACHE_VERSION))
-        write(io, htol(UInt32(0))) # flags
-        write(io, htol(header_crc))
-        write(io, idx_bytes)
-        for cbuf in comp_blocks
-            write(io, cbuf)
+    tmp_path = abs_out * ".tmp." * string(getpid()) * "." * string(time_ns())
+    try
+        open(tmp_path, "w") do io
+            write(io, hdr_bytes)
+            write(io, stored_bytes)
         end
+        mv(tmp_path, abs_out; force = true)
+    catch
+        isfile(tmp_path) && rm(tmp_path; force = true)
+        rethrow()
     end
-    mv(tmp_path, output_path; force=true)
 
     return (
-        path = String(output_path),
-        total_bytes = filesize(output_path),
-        index_bytes = Int(index_end),
-        n_meta = length(meta_encoded),
-        n_nodes = length(node_encoded),
-        n_repls = length(repl_encoded),
-        n_aliases = length(alias_encoded),
-        n_blocks = length(block_encoded),
-        n_entries = length(entry_encoded),
-        n_mcp_tools = mcp.count,
+        path = abs_out,
+        total_bytes = filesize(abs_out),
+        raw_bytes = raw_len,
+        comp_bytes = comp_len,
+        flags = flags,
+        crc32 = payload_crc,
+        source_stamp = source_stamp,
+        op_count = op_count,
+        pillar_count = pillar_count,
+        mcp_control_count = length(catalog["mcp_control_tools"]),
+        mcp_pillar_count = length(catalog["mcp_pillar_tools"]),
     )
 end
 
 function _parse_cli_args(args::Vector{String})
     out = ""
     stamp = UInt64(0)
-    sroot = ""
+    compress = true
     i = 1
     while i <= length(args)
         a = args[i]
-        if a == "--output" || a == "-o"
-            i + 1 <= length(args) || error("$a requires a path")
+        if a == "--output"
+            i + 1 <= length(args) || error("--output requires a file path")
             out = args[i + 1]
             i += 2
         elseif startswith(a, "--output=")
             out = a[10:end]
             i += 1
         elseif a == "--source-stamp"
-            i + 1 <= length(args) || error("--source-stamp requires a unix integer")
+            i + 1 <= length(args) || error("--source-stamp requires an unsigned integer")
             stamp = parse(UInt64, args[i + 1])
             i += 2
         elseif startswith(a, "--source-stamp=")
             stamp = parse(UInt64, a[16:end])
             i += 1
-        elseif a == "--source-root"
-            i + 1 <= length(args) || error("--source-root requires a directory path")
-            sroot = args[i + 1]
-            i += 2
-        elseif startswith(a, "--source-root=")
-            sroot = a[15:end]
+        elseif a == "--no-compress"
+            compress = false
             i += 1
         else
-            error("unknown argument: $a")
+            error("Unknown argument: $(a)")
         end
     end
-    isempty(out) && error("usage: julia --project tools/gen_fastpath_pack.jl --output <path> [--source-stamp <unix>] [--source-root <dir>]")
-    return out, stamp, sroot
+    isempty(out) && error(
+        "Usage: julia --startup-file=no --project=. tools/gen_fastpath_pack.jl " *
+        "--output <path> [--source-stamp <uint64>] [--no-compress]",
+    )
+    return (output = out, source_stamp = stamp, compress = compress)
 end
 
 if abspath(PROGRAM_FILE) == @__FILE__
-    out, stamp, sroot = _parse_cli_args(ARGS)
-    stats = generate_fastpath_pack(out; source_stamp=stamp, source_root=sroot)
-    println("Generated FRDCACHE v2: $(stats.path) ($(round(stats.total_bytes / 1024; digits=1)) KiB; " *
-            "index=$(round(stats.index_bytes / 1024; digits=1)) KiB, " *
-            "blocks=$(stats.n_blocks), entries=$(stats.n_entries), " *
-            "nodes=$(stats.n_nodes), aliases=$(stats.n_aliases), repls=$(stats.n_repls), mcp=$(stats.n_mcp_tools))")
+    opts = _parse_cli_args(ARGS)
+    stats = generate_fastpath_pack(
+        opts.output;
+        source_stamp = opts.source_stamp,
+        compress = opts.compress,
+    )
+    ratio = stats.comp_bytes > 0 ? round(stats.raw_bytes / stats.comp_bytes; digits = 2) : 1.0
+    mode_lbl = (stats.flags & FRDCACHE_FLAG_ZLIB) != UInt32(0) ? "zlib" : "raw"
+    println(
+        "Generated FRDCACHE v3: $(stats.path) " *
+        "($(round(stats.total_bytes / 1024; digits = 1)) KiB $(mode_lbl), " *
+        "raw=$(round(stats.raw_bytes / 1024; digits = 1)) KiB, ratio=$(ratio)x, " *
+        "ops=$(stats.op_count), pillars=$(stats.pillar_count), " *
+        "mcp=$(stats.mcp_control_count)+$(stats.mcp_pillar_count), " *
+        "crc32=0x$(string(stats.crc32; base = 16, pad = 8)))",
+    )
 end
