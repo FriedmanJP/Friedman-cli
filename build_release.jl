@@ -255,7 +255,9 @@ function _write_precompile_script(path::String)::Nothing
             _pc_run(["estimate", "multivariate", "lp", "--data", denmark_jld2, "--shock", "1", "--horizons", "4"])
             _pc_run(["filter", "hp", "--data", denmark_jld2])
             _pc_run(["test", "johansen", "--data", denmark_jld2, "--lags", "2"])
-            _pc_run(["io", "leontief", "--handle", ":wiot"])
+            wiot_jld2 = joinpath(outdir, "wiot.jld2")
+            _pc_run(["data", "example", "--dataset", "wiot", "--save", wiot_jld2])
+            _pc_run(["io", "leontief", "--handle", wiot_jld2])
 
             # Structural macro presets and linear solver
             sw_jld2 = joinpath(outdir, "sw2007.jld2")
