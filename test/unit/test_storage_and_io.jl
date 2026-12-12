@@ -151,6 +151,42 @@ const _MEM = MacroEconometricModels
             @test err_corrupt.code == "data/corrupt-handle"
             @test err_corrupt.exit_code == 3
 
+            # Corrupt mid-file HDF5 object header & post-header truncation map to data/corrupt-handle (exit 3)
+            raw_valid = read(art.path)
+            mid_corrupt = copy(raw_valid)
+            mid_corrupt[560:min(length(mid_corrupt), 580)] .= 0xff
+            write(joinpath(dir, "mid_corrupt.jld2"), mid_corrupt)
+            write(joinpath(dir, "trunc_corrupt.jld2"), raw_valid[1:min(length(raw_valid), 600)])
+
+            for corrupt_ref in ("mid_corrupt.jld2", "trunc_corrupt.jld2")
+                for fn in (
+                    () -> Friedman.load_handle(corrupt_ref; ctx = ctx, cache = nothing),
+                    () -> Friedman.inspect_handle(corrupt_ref; ctx = ctx),
+                    () -> Friedman.list_handle_keys(corrupt_ref; ctx = ctx),
+                )
+                    err_mid = try
+                        fn()
+                        nothing
+                    catch e
+                        e
+                    end
+                    @test err_mid isa Friedman.FrdcError
+                    @test err_mid.code == "data/corrupt-handle"
+                    @test err_mid.exit_code == 3
+                end
+            end
+
+            # Appending a bundle key onto a mid-corrupted JLD2 file also maps to data/corrupt-handle (exit 3)
+            err_bcorrupt = try
+                Friedman.save_handle(var_fit, "mid_corrupt.jld2#extra"; ctx = ctx)
+                nothing
+            catch e
+                e
+            end
+            @test err_bcorrupt isa Friedman.FrdcError
+            @test err_bcorrupt.code == "data/corrupt-handle"
+            @test err_bcorrupt.exit_code == 3
+
             # Non-.jld2 extensions rejected at parse_handle_ref
             for bad_ref in ("model.bin", "model.toml", "model.json", "model.dat")
                 err_ext = try

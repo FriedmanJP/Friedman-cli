@@ -275,76 +275,80 @@ function _save_bundle_entry_jld2(
 
             if isfile(dest)
                 _sniff_jld2(dest)
-                JLD2.jldopen(dest, "r") do src_f
-                    haskey(src_f, "header") || throw(FrdcError(
-                        "data/corrupt-handle",
-                        "Bundle file '$(dest)' is missing its header group.";
-                        exit_code = 3,
-                    ))
-                    root_hdr = src_f["header"]
-                    (root_hdr isa AbstractDict && get(root_hdr, "bundle", false) === true) || throw(FrdcError(
-                        "data/not-a-bundle",
-                        "Existing file '$(dest)' is a single-object handle, not a workspace bundle.";
-                        exit_code = 3,
-                        field = "handle",
-                        got = "$(dest)#$(key)",
-                        fix_hint = "Target a bundle archive or save without a #key selector.",
-                    ))
-                    ver = get(root_hdr, "format_version", nothing)
-                    ver == 2 || throw(FrdcError(
-                        "data/version-mismatch",
-                        "Unsupported bundle format_version $(ver) in '$(dest)' (expected 2).";
-                        exit_code = 3,
-                    ))
-
-                    src_entries = get(root_hdr, "entries", Dict{String,Any}())
-                    src_slots = get(root_hdr, "entry_slots", Dict{String,String}())
-                    old_entries = Dict{String,Any}(String(k) => v for (k, v) in src_entries)
-                    old_slots = Dict{String,String}(String(k) => String(v) for (k, v) in src_slots)
-
-                    if !overwrite && haskey(old_entries, key)
-                        throw(FrdcError(
-                            "data/key-exists",
-                            "Bundle key '$(key)' already exists in '$(dest)' and overwrite=false.";
+                try
+                    JLD2.jldopen(dest, "r") do src_f
+                        haskey(src_f, "header") || throw(FrdcError(
+                            "data/corrupt-handle",
+                            "Bundle file '$(dest)' is missing its header group.";
                             exit_code = 3,
-                            field = "key",
-                            got = key,
-                            fix_hint = "Pass overwrite=true or choose another #key name.",
                         ))
-                    end
+                        root_hdr = src_f["header"]
+                        (root_hdr isa AbstractDict && get(root_hdr, "bundle", false) === true) || throw(FrdcError(
+                            "data/not-a-bundle",
+                            "Existing file '$(dest)' is a single-object handle, not a workspace bundle.";
+                            exit_code = 3,
+                            field = "handle",
+                            got = "$(dest)#$(key)",
+                            fix_hint = "Target a bundle archive or save without a #key selector.",
+                        ))
+                        ver = get(root_hdr, "format_version", nothing)
+                        ver == 2 || throw(FrdcError(
+                            "data/version-mismatch",
+                            "Unsupported bundle format_version $(ver) in '$(dest)' (expected 2).";
+                            exit_code = 3,
+                        ))
 
-                    JLD2.jldopen(tmp_bundle, "w"; compress = compress) do dst_f
-                        # Copy sibling raw entry headers & plain payload dicts without deserializing structs.
-                        for (sk, seh) in old_entries
-                            sk == key && continue
-                            sslot = get(old_slots, sk, _bundle_slot(sk))
-                            eh_k = "entries/$(sslot)/header"
-                            ep_k = "entries/$(sslot)/payload"
-                            dst_f[eh_k] = haskey(src_f, eh_k) ? src_f[eh_k] : seh
-                            haskey(src_f, ep_k) || throw(FrdcError(
-                                "data/corrupt-handle",
-                                "Bundle '$(dest)' is missing payload for sibling key '$(sk)'.";
+                        src_entries = get(root_hdr, "entries", Dict{String,Any}())
+                        src_slots = get(root_hdr, "entry_slots", Dict{String,String}())
+                        old_entries = Dict{String,Any}(String(k) => v for (k, v) in src_entries)
+                        old_slots = Dict{String,String}(String(k) => String(v) for (k, v) in src_slots)
+
+                        if !overwrite && haskey(old_entries, key)
+                            throw(FrdcError(
+                                "data/key-exists",
+                                "Bundle key '$(key)' already exists in '$(dest)' and overwrite=false.";
                                 exit_code = 3,
+                                field = "key",
+                                got = key,
+                                fix_hint = "Pass overwrite=true or choose another #key name.",
                             ))
-                            dst_f[ep_k] = src_f[ep_k]
                         end
 
-                        dst_f["entries/$(slot)/header"] = new_eh
-                        dst_f["entries/$(slot)/payload"] = new_ep
-                        old_entries[key] = new_eh
-                        old_slots[key] = slot
+                        JLD2.jldopen(tmp_bundle, "w"; compress = compress) do dst_f
+                            # Copy sibling raw entry headers & plain payload dicts without deserializing structs.
+                            for (sk, seh) in old_entries
+                                sk == key && continue
+                                sslot = get(old_slots, sk, _bundle_slot(sk))
+                                eh_k = "entries/$(sslot)/header"
+                                ep_k = "entries/$(sslot)/payload"
+                                dst_f[eh_k] = haskey(src_f, eh_k) ? src_f[eh_k] : seh
+                                haskey(src_f, ep_k) || throw(FrdcError(
+                                    "data/corrupt-handle",
+                                    "Bundle '$(dest)' is missing payload for sibling key '$(sk)'.";
+                                    exit_code = 3,
+                                ))
+                                dst_f[ep_k] = src_f[ep_k]
+                            end
 
-                        dst_f["header"] = Dict{String,Any}(
-                            "format_version" => 2,
-                            "bundle" => true,
-                            "note" => isempty(note) ? String(get(root_hdr, "note", "")) : String(note),
-                            "package_version" => get(new_eh, "package_version", get(root_hdr, "package_version", "2.0.1")),
-                            "julia_version" => string(VERSION),
-                            "created" => get(root_hdr, "created", get(new_eh, "created", "")),
-                            "entries" => old_entries,
-                            "entry_slots" => old_slots,
-                        )
+                            dst_f["entries/$(slot)/header"] = new_eh
+                            dst_f["entries/$(slot)/payload"] = new_ep
+                            old_entries[key] = new_eh
+                            old_slots[key] = slot
+
+                            dst_f["header"] = Dict{String,Any}(
+                                "format_version" => 2,
+                                "bundle" => true,
+                                "note" => isempty(note) ? String(get(root_hdr, "note", "")) : String(note),
+                                "package_version" => get(new_eh, "package_version", get(root_hdr, "package_version", "2.0.1")),
+                                "julia_version" => string(VERSION),
+                                "created" => get(root_hdr, "created", get(new_eh, "created", "")),
+                                "entries" => old_entries,
+                                "entry_slots" => old_slots,
+                            )
+                        end
                     end
+                catch ex
+                    _rethrow_jld2_error(ex, "$(dest)#$(key)")
                 end
             else
                 JLD2.jldopen(tmp_bundle, "w"; compress = compress) do dst_f
@@ -456,6 +460,37 @@ function _map_serial_error(ex, ref_raw::String)::FrdcError
     )
 end
 
+function _is_corrupt_jld2_exception(ex)::Bool
+    ex isa EOFError && return true
+    parentmodule(typeof(ex)) === JLD2 && return true
+    if ex isa ErrorException
+        low = lowercase(ex.msg)
+        return occursin("hdf5", low) || occursin("jld2", low) ||
+               occursin("object header", low) || occursin("superblock", low) ||
+               occursin("corrupt", low) || occursin("truncated", low) ||
+               occursin("zlib", low) || occursin("inflate", low) ||
+               occursin("checksum", low)
+    end
+    return false
+end
+
+function _rethrow_jld2_error(ex, ref_raw::String)
+    ex isa FrdcError && rethrow()
+    ex isa MEM.SerializationError && throw(_map_serial_error(ex, ref_raw))
+    if _is_corrupt_jld2_exception(ex)
+        throw(FrdcError(
+            "data/corrupt-handle",
+            "Corrupt or unreadable JLD2 archive '$(ref_raw)': $(sprint(showerror, ex))";
+            exit_code = 3,
+            field = "handle",
+            expected = "valid JLD2 v2 archive",
+            got = ref_raw,
+            fix_hint = "Re-create the .jld2 handle from source data or estimation.",
+        ))
+    end
+    rethrow()
+end
+
 function _stat_fingerprint(path::String)::String
     st = stat(path)
     return string(st.inode, ":", st.size, ":", reinterpret(UInt64, Float64(st.mtime)), ":", reinterpret(UInt64, Float64(st.ctime)))
@@ -486,8 +521,7 @@ function load_handle(
     info = try
         _cached_model_info(dest, fp)
     catch ex
-        ex isa MEM.SerializationError && throw(_map_serial_error(ex, href.raw))
-        rethrow()
+        _rethrow_jld2_error(ex, href.raw)
     end
 
     ver = get(info, "format_version", nothing)
@@ -522,8 +556,7 @@ function load_handle(
                 MEM.load_model(dest; verify_integrity = verify_integrity)
             end
         catch ex
-            ex isa MEM.SerializationError && throw(_map_serial_error(ex, href.raw))
-            rethrow()
+            _rethrow_jld2_error(ex, href.raw)
         end
         if cache !== nothing && verify_integrity && !isempty(digest)
             cache_key = "jld2:" * digest * ":" * fp
@@ -560,8 +593,7 @@ function load_handle(
                 MEM.load_model(dest, href.key; verify_integrity = verify_integrity)
             end
         catch ex
-            ex isa MEM.SerializationError && throw(_map_serial_error(ex, href.raw))
-            rethrow()
+            _rethrow_jld2_error(ex, href.raw)
         end
         if cache !== nothing && verify_integrity && !isempty(entry_digest)
             cache_key = "jld2:" * entry_digest * ":" * fp
@@ -597,8 +629,7 @@ function inspect_handle(
     info = try
         _cached_model_info(dest, _stat_fingerprint(dest))
     catch ex
-        ex isa MEM.SerializationError && throw(_map_serial_error(ex, href.raw))
-        rethrow()
+        _rethrow_jld2_error(ex, href.raw)
     end
 
     is_bundle = get(info, "bundle", false) === true
@@ -703,6 +734,6 @@ function list_handle_keys(
             end
             throw(_map_serial_error(ex, href.raw))
         end
-        rethrow()
+        _rethrow_jld2_error(ex, href.raw)
     end
 end
