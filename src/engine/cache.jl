@@ -23,6 +23,7 @@ mutable struct _InFlightLoad
     done::Base.Event
     value::Any
     err::Any
+    generation::UInt64
 end
 
 """
@@ -42,6 +43,7 @@ mutable struct CacheState
     misses::Int
     evictions::Int
     coalesced::Int
+    generation::UInt64
 end
 
 """
@@ -66,52 +68,130 @@ function ContentAddressableCache(; max_bytes::Int = 512 * 1024 * 1024)
         0,
         0,
         0,
+        UInt64(0),
     )
     return ContentAddressableCache(Base.Lockable(st, ReentrantLock()))
 end
 
 const GLOBAL_CACHE = ContentAddressableCache(; max_bytes = 512 * 1024 * 1024)
 
-function _estimate_bytes(val)::Int
-    val === nothing && return 64
-    if val isa AbstractArray
-        return max(64, sizeof(val) + 64)
-    elseif val isa AbstractString
-        return max(64, ncodeunits(val) + 64)
+const _EST_MAX_DEPTH = 6
+const _EST_MAX_ITEMS = 512
+
+function _estimate_bytes_rec(val, depth::Int, max_depth::Int, seen::Base.IdSet{Any})::Int
+    val === nothing && return 8
+    val === missing && return 8
+    val isa Symbol && return 16
+    (val isa Module || val isa Type) && return 64
+    T = typeof(val)
+    if isbitstype(T)
+        return max(8, sizeof(T))
+    end
+    if val isa AbstractString
+        return 32 + ncodeunits(val)
+    end
+    if val in seen
+        return 0
+    end
+    push!(seen, val)
+
+    if val isa Array || val isa Memory
+        if isbitstype(eltype(val))
+            return 64 + sizeof(val)
+        end
+        n = length(val)
+        acc = 64 + n * sizeof(Ptr{Cvoid})
+        (depth >= max_depth || n == 0) && return acc
+        if n <= _EST_MAX_ITEMS
+            for i in eachindex(val)
+                isassigned(val, i) || continue
+                acc += _estimate_bytes_rec(val[i], depth + 1, max_depth, seen)
+            end
+        else
+            step = max(1, fld(n, _EST_MAX_ITEMS))
+            sampled = 0
+            sample_sum = 0
+            idx = firstindex(val)
+            last_idx = lastindex(val)
+            while idx <= last_idx && sampled < _EST_MAX_ITEMS
+                if isassigned(val, idx)
+                    sample_sum += _estimate_bytes_rec(val[idx], depth + 1, max_depth, seen)
+                end
+                sampled += 1
+                idx += step
+            end
+            if sampled > 0
+                acc += round(Int, Float64(sample_sum) * (Float64(n) / Float64(sampled)))
+            end
+        end
+        return acc
     elseif val isa AbstractDict
-        acc = 128
+        n = length(val)
+        acc = 128 + n * 16
+        (depth >= max_depth || n == 0) && return acc
+        seen_items = 0
+        sample_sum = 0
         for (k, v) in val
-            acc += (k isa AbstractString ? ncodeunits(k) : 16)
-            acc += (v isa AbstractArray ? sizeof(v) : (v isa AbstractString ? ncodeunits(v) : 32))
+            sample_sum += _estimate_bytes_rec(k, depth + 1, max_depth, seen)
+            sample_sum += _estimate_bytes_rec(v, depth + 1, max_depth, seen)
+            seen_items += 1
+            seen_items >= _EST_MAX_ITEMS && break
+        end
+        if seen_items > 0
+            acc += seen_items < n ?
+                round(Int, Float64(sample_sum) * (Float64(n) / Float64(seen_items))) :
+                sample_sum
+        end
+        return acc
+    elseif val isa AbstractSet
+        n = length(val)
+        acc = 96 + n * 8
+        (depth >= max_depth || n == 0) && return acc
+        seen_items = 0
+        sample_sum = 0
+        for el in val
+            sample_sum += _estimate_bytes_rec(el, depth + 1, max_depth, seen)
+            seen_items += 1
+            seen_items >= _EST_MAX_ITEMS && break
+        end
+        if seen_items > 0
+            acc += seen_items < n ?
+                round(Int, Float64(sample_sum) * (Float64(n) / Float64(seen_items))) :
+                sample_sum
         end
         return acc
     elseif val isa NamedTuple
         acc = 64
+        depth >= max_depth && return acc + 32 * length(val)
         for v in values(val)
-            acc += (v isa AbstractArray ? sizeof(v) : (v isa AbstractString ? ncodeunits(v) : 32))
+            acc += _estimate_bytes_rec(v, depth + 1, max_depth, seen)
+        end
+        return acc
+    elseif val isa Tuple
+        acc = 64
+        depth >= max_depth && return acc + 32 * length(val)
+        for v in val
+            acc += _estimate_bytes_rec(v, depth + 1, max_depth, seen)
         end
         return acc
     end
-    T = typeof(val)
-    if isbitstype(T)
-        return max(64, sizeof(T))
-    end
-    acc = 128
+
+    acc = 64
     nf = fieldcount(T)
+    if depth >= max_depth
+        return acc + 32 * nf
+    end
     for i in 1:nf
         isdefined(val, i) || continue
-        fv = getfield(val, i)
-        if fv isa AbstractArray
-            acc += sizeof(fv)
-        elseif fv isa AbstractString
-            acc += ncodeunits(fv)
-        elseif fv isa Tuple
-            acc += 32 * length(fv)
-        else
-            acc += 32
-        end
+        acc += _estimate_bytes_rec(getfield(val, i), depth + 1, max_depth, seen)
     end
-    return max(64, acc)
+    return acc
+end
+
+function _estimate_bytes(val; max_depth::Int = _EST_MAX_DEPTH)::Int
+    val === nothing && return 64
+    seen = Base.IdSet{Any}()
+    return max(64, _estimate_bytes_rec(val, 0, max_depth, seen))
 end
 
 function _lru_detach!(st::CacheState, entry::CacheEntry)::Nothing
@@ -225,71 +305,95 @@ function cache_put!(
     return val
 end
 
+function _is_cancel_error(ex)::Bool
+    return ex isa FrdcError && ex.code == "env/cancelled"
+end
+
 """
     cache_get_or_load(cache::ContentAddressableCache, key::AbstractString, loader::Function)
 
 Return cached value for `key`, coalescing concurrent misses behind a single `Base.Event`
-so `loader()` executes strictly once outside the cache lock.
+so `loader()` executes strictly once outside the cache lock. Cancellation errors are
+never cached and live in-flight loads survive concurrent `cache_clear!` calls cleanly.
 """
 function cache_get_or_load(cache::ContentAddressableCache, key::AbstractString, loader::Function)
     k = String(key)
-    found = false
-    cached_val = nothing
-    flight = nothing
-    is_owner = false
+    cancel_retries = 0
+    while true
+        found = false
+        cached_val = nothing
+        flight = nothing
+        is_owner = false
 
-    lock(cache.state) do st
-        entry = get(st.entries, k, nothing)
-        if entry !== nothing
-            entry.hits += 1
-            entry.last_access_ns = time_ns()
-            _lru_move_front!(st, entry)
-            st.hits += 1
-            cached_val = entry.value
-            found = true
-        elseif haskey(st.inflight, k)
-            flight = st.inflight[k]
-            st.coalesced += 1
-            st.hits += 1
-        else
-            st.misses += 1
-            flight = _InFlightLoad(Base.Event(), nothing, nothing)
-            st.inflight[k] = flight
-            is_owner = true
-        end
-    end
-
-    found && return cached_val
-
-    if !is_owner
-        wait(flight.done)
-        flight.err !== nothing && throw(flight.err)
-        return flight.value
-    end
-
-    local val
-    try
-        val = loader()
-    catch ex
         lock(cache.state) do st
-            delete!(st.inflight, k)
-            flight.err = ex
+            entry = get(st.entries, k, nothing)
+            if entry !== nothing
+                entry.hits += 1
+                entry.last_access_ns = time_ns()
+                _lru_move_front!(st, entry)
+                st.hits += 1
+                cached_val = entry.value
+                found = true
+            elseif haskey(st.inflight, k)
+                flight = st.inflight[k]
+                st.coalesced += 1
+                st.hits += 1
+            else
+                st.misses += 1
+                flight = _InFlightLoad(Base.Event(), nothing, nothing, st.generation)
+                st.inflight[k] = flight
+                is_owner = true
+            end
+        end
+
+        found && return cached_val
+
+        if !is_owner
+            wait(flight.done)
+            if flight.err !== nothing
+                if _is_cancel_error(flight.err) && cancel_retries < 8
+                    ctx = ACTIVE_CTX[]
+                    ctx !== nothing && check_cancelled!(ctx.cancel)
+                    cancel_retries += 1
+                    continue
+                end
+                throw(flight.err)
+            end
+            return flight.value
+        end
+
+        local val
+        local sz
+        try
+            val = loader()
+            sz = max(1, _estimate_bytes(val))
+        catch ex
+            lock(cache.state) do st
+                if get(st.inflight, k, nothing) === flight
+                    delete!(st.inflight, k)
+                end
+                flight.err = ex
+                notify(flight.done)
+            end
+            rethrow()
+        end
+
+        lock(cache.state) do st
+            if get(st.inflight, k, nothing) === flight
+                delete!(st.inflight, k)
+            end
+            if !_is_cancel_error(val) &&
+               flight.generation == st.generation &&
+               st.max_bytes > 0 &&
+               sz <= st.max_bytes
+                _insert_or_update_locked!(st, k, val, sz)
+                _lru_evict_to_locked!(st, st.max_bytes)
+            end
+            flight.value = val
             notify(flight.done)
         end
-        rethrow()
+        return val
     end
-
-    sz = max(1, _estimate_bytes(val))
-    lock(cache.state) do st
-        delete!(st.inflight, k)
-        if st.max_bytes > 0 && sz <= st.max_bytes
-            _insert_or_update_locked!(st, k, val, sz)
-            _lru_evict_to_locked!(st, st.max_bytes)
-        end
-        flight.value = val
-        notify(flight.done)
-    end
-    return val
 end
 
 cache_get_or_load(loader::Function, cache::ContentAddressableCache, key::AbstractString) =
@@ -312,7 +416,7 @@ cache_evict_to!(max_bytes::Int)::Int = cache_evict_to!(GLOBAL_CACHE, max_bytes)
 """
     cache_clear!(cache::ContentAddressableCache=GLOBAL_CACHE) -> Nothing
 
-Remove all cached entries from `cache`.
+Remove all cached entries from `cache` while keeping live in-flight singleflight loads intact.
 """
 function cache_clear!(cache::ContentAddressableCache = GLOBAL_CACHE)::Nothing
     lock(cache.state) do st
@@ -320,6 +424,7 @@ function cache_clear!(cache::ContentAddressableCache = GLOBAL_CACHE)::Nothing
         st.head = nothing
         st.tail = nothing
         st.total_bytes = 0
+        st.generation += UInt64(1)
     end
     return nothing
 end

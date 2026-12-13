@@ -212,6 +212,7 @@ function build_mcp_tools(;
         seen = Set{String}(String[t["name"] for t in tools])
         cand_ops = ops === nothing ? list_ops(; pillar_mask = pillar_mask) : OpSpec[o for o in ops]
         for spec in cand_ops
+            spec.pillar === :control && continue
             pillar_enabled(spec.pillar, pillar_mask) || continue
             _matches_ops_filter(spec.id, ops_filter) || continue
             tname = _mcp_flat_leaf_name(spec.id)
@@ -271,12 +272,25 @@ function _execute_mcp_tool_call(
     args::Dict{String,Any},
     pillar_mask::UInt16,
     ops_filter,
-    cancel_tok::CancellationToken,
+    cancel_tok::CancellationToken;
+    cwd::Union{Nothing,AbstractString} = nothing,
+    data_root::Union{Nothing,AbstractString} = nothing,
+    env::Union{Nothing,AbstractDict{<:AbstractString,<:AbstractString}} = nothing,
 )::Dict{String,Any}
     fmt = Symbol(lowercase(String(get(args, "format", "json"))))
     seed_raw = get(args, "seed", 42)
+    eff_env = env === nothing ? ENV : env
+    eff_cwd = (cwd === nothing || isempty(strip(String(cwd)))) ? pwd() : String(cwd)
+    eff_root = if data_root !== nothing && !isempty(strip(String(data_root)))
+        String(data_root)
+    else
+        get(eff_env, "FRDC_DATA_ROOT", nothing)
+    end
     ctx = ExecutionContext(
         seed = seed_raw isa Integer ? seed_raw : 42,
+        cwd = eff_cwd,
+        data_root = eff_root,
+        env = eff_env,
         cancel = cancel_tok,
         format = fmt,
         pillar_mask = pillar_mask,
@@ -287,27 +301,27 @@ function _execute_mcp_tool_call(
         resp = build_schema_response(sym_params, ctx)
         return _mcp_tool_content(JSON3.write(resp); is_error = false)
     elseif tool_name == "frdc_run_dag"
-        env = with_execution_context(ctx) do
+        envelope = with_execution_context(ctx) do
             execute_dag(args, ctx)
         end
-        return _mcp_tool_content(render_output(env, ctx); is_error = (env.status == "error"))
+        return _mcp_tool_content(render_output(envelope, ctx); is_error = (envelope.status == "error"))
     elseif tool_name == "frdc_exec"
         op_id = String(get(args, "op", ""))
         raw_p = get(args, "params", Dict{String,Any}())
-        env = execute_op(
+        envelope = execute_op(
             op_id,
             raw_p isa AbstractDict ? raw_p : Dict{String,Any}(),
             ctx;
             save = get(args, "save", nothing),
             save_plot = get(args, "save_plot", nothing),
         )
-        return _mcp_tool_content(render_output(env, ctx); is_error = (env.status == "error"))
+        return _mcp_tool_content(render_output(envelope, ctx); is_error = (envelope.status == "error"))
     elseif tool_name == "frdc_handle"
         act = String(get(args, "action", ""))
         op_id = startswith(act, "handle.") ? act : ("handle." * act)
         raw_p = get(args, "params", Dict{String,Any}())
-        env = execute_op(op_id, raw_p isa AbstractDict ? raw_p : Dict{String,Any}(), ctx)
-        return _mcp_tool_content(render_output(env, ctx); is_error = (env.status == "error"))
+        envelope = execute_op(op_id, raw_p isa AbstractDict ? raw_p : Dict{String,Any}(), ctx)
+        return _mcp_tool_content(render_output(envelope, ctx); is_error = (envelope.status == "error"))
     end
 
     # Pillar router tools (`frdc_<pillar>`)
@@ -330,22 +344,23 @@ function _execute_mcp_tool_call(
                 ))
             end
             raw_p = get(args, "params", Dict{String,Any}())
-            env = execute_op(
+            envelope = execute_op(
                 op_id,
                 raw_p isa AbstractDict ? raw_p : Dict{String,Any}(),
                 ctx;
                 save = get(args, "save", nothing),
                 save_plot = get(args, "save_plot", nothing),
             )
-            return _mcp_tool_content(render_output(env, ctx); is_error = (env.status == "error"))
+            return _mcp_tool_content(render_output(envelope, ctx); is_error = (envelope.status == "error"))
         end
     end
 
     # Flat leaf tool lookup
     for spec in list_ops(; pillar_mask = pillar_mask)
+        spec.pillar === :control && continue
         if _mcp_flat_leaf_name(spec.id) == tool_name && _matches_ops_filter(spec.id, ops_filter)
-            env = execute_op(spec.id, args, ctx)
-            return _mcp_tool_content(render_output(env, ctx); is_error = (env.status == "error"))
+            envelope = execute_op(spec.id, args, ctx)
+            return _mcp_tool_content(render_output(envelope, ctx); is_error = (envelope.status == "error"))
         end
     end
 
@@ -365,7 +380,10 @@ function _dispatch_mcp_message(
     mode::Symbol,
     pillar_mask::UInt16,
     ops_filter,
-    cancel_tok::CancellationToken,
+    cancel_tok::CancellationToken;
+    cwd::Union{Nothing,AbstractString} = nothing,
+    data_root::Union{Nothing,AbstractString} = nothing,
+    env::Union{Nothing,AbstractDict{<:AbstractString,<:AbstractString}} = nothing,
 )::Union{Nothing,Dict{String,Any}}
     has_id = haskey(msg, "id")
     req_id = has_id ? msg["id"] : nothing
@@ -406,7 +424,16 @@ function _dispatch_mcp_message(
         targs_raw = get(params_raw, "arguments", Dict{String,Any}())
         targs = targs_raw isa AbstractDict ? _dag_materialize(targs_raw) : Dict{String,Any}()
         try
-            res = _execute_mcp_tool_call(String(tname), targs, pillar_mask, ops_filter, cancel_tok)
+            res = _execute_mcp_tool_call(
+                String(tname),
+                targs,
+                pillar_mask,
+                ops_filter,
+                cancel_tok;
+                cwd = cwd,
+                data_root = data_root,
+                env = env,
+            )
             return _mcp_jsonrpc_ok(req_id, res)
         catch ex
             err = map_exception(ex)
@@ -446,6 +473,10 @@ function serve_mcp(
     locked_out = Base.Lockable(out_io, ReentrantLock())
     inflight = Base.Lockable(Dict{Any,CancellationToken}(), ReentrantLock())
     spawned = Task[]
+    active = ACTIVE_CTX[]
+    sess_cwd = active === nothing ? nothing : active.cwd
+    sess_root = active === nothing ? nothing : active.data_root
+    sess_env = active === nothing ? nothing : active.env
 
     for raw_line in eachline(in_io)
         line = strip(raw_line)
@@ -484,9 +515,20 @@ function serve_mcp(
                     d[req_id] = tok
                 end
             end
+            filter!(!istaskdone, spawned)
             t = Threads.@spawn begin
                 try
-                    resp = _dispatch_mcp_message(msg, tools, mode, pillar_mask, ops_filter, tok)
+                    resp = _dispatch_mcp_message(
+                        msg,
+                        tools,
+                        mode,
+                        pillar_mask,
+                        ops_filter,
+                        tok;
+                        cwd = sess_cwd,
+                        data_root = sess_root,
+                        env = sess_env,
+                    )
                     resp !== nothing && _write_mcp_line(locked_out, resp)
                 finally
                     if req_id !== nothing
@@ -498,7 +540,17 @@ function serve_mcp(
             end
             push!(spawned, t)
         else
-            resp = _dispatch_mcp_message(msg, tools, mode, pillar_mask, ops_filter, CancellationToken())
+            resp = _dispatch_mcp_message(
+                msg,
+                tools,
+                mode,
+                pillar_mask,
+                ops_filter,
+                CancellationToken();
+                cwd = sess_cwd,
+                data_root = sess_root,
+                env = sess_env,
+            )
             resp !== nothing && _write_mcp_line(locked_out, resp)
         end
     end

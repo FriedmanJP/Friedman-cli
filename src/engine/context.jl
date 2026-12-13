@@ -139,6 +139,12 @@ function current_ctx()::ExecutionContext
     return ctx === nothing ? ExecutionContext() : ctx
 end
 
+const _STDERR_LOCKS = ntuple(_ -> ReentrantLock(), 32)
+
+@inline function _stderr_lock_for(io::IOBuffer)::ReentrantLock
+    return _STDERR_LOCKS[Int(mod1(objectid(io), UInt(32)))]
+end
+
 struct _ContextLogger <: Logging.AbstractLogger
     ctx::ExecutionContext
 end
@@ -161,8 +167,21 @@ function Logging.handle_message(
     s = strip(string(msg))
     isempty(s) && return nothing
     prefix = level >= Logging.Error ? "Error: " : (level >= Logging.Warn ? "Warning: " : "")
-    print(l.ctx.stderr_io, prefix, s, '\n')
+    lock(_stderr_lock_for(l.ctx.stderr_io)) do
+        print(l.ctx.stderr_io, prefix, s, '\n')
+    end
     return nothing
+end
+
+"""
+    take_stderr_string!(ctx::ExecutionContext) -> String
+
+Synchronously drain and return buffered stderr output from `ctx.stderr_io`.
+"""
+function take_stderr_string!(ctx::ExecutionContext)::String
+    return lock(_stderr_lock_for(ctx.stderr_io)) do
+        return String(take!(ctx.stderr_io))
+    end
 end
 
 """

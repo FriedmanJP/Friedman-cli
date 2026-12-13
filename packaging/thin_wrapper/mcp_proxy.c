@@ -33,6 +33,7 @@
 #    define WIN32_LEAN_AND_MEAN
 #  endif
 #  include <windows.h>
+#  include <direct.h>
 #else
 #  include <sys/wait.h>
 #  include <unistd.h>
@@ -284,6 +285,11 @@ static void mcp_handle_tools_list(
             if (!v_id || !yyjson_is_str(v_id) || !v_bit || !yyjson_is_int(v_bit)) continue;
 
             uint16_t bit = (uint16_t)yyjson_get_uint(v_bit);
+            if (bit == FRDC_PILLAR_CONTROL) continue;
+            yyjson_val *v_pil = yyjson_obj_get(op_obj, "pillar");
+            if (v_pil && yyjson_is_str(v_pil) && strcmp(yyjson_get_str(v_pil), "control") == 0) {
+                continue;
+            }
             if ((bit & opts->pillar_mask) == 0U) continue;
 
             const char *op_id = yyjson_get_str(v_id);
@@ -751,6 +757,13 @@ static void mcp_forward_compute_call(
     if (opts->use_daemon) {
         char sock_path[FRDC_PATH_MAX];
         if (frdc_resolve_socket_path(NULL, sock_path, sizeof(sock_path)) == 0) {
+            char cwd_buf[FRDC_PATH_MAX];
+            cwd_buf[0] = '\0';
+#ifdef _WIN32
+            if (!_getcwd(cwd_buf, (int)sizeof(cwd_buf))) cwd_buf[0] = '\0';
+#else
+            if (!getcwd(cwd_buf, sizeof(cwd_buf))) cwd_buf[0] = '\0';
+#endif
             yyjson_mut_doc *wdoc = yyjson_mut_doc_new(NULL);
             if (wdoc) {
                 yyjson_mut_val *wroot = yyjson_mut_obj(wdoc);
@@ -763,6 +776,17 @@ static void mcp_forward_compute_call(
                     yyjson_mut_obj_add_str(wdoc, wroot, "ops_filter", opts->ops_filter);
                 } else {
                     yyjson_mut_obj_add_null(wdoc, wroot, "ops_filter");
+                }
+                if (cwd_buf[0] != '\0') {
+                    yyjson_mut_obj_add_str(wdoc, wroot, "cwd", cwd_buf);
+                }
+                const char *data_root = getenv("FRDC_DATA_ROOT");
+                if (data_root && data_root[0] != '\0') {
+                    yyjson_mut_obj_add_str(wdoc, wroot, "data_root", data_root);
+                }
+                const char *agent_id = getenv("FRDC_AGENT_ID");
+                if (agent_id && agent_id[0] != '\0') {
+                    yyjson_mut_obj_add_str(wdoc, wroot, "agent_id", agent_id);
                 }
                 yyjson_mut_val *msg_cp = yyjson_val_mut_copy(wdoc, msg_root);
                 if (msg_cp) {

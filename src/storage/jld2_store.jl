@@ -4,29 +4,72 @@
 # This file is part of Friedman-cli.
 # Licensed under GPL-3.0-only. See LICENSE for details.
 
-const _PATH_LOCKS = Base.Lockable(Dict{String,ReentrantLock}(), ReentrantLock())
 const _JLD2_IO_LOCK = Base.Lockable(nothing, ReentrantLock())
-const _STAT_INFO_CACHE = Base.Lockable(Dict{Tuple{String,String},Dict{String,Any}}(), ReentrantLock())
+const _STAT_INFO_CACHE_MAX = 4096
 const _STAGE_SEQ = Threads.Atomic{UInt64}(0)
+
+mutable struct _StatInfoCacheState
+    entries::Dict{Tuple{String,String},Tuple{UInt64,Dict{String,Any}}}
+    clock::UInt64
+end
+
+const _STAT_INFO_CACHE = Base.Lockable(
+    _StatInfoCacheState(Dict{Tuple{String,String},Tuple{UInt64,Dict{String,Any}}}(), UInt64(0)),
+    ReentrantLock(),
+)
 
 _with_jld2_io(f::Function) = lock(_ -> f(), _JLD2_IO_LOCK)
 
+_jldopen_read(f::Function, path::String) =
+    Sys.iswindows() ? JLD2.jldopen(f, path, "r"; iotype = IOStream) : JLD2.jldopen(f, path, "r")
+
+_jldopen_write(f::Function, path::String; compress::Bool) =
+    Sys.iswindows() ?
+        JLD2.jldopen(f, path, "w"; compress = compress, iotype = IOStream) :
+        JLD2.jldopen(f, path, "w"; compress = compress)
+
+function _evict_oldest_half_stat_cache!(st::_StatInfoCacheState)::Nothing
+    n = length(st.entries)
+    target_drop = max(1, n ÷ 2)
+    ranked = Vector{Tuple{UInt64,Tuple{String,String}}}(undef, n)
+    idx = 1
+    for (k, v) in st.entries
+        ranked[idx] = (v[1], k)
+        idx += 1
+    end
+    partialsort!(ranked, target_drop; by = first)
+    for i in 1:target_drop
+        delete!(st.entries, ranked[i][2])
+    end
+    return nothing
+end
+
 function _cached_model_info(dest::String, fp::String)::Dict{String,Any}
     ck = (dest, fp)
-    cached = lock(_STAT_INFO_CACHE) do tbl
-        get(tbl, ck, nothing)
+    cached = lock(_STAT_INFO_CACHE) do st
+        entry = get(st.entries, ck, nothing)
+        if entry !== nothing
+            st.clock += UInt64(1)
+            st.entries[ck] = (st.clock, entry[2])
+            return entry[2]
+        end
+        return nothing
     end
     cached !== nothing && return cached
     info = _with_jld2_io() do
         MEM.model_info(dest)
     end
     info_dict = info isa Dict{String,Any} ? info : Dict{String,Any}(string(k) => v for (k, v) in info)
-    lock(_STAT_INFO_CACHE) do tbl
-        length(tbl) >= 1024 && empty!(tbl)
-        tbl[ck] = info_dict
+    lock(_STAT_INFO_CACHE) do st
+        if length(st.entries) >= _STAT_INFO_CACHE_MAX && !haskey(st.entries, ck)
+            _evict_oldest_half_stat_cache!(st)
+        end
+        st.clock += UInt64(1)
+        st.entries[ck] = (st.clock, info_dict)
     end
     return info_dict
 end
+
 const _HDF5_MAGIC = UInt8[0x89, 0x48, 0x44, 0x46, 0x0d, 0x0a, 0x1a, 0x0a]
 const _JLD2_PREFIX = UInt8[
     0x4a, 0x75, 0x6c, 0x69, 0x61, 0x20, 0x64, 0x61, 0x74, 0x61, 0x20, 0x66, 0x69, 0x6c, 0x65,
@@ -34,50 +77,11 @@ const _JLD2_PREFIX = UInt8[
 
 _bundle_slot(k::AbstractString)::String = replace(String(k), "%" => "%25", "/" => "%2F")
 
-function _with_path_lock(f::Function, path::AbstractString)
-    key = normpath(abspath(String(path)))
-    path_lock = lock(_PATH_LOCKS) do tbl
-        get!(tbl, key) do
-            ReentrantLock()
-        end
-    end
-    return lock(f, path_lock)
-end
-
 function _stage_path(dest::AbstractString; ext::AbstractString = ".jld2")::String
     abs_dest = abspath(String(dest))
     seq = Threads.atomic_add!(_STAGE_SEQ, UInt64(1)) + UInt64(1)
     stem = splitext(basename(abs_dest))[1]
     return joinpath(dirname(abs_dest), ".$(stem).stage.$(getpid()).$(seq).$(time_ns())$(ext)")
-end
-
-"""
-    _atomic_mv_retry(src::AbstractString, dst::AbstractString; max_tries::Int=8) -> String
-
-Atomically move `src` to `dst` (`force=true`) with bounded exponential backoff on
-Windows file-sharing transient `IOError` (`EBUSY` / `EACCES`).
-"""
-function _atomic_mv_retry(
-    src::AbstractString,
-    dst::AbstractString;
-    max_tries::Int = 8,
-)::String
-    tries = max(1, max_tries)
-    s = String(src)
-    d = String(dst)
-    for attempt in 1:tries
-        try
-            mv(s, d; force = true)
-            return d
-        catch ex
-            if Sys.iswindows() && ex isa Base.IOError && attempt < tries
-                sleep(0.025 * attempt)
-                continue
-            end
-            rethrow()
-        end
-    end
-    return d
 end
 
 function _has_prefix(buf::Vector{UInt8}, pat::Vector{UInt8}, offset::Int = 1)::Bool
@@ -232,33 +236,24 @@ function _save_single_jld2(
         throw(FrdcError(
             "data/file-exists",
             "Destination handle '$(dest)' already exists and overwrite=false.";
-            exit_code = 3,
-            field = "path",
-            got = dest,
+            exit_code = 3, field = "path", got = dest,
             fix_hint = "Pass overwrite=true or choose a new output file path.",
         ))
     end
     stage = _stage_path(dest)
+    local info, fbytes, fsha
     try
-        _with_jld2_io() do
-            MEM.save_model(obj, stage; note = String(note), compress = compress)
-        end
-        _atomic_mv_retry(stage, dest)
+        _with_jld2_io(() -> MEM.save_model(obj, stage; note = String(note), compress = compress))
+        info = _with_jld2_io(() -> MEM.model_info(stage))
+        fbytes = Int(filesize(stage))
+        fsha = _file_sha256(stage)
+        _atomic_replace(stage, dest)
     finally
         isfile(stage) && try rm(stage; force = true) catch; end
     end
-    info = _with_jld2_io() do
-        MEM.model_info(dest)
-    end
     return ArtifactPayload(
-        _handle_artifact_kind(obj, false),
-        "jld2",
-        dest,
-        nothing,
-        "application/x-jld2",
-        Int(filesize(dest)),
-        _file_sha256(dest),
-        _jld2_artifact_meta(info),
+        _handle_artifact_kind(obj, false), "jld2", dest, nothing,
+        "application/x-jld2", fbytes, fsha, _jld2_artifact_meta(info),
     )
 end
 
@@ -271,32 +266,32 @@ function _save_bundle_entry_jld2(
     compress::Bool,
 )::ArtifactPayload
     slot = _bundle_slot(key)
+    dest_exists = isfile(dest)
+    dest_exists && _sniff_jld2(dest)
     tmp_single = _stage_path(dest; ext = ".entry.jld2")
     tmp_bundle = _stage_path(dest; ext = ".bundle.jld2")
+    local info, fbytes, fsha
     try
-        _with_jld2_io() do
-            # Serialize ONLY the target object through public MEM.save_model.
+        new_eh, new_ep = _with_jld2_io() do
             MEM.save_model(obj, tmp_single; note = String(note), compress = compress)
-            new_eh, new_ep = JLD2.jldopen(tmp_single, "r") do sf
-                return (sf["header"], sf["payload"])
+            return _jldopen_read(tmp_single) do sf
+                (sf["header"], sf["payload"])
             end
+        end
 
-            if isfile(dest)
-                _sniff_jld2(dest)
+        _with_jld2_io() do
+            if dest_exists
                 try
-                    JLD2.jldopen(dest, "r") do src_f
+                    _jldopen_read(dest) do src_f
                         haskey(src_f, "header") || throw(FrdcError(
-                            "data/corrupt-handle",
-                            "Bundle file '$(dest)' is missing its header group.";
+                            "data/corrupt-handle", "Bundle file '$(dest)' is missing its header group.";
                             exit_code = 3,
                         ))
                         root_hdr = src_f["header"]
                         (root_hdr isa AbstractDict && get(root_hdr, "bundle", false) === true) || throw(FrdcError(
                             "data/not-a-bundle",
                             "Existing file '$(dest)' is a single-object handle, not a workspace bundle.";
-                            exit_code = 3,
-                            field = "handle",
-                            got = "$(dest)#$(key)",
+                            exit_code = 3, field = "handle", got = "$(dest)#$(key)",
                             fix_hint = "Target a bundle archive or save without a #key selector.",
                         ))
                         ver = get(root_hdr, "format_version", nothing)
@@ -315,15 +310,12 @@ function _save_bundle_entry_jld2(
                             throw(FrdcError(
                                 "data/key-exists",
                                 "Bundle key '$(key)' already exists in '$(dest)' and overwrite=false.";
-                                exit_code = 3,
-                                field = "key",
-                                got = key,
+                                exit_code = 3, field = "key", got = key,
                                 fix_hint = "Pass overwrite=true or choose another #key name.",
                             ))
                         end
 
-                        JLD2.jldopen(tmp_bundle, "w"; compress = compress) do dst_f
-                            # Copy sibling raw entry headers & plain payload dicts without deserializing structs.
+                        _jldopen_write(tmp_bundle; compress = compress) do dst_f
                             for (sk, seh) in old_entries
                                 sk == key && continue
                                 sslot = get(old_slots, sk, _bundle_slot(sk))
@@ -359,7 +351,7 @@ function _save_bundle_entry_jld2(
                     _rethrow_jld2_error(ex, "$(dest)#$(key)")
                 end
             else
-                JLD2.jldopen(tmp_bundle, "w"; compress = compress) do dst_f
+                _jldopen_write(tmp_bundle; compress = compress) do dst_f
                     dst_f["entries/$(slot)/header"] = new_eh
                     dst_f["entries/$(slot)/payload"] = new_ep
                     dst_f["header"] = Dict{String,Any}(
@@ -376,24 +368,18 @@ function _save_bundle_entry_jld2(
             end
         end
 
-        _atomic_mv_retry(tmp_bundle, dest)
+        info = _with_jld2_io(() -> MEM.model_info(tmp_bundle))
+        fbytes = Int(filesize(tmp_bundle))
+        fsha = _file_sha256(tmp_bundle)
+        _atomic_replace(tmp_bundle, dest)
     finally
         isfile(tmp_single) && try rm(tmp_single; force = true) catch; end
         isfile(tmp_bundle) && try rm(tmp_bundle; force = true) catch; end
     end
 
-    info = _with_jld2_io() do
-        MEM.model_info(dest)
-    end
     return ArtifactPayload(
-        "bundle",
-        "jld2",
-        dest,
-        key,
-        "application/x-jld2",
-        Int(filesize(dest)),
-        _file_sha256(dest),
-        _jld2_artifact_meta(info; key = key),
+        "bundle", "jld2", dest, key, "application/x-jld2",
+        fbytes, fsha, _jld2_artifact_meta(info; key = key),
     )
 end
 
@@ -425,7 +411,7 @@ function save_handle(
     _check_serializable(obj)
     dest = resolve_confined_path(href.path, ctx)
     mkpath(dirname(dest))
-    return _with_path_lock(dest) do
+    return _with_file_write_lock(dest) do
         if href.key === nothing
             return _save_single_jld2(obj, dest; overwrite = overwrite, note = note, compress = compress)
         else
@@ -501,7 +487,92 @@ end
 
 function _stat_fingerprint(path::String)::String
     st = stat(path)
-    return string(st.inode, ":", st.size, ":", reinterpret(UInt64, Float64(st.mtime)), ":", reinterpret(UInt64, Float64(st.ctime)))
+    return string(
+        st.device, ":", st.inode, ":", st.size, ":",
+        reinterpret(UInt64, Float64(st.mtime)), ":", reinterpret(UInt64, Float64(st.ctime)),
+    )
+end
+
+struct _HandleDigestChanged <: Exception end
+struct _LoadPlan
+    fp::String
+    digest::String
+end
+
+_sorted_entry_keys(entries)::Vector{String} =
+    entries isa AbstractDict ? sort!(String[string(k) for k in keys(entries)]) : String[]
+
+function _read_model_info_safe(dest::String, fp::String, ref_raw::String)::Dict{String,Any}
+    try
+        return _cached_model_info(dest, fp)
+    catch ex
+        _rethrow_jld2_error(ex, ref_raw)
+    end
+end
+
+function _extract_entry_digest(info::AbstractDict, key::Union{Nothing,String})::String
+    key === nothing && return string(get(info, "payload_sha256", ""))
+    entries = get(info, "entries", nothing)
+    if entries isa AbstractDict && haskey(entries, key)
+        eh = entries[key]
+        return eh isa AbstractDict ? string(get(eh, "payload_sha256", "")) : ""
+    end
+    return ""
+end
+
+function _validate_load_header(info::AbstractDict, dest::String, href::HandleRef)::String
+    ver = get(info, "format_version", nothing)
+    ver == 2 || throw(FrdcError(
+        "data/version-mismatch",
+        "Unsupported handle format_version $(ver) in '$(dest)' (expected 2).";
+        exit_code = 3, field = "handle", expected = "format_version 2", got = string(ver),
+    ))
+
+    is_bundle = get(info, "bundle", false) === true
+    if href.key === nothing
+        if is_bundle
+            avail = _sorted_entry_keys(get(info, "entries", nothing))
+            throw(FrdcError(
+                "data/bundle-key-required",
+                "Handle '$(dest)' is a multi-object bundle; specify a #key selector.";
+                exit_code = 3, field = "handle", expected = "file.jld2#<key>", got = href.raw,
+                fix_hint = isempty(avail) ? "Provide a #key selector." : ("Available keys: " * join(avail, ", ")),
+            ))
+        end
+        return _extract_entry_digest(info, nothing)
+    end
+
+    is_bundle || throw(FrdcError(
+        "data/not-a-bundle",
+        "Handle '$(dest)' is a single-object archive, not a bundle; omit '#$(href.key)'.";
+        exit_code = 3, field = "handle", got = href.raw,
+        fix_hint = "Reference '$(href.path)' without a #key suffix.",
+    ))
+    entries = get(info, "entries", nothing)
+    if !(entries isa AbstractDict) || !haskey(entries, href.key)
+        avail = _sorted_entry_keys(entries)
+        throw(FrdcError(
+            "data/key-not-found",
+            "Bundle '$(dest)' does not contain key '$(href.key)'.";
+            exit_code = 3, field = "key",
+            expected = isempty(avail) ? nothing : join(avail, ", "), got = href.key,
+            fix_hint = isempty(avail) ? "Inspect bundle keys with `handle keys`." :
+                ("Available keys: " * join(avail, ", ")),
+        ))
+    end
+    return _extract_entry_digest(info, href.key)
+end
+
+function _load_jld2_locked(dest::String, href::HandleRef, verify_integrity::Bool)
+    try
+        return _with_jld2_io() do
+            href.key === nothing ?
+                MEM.load_model(dest; verify_integrity = verify_integrity) :
+                MEM.load_model(dest, href.key; verify_integrity = verify_integrity)
+        end
+    catch ex
+        _rethrow_jld2_error(ex, href.raw)
+    end
 end
 
 """
@@ -518,96 +589,55 @@ function load_handle(
     cache = GLOBAL_CACHE,
 )
     href = ref isa HandleRef ? ref : parse_handle_ref(ref)
-    if href.is_arena
-        return arena_get(ctx.arena, href.path)
-    end
+    href.is_arena && return arena_get(ctx.arena, href.path)
 
     dest = resolve_confined_path(href.path, ctx)
-    _sniff_jld2(dest)
-    fp = _stat_fingerprint(dest)
+    for attempt in 1:4
+        step1 = _with_file_read_lock(dest) do
+            _sniff_jld2(dest)
+            fp = _stat_fingerprint(dest)
+            info = _read_model_info_safe(dest, fp, href.raw)
+            digest = _validate_load_header(info, dest, href)
+            if cache !== nothing && verify_integrity && !isempty(digest)
+                return _LoadPlan(fp, digest)
+            end
+            return _load_jld2_locked(dest, href, verify_integrity)
+        end
+        step1 isa _LoadPlan || return step1
 
-    info = try
-        _cached_model_info(dest, fp)
-    catch ex
-        _rethrow_jld2_error(ex, href.raw)
+        plan = step1::_LoadPlan
+        cache_key = "jld2:" * plan.digest
+        loader = () -> _with_file_read_lock(dest) do
+            try
+                fp_now = _stat_fingerprint(dest)
+                if fp_now != plan.fp
+                    _sniff_jld2(dest)
+                    info_now = _read_model_info_safe(dest, fp_now, href.raw)
+                    cur_digest = _validate_load_header(info_now, dest, href)
+                    cur_digest == plan.digest || throw(_HandleDigestChanged())
+                end
+                return _load_jld2_locked(dest, href, verify_integrity)
+            catch ex
+                ex isa _HandleDigestChanged && rethrow()
+                _rethrow_jld2_error(ex, href.raw)
+            end
+        end
+
+        try
+            return cache_get_or_load(cache, cache_key, loader)
+        catch ex
+            if ex isa _HandleDigestChanged && attempt < 4
+                continue
+            end
+            ex isa _HandleDigestChanged || rethrow()
+        end
     end
 
-    ver = get(info, "format_version", nothing)
-    ver == 2 || throw(FrdcError(
-        "data/version-mismatch",
-        "Unsupported handle format_version $(ver) in '$(dest)' (expected 2).";
-        exit_code = 3,
-        field = "handle",
-        expected = "format_version 2",
-        got = string(ver),
-    ))
-
-    is_bundle = get(info, "bundle", false) === true
-
-    if href.key === nothing
-        if is_bundle
-            entries = get(info, "entries", Dict{String,Any}())
-            avail = entries isa AbstractDict ? sort!(String[string(k) for k in keys(entries)]) : String[]
-            throw(FrdcError(
-                "data/bundle-key-required",
-                "Handle '$(dest)' is a multi-object bundle; specify a #key selector.";
-                exit_code = 3,
-                field = "handle",
-                expected = "file.jld2#<key>",
-                got = href.raw,
-                fix_hint = isempty(avail) ? "Provide a #key selector." : ("Available keys: " * join(avail, ", ")),
-            ))
-        end
-        digest = string(get(info, "payload_sha256", ""))
-        loader = () -> try
-            _with_jld2_io() do
-                MEM.load_model(dest; verify_integrity = verify_integrity)
-            end
-        catch ex
-            _rethrow_jld2_error(ex, href.raw)
-        end
-        if cache !== nothing && verify_integrity && !isempty(digest)
-            cache_key = "jld2:" * digest * ":" * fp
-            return cache_get_or_load(cache, cache_key, loader)
-        end
-        return loader()
-    else
-        is_bundle || throw(FrdcError(
-            "data/not-a-bundle",
-            "Handle '$(dest)' is a single-object archive, not a bundle; omit '#$(href.key)'.";
-            exit_code = 3,
-            field = "handle",
-            got = href.raw,
-            fix_hint = "Reference '$(href.path)' without a #key suffix.",
-        ))
-        entries = get(info, "entries", Dict{String,Any}())
-        if !(entries isa AbstractDict) || !haskey(entries, href.key)
-            avail = entries isa AbstractDict ? sort!(String[string(k) for k in keys(entries)]) : String[]
-            throw(FrdcError(
-                "data/key-not-found",
-                "Bundle '$(dest)' does not contain key '$(href.key)'.";
-                exit_code = 3,
-                field = "key",
-                expected = isempty(avail) ? nothing : join(avail, ", "),
-                got = href.key,
-                fix_hint = isempty(avail) ? "Inspect bundle keys with `handle keys`." :
-                    ("Available keys: " * join(avail, ", ")),
-            ))
-        end
-        entry_hdr = entries[href.key]
-        entry_digest = entry_hdr isa AbstractDict ? string(get(entry_hdr, "payload_sha256", "")) : ""
-        loader = () -> try
-            _with_jld2_io() do
-                MEM.load_model(dest, href.key; verify_integrity = verify_integrity)
-            end
-        catch ex
-            _rethrow_jld2_error(ex, href.raw)
-        end
-        if cache !== nothing && verify_integrity && !isempty(entry_digest)
-            cache_key = "jld2:" * entry_digest * ":" * fp
-            return cache_get_or_load(cache, cache_key, loader)
-        end
-        return loader()
+    return _with_file_read_lock(dest) do
+        _sniff_jld2(dest)
+        info = _read_model_info_safe(dest, _stat_fingerprint(dest), href.raw)
+        _validate_load_header(info, dest, href)
+        return _load_jld2_locked(dest, href, verify_integrity)
     end
 end
 
@@ -625,52 +655,37 @@ function inspect_handle(
     if href.is_arena
         obj = arena_get(ctx.arena, href.path)
         return Dict{String,Any}(
-            "arena" => true,
-            "id" => href.path,
-            "type" => string(nameof(typeof(obj))),
-            "manifest" => manifest_to_dict(obj),
+            "arena" => true, "id" => href.path,
+            "type" => string(nameof(typeof(obj))), "manifest" => manifest_to_dict(obj),
         )
     end
 
     dest = resolve_confined_path(href.path, ctx)
-    _sniff_jld2(dest)
-    info = try
-        _cached_model_info(dest, _stat_fingerprint(dest))
-    catch ex
-        _rethrow_jld2_error(ex, href.raw)
+    info, fbytes, fsha = _with_file_read_lock(dest) do
+        _sniff_jld2(dest)
+        inf = _read_model_info_safe(dest, _stat_fingerprint(dest), href.raw)
+        return (inf, Int(filesize(dest)), _file_sha256(dest))
     end
 
     is_bundle = get(info, "bundle", false) === true
-    fbytes = Int(filesize(dest))
-    fsha = _file_sha256(dest)
-
     if href.key !== nothing
         is_bundle || throw(FrdcError(
-            "data/not-a-bundle",
-            "Handle '$(dest)' is a single-object file, not a bundle.";
-            exit_code = 3,
-            field = "handle",
-            got = href.raw,
+            "data/not-a-bundle", "Handle '$(dest)' is a single-object file, not a bundle.";
+            exit_code = 3, field = "handle", got = href.raw,
         ))
-        entries = get(info, "entries", Dict{String,Any}())
+        entries = get(info, "entries", nothing)
         if !(entries isa AbstractDict) || !haskey(entries, href.key)
-            avail = entries isa AbstractDict ? sort!(String[string(k) for k in keys(entries)]) : String[]
+            avail = _sorted_entry_keys(entries)
             throw(FrdcError(
-                "data/key-not-found",
-                "Bundle '$(dest)' has no key '$(href.key)'.";
-                exit_code = 3,
-                field = "key",
-                expected = isempty(avail) ? nothing : join(avail, ", "),
-                got = href.key,
+                "data/key-not-found", "Bundle '$(dest)' has no key '$(href.key)'.";
+                exit_code = 3, field = "key",
+                expected = isempty(avail) ? nothing : join(avail, ", "), got = href.key,
             ))
         end
         eh = entries[href.key]
         out = Dict{String,Any}(
-            "path" => dest,
-            "key" => href.key,
-            "bundle" => true,
-            "file_bytes" => fbytes,
-            "file_sha256" => fsha,
+            "path" => dest, "key" => href.key, "bundle" => true,
+            "file_bytes" => fbytes, "file_sha256" => fsha,
             "format_version" => get(info, "format_version", 2),
         )
         if eh isa AbstractDict
@@ -682,10 +697,7 @@ function inspect_handle(
     end
 
     out = Dict{String,Any}(
-        "path" => dest,
-        "bundle" => is_bundle,
-        "file_bytes" => fbytes,
-        "file_sha256" => fsha,
+        "path" => dest, "bundle" => is_bundle, "file_bytes" => fbytes, "file_sha256" => fsha,
     )
     for (k, v) in info
         ks = string(k)
@@ -697,7 +709,7 @@ function inspect_handle(
                 emap[string(ek)] = ev isa AbstractDict ? _repro_sanitize(ev) : ev
             end
             out["entries"] = emap
-            out["keys"] = sort!(String[string(ek) for ek in keys(v)])
+            out["keys"] = _sorted_entry_keys(v)
         else
             out[ks] = _repro_sanitize(v)
         end
@@ -723,25 +735,22 @@ function list_handle_keys(
         ))
     end
     dest = resolve_confined_path(href.path, ctx)
-    _sniff_jld2(dest)
-    try
-        return _with_jld2_io() do
-            MEM.list_bundle_keys(dest)
-        end
-    catch ex
-        if ex isa MEM.SerializationError
-            msg = hasproperty(ex, :msg) ? string(getproperty(ex, :msg)) : sprint(showerror, ex)
-            if occursin("not a bundle", lowercase(msg))
-                throw(FrdcError(
-                    "data/not-a-bundle",
-                    "Handle '$(dest)' is a single-object file, not a bundle.";
-                    exit_code = 3,
-                    field = "handle",
-                    got = href.raw,
-                ))
+    return _with_file_read_lock(dest) do
+        _sniff_jld2(dest)
+        try
+            return _with_jld2_io(() -> MEM.list_bundle_keys(dest))
+        catch ex
+            if ex isa MEM.SerializationError
+                msg = hasproperty(ex, :msg) ? string(getproperty(ex, :msg)) : sprint(showerror, ex)
+                if occursin("not a bundle", lowercase(msg))
+                    throw(FrdcError(
+                        "data/not-a-bundle", "Handle '$(dest)' is a single-object file, not a bundle.";
+                        exit_code = 3, field = "handle", got = href.raw,
+                    ))
+                end
+                throw(_map_serial_error(ex, href.raw))
             end
-            throw(_map_serial_error(ex, href.raw))
+            _rethrow_jld2_error(ex, href.raw)
         end
-        _rethrow_jld2_error(ex, href.raw)
     end
 end

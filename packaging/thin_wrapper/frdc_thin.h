@@ -217,6 +217,18 @@ int  frdc_daemon_exec(
     int argc,
     char **argv,
     int *exit_code_out);
+int  frdc_daemon_status_cli(
+    const frdc_pack_t *pack,
+    int argc,
+    char **argv,
+    int first_cmd_idx,
+    double t0_ms);
+int  frdc_daemon_stop_cli(
+    const frdc_pack_t *pack,
+    int argc,
+    char **argv,
+    int first_cmd_idx,
+    double t0_ms);
 
 /* MCP JSON-RPC 2.0 proxy (mcp_proxy.c) */
 int  frdc_mcp_serve(const frdc_pack_t *pack, const frdc_mcp_opts_t *opts);

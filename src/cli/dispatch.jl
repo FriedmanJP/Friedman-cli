@@ -103,13 +103,22 @@ function _envelope_exit_code(env::Envelope)::Int
     return 1
 end
 
+const _NON_COMPUTE_SLOT_OPS = (
+    "daemon.start",
+    "daemon.restart",
+    "daemon.status",
+    "daemon.stop",
+    "run",
+    "serve",
+)
+
 """
     execute_op(op_id::AbstractString, raw_params::AbstractDict, ctx::ExecutionContext; ...) -> Envelope
 
 Validate parameters, enforce pillar scoping, execute a registered operation
-inside `with_execution_context` and `with_compute_slot`, handle optional
-`--save` handle persistence, `--save-plot` rendering, automatic tri-backend
-report generation, and wrap results or errors in an Envelope v2.
+inside `with_execution_context` (and `with_compute_slot` for compute operations),
+handle optional `--save` handle persistence, `--save-plot` rendering, automatic
+tri-backend report generation, and wrap results or errors in an Envelope v2.
 """
 function execute_op(
     op_id::AbstractString,
@@ -158,10 +167,17 @@ function execute_op(
         check_cancelled!(ctx.cancel)
         params = coerce_and_validate_params(spec, raw_params)
 
-        raw_result = with_execution_context(ctx) do
-            with_compute_slot() do
+        raw_result = if op_str in _NON_COMPUTE_SLOT_OPS
+            with_execution_context(ctx) do
                 check_cancelled!(ctx.cancel)
                 return spec.handler(params, ctx)
+            end
+        else
+            with_execution_context(ctx) do
+                with_compute_slot() do
+                    check_cancelled!(ctx.cancel)
+                    return spec.handler(params, ctx)
+                end
             end
         end
 
@@ -306,7 +322,7 @@ function dispatch(
             params = coerce_and_validate_params(spec, parsed.raw_params)
             eff_mask = eff_ctx.pillar_mask & parse_pillar_mask(String(params[:pillars]))
             in_stream = stdin_io !== nothing ? stdin_io : (ctx === nothing ? Base.stdin : IOBuffer())
-            out_stream = (stdin_io === nothing && ctx === nothing) ? Base.stdout : eff_ctx.stdout_io
+            out_stream = (ctx === nothing && (stdin_io === nothing || stdin_io === Base.stdin)) ? Base.stdout : eff_ctx.stdout_io
             with_execution_context(eff_ctx) do
                 serve_mcp(
                     in_stream,

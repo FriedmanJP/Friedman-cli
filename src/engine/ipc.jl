@@ -8,6 +8,8 @@ const FRDIPC_MAGIC = UInt32(0x46524432)
 const FRDIPC_VERSION = UInt8(2)
 const FRDIPC_HEADER_SIZE = 16
 const FRDIPC_MAX_PAYLOAD = 64 * 1024 * 1024
+const FRDIPC_CHUNKED_THRESHOLD = 1024 * 1024
+const FRDIPC_READ_CHUNK_SIZE = 64 * 1024
 
 const MSG_PING = UInt8(0x01)
 const MSG_PONG = UInt8(0x02)
@@ -118,6 +120,44 @@ function write_frame(io::IO, frame::IPCFrame)::Nothing
     return nothing
 end
 
+function _read_payload(io::IO, plen::Int)::Vector{UInt8}
+    plen == 0 && return UInt8[]
+    if plen <= FRDIPC_CHUNKED_THRESHOLD
+        payload = Vector{UInt8}(undef, plen)
+        got = _read_exact!(io, payload)
+        if got < plen
+            throw(FrdcError(
+                "env/ipc-truncated",
+                "Truncated FRDIPC payload ($(got)/$(plen) bytes).";
+                exit_code = 6,
+                retryable = true,
+            ))
+        end
+        return payload
+    end
+
+    buf = IOBuffer()
+    chunk = Vector{UInt8}(undef, FRDIPC_READ_CHUNK_SIZE)
+    got = 0
+    while got < plen
+        want = min(FRDIPC_READ_CHUNK_SIZE, plen - got)
+        n = _read_exact!(io, view(chunk, 1:want))
+        if n > 0
+            write(buf, view(chunk, 1:n))
+            got += n
+        end
+        if n < want
+            throw(FrdcError(
+                "env/ipc-truncated",
+                "Truncated FRDIPC payload ($(got)/$(plen) bytes).";
+                exit_code = 6,
+                retryable = true,
+            ))
+        end
+    end
+    return take!(buf)
+end
+
 """
     read_frame(io::IO) -> Union{Nothing,IPCFrame}
 
@@ -178,18 +218,7 @@ function read_frame(io::IO)::Union{Nothing,IPCFrame}
         ))
     end
 
-    payload = Vector{UInt8}(undef, plen)
-    if plen > 0
-        got = _read_exact!(io, payload)
-        if got < plen
-            throw(FrdcError(
-                "env/ipc-truncated",
-                "Truncated FRDIPC payload ($(got)/$(plen) bytes).";
-                exit_code = 6,
-                retryable = true,
-            ))
-        end
-    end
+    payload = _read_payload(io, plen)
 
     return IPCFrame(msg_type, flags, req_id, payload)
 end

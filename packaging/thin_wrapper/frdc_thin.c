@@ -1957,6 +1957,388 @@ static int handle_serve_cli(
     return frdc_mcp_serve(pack, &mopts);
 }
 
+typedef struct {
+    const char *key;
+    yyjson_val *val;
+    int         synth_kind; /* 0 = val, 1 = bool true, 2 = bool false, 3 = string sock_path */
+} daemon_kv_t;
+
+static int cmp_daemon_kv(const void *a, const void *b) {
+    const daemon_kv_t *ka = (const daemon_kv_t *)a;
+    const daemon_kv_t *kb = (const daemon_kv_t *)b;
+    return strcmp(ka->key, kb->key);
+}
+
+static void emit_kv_table_envelope(
+    const frdc_pack_t *pack,
+    const char *op,
+    daemon_kv_t *entries,
+    size_t n_entries,
+    const char *sock_path,
+    double elapsed_ms)
+{
+    if (n_entries > 1U) {
+        qsort(entries, n_entries, sizeof(daemon_kv_t), cmp_daemon_kv);
+    }
+
+    yyjson_mut_doc *doc = yyjson_mut_doc_new(NULL);
+    if (!doc) return;
+
+    yyjson_mut_val *root = yyjson_mut_obj(doc);
+    yyjson_mut_doc_set_root(doc, root);
+
+    yyjson_mut_obj_add_int(doc, root, "schema_version", 2);
+    yyjson_mut_obj_add_str(doc, root, "mode", "single");
+    yyjson_mut_obj_add_str(doc, root, "status", "ok");
+    yyjson_mut_obj_add_str(doc, root, "op", op ? op : "");
+    yyjson_mut_obj_add_val(doc, root, "meta", build_envelope_meta(doc, pack, elapsed_ms));
+
+    yyjson_mut_val *tables = yyjson_mut_arr(doc);
+    if (n_entries > 0U) {
+        yyjson_mut_val *tbl = yyjson_mut_obj(doc);
+        yyjson_mut_obj_add_str(doc, tbl, "name", "result");
+        yyjson_mut_obj_add_str(doc, tbl, "layout", "columnar");
+
+        yyjson_mut_val *schema = yyjson_mut_arr(doc);
+        yyjson_mut_val *c1 = yyjson_mut_obj(doc);
+        yyjson_mut_obj_add_str(doc, c1, "name", "key");
+        yyjson_mut_obj_add_str(doc, c1, "type", "string");
+        yyjson_mut_arr_append(schema, c1);
+        yyjson_mut_val *c2 = yyjson_mut_obj(doc);
+        yyjson_mut_obj_add_str(doc, c2, "name", "value");
+        yyjson_mut_obj_add_str(doc, c2, "type", "any");
+        yyjson_mut_arr_append(schema, c2);
+        yyjson_mut_obj_add_val(doc, tbl, "schema", schema);
+
+        yyjson_mut_obj_add_uint(doc, tbl, "nrows_total", (uint64_t)n_entries);
+        yyjson_mut_obj_add_uint(doc, tbl, "nrows_returned", (uint64_t)n_entries);
+        yyjson_mut_obj_add_bool(doc, tbl, "truncated", false);
+
+        yyjson_mut_val *cols = yyjson_mut_obj(doc);
+        yyjson_mut_val *kcol = yyjson_mut_arr(doc);
+        yyjson_mut_val *vcol = yyjson_mut_arr(doc);
+
+        for (size_t i = 0; i < n_entries; i++) {
+            yyjson_mut_arr_add_strcpy(doc, kcol, entries[i].key);
+            if (entries[i].synth_kind == 1) {
+                yyjson_mut_arr_add_bool(doc, vcol, true);
+            } else if (entries[i].synth_kind == 2) {
+                yyjson_mut_arr_add_bool(doc, vcol, false);
+            } else if (entries[i].synth_kind == 3) {
+                yyjson_mut_arr_add_strcpy(doc, vcol, sock_path ? sock_path : "");
+            } else {
+                yyjson_val *v = entries[i].val;
+                if (!v || yyjson_is_null(v)) {
+                    yyjson_mut_arr_add_null(doc, vcol);
+                } else if (yyjson_is_bool(v)) {
+                    yyjson_mut_arr_add_bool(doc, vcol, yyjson_get_bool(v));
+                } else if (yyjson_is_sint(v)) {
+                    yyjson_mut_arr_add_sint(doc, vcol, yyjson_get_sint(v));
+                } else if (yyjson_is_uint(v)) {
+                    yyjson_mut_arr_add_uint(doc, vcol, yyjson_get_uint(v));
+                } else if (yyjson_is_real(v)) {
+                    yyjson_mut_arr_add_real(doc, vcol, yyjson_get_real(v));
+                } else if (yyjson_is_str(v)) {
+                    yyjson_mut_arr_add_strncpy(doc, vcol, yyjson_get_str(v), yyjson_get_len(v));
+                } else if (yyjson_is_obj(v)) {
+                    char sbuf[64];
+                    snprintf(sbuf, sizeof(sbuf), "Dict(%lu entries)",
+                             (unsigned long)yyjson_obj_size(v));
+                    yyjson_mut_arr_add_strcpy(doc, vcol, sbuf);
+                } else if (yyjson_is_arr(v)) {
+                    char sbuf[64];
+                    snprintf(sbuf, sizeof(sbuf), "Vector{Any}(%lu)",
+                             (unsigned long)yyjson_arr_size(v));
+                    yyjson_mut_arr_add_strcpy(doc, vcol, sbuf);
+                } else {
+                    yyjson_mut_arr_add_null(doc, vcol);
+                }
+            }
+        }
+
+        yyjson_mut_obj_add_val(doc, cols, "key", kcol);
+        yyjson_mut_obj_add_val(doc, cols, "value", vcol);
+        yyjson_mut_obj_add_val(doc, tbl, "columns", cols);
+        yyjson_mut_arr_append(tables, tbl);
+    }
+
+    yyjson_mut_obj_add_val(doc, root, "tables", tables);
+    yyjson_mut_obj_add_val(doc, root, "reports", yyjson_mut_obj(doc));
+    yyjson_mut_obj_add_val(doc, root, "artifacts", yyjson_mut_arr(doc));
+    yyjson_mut_obj_add_null(doc, root, "nodes");
+    yyjson_mut_obj_add_val(doc, root, "warnings", yyjson_mut_arr(doc));
+    yyjson_mut_obj_add_null(doc, root, "error");
+
+    write_mut_doc_stdout(doc);
+    yyjson_mut_doc_free(doc);
+}
+
+/* Direct C99 fast-path for `frdc daemon status` and `frdc daemon stop`.
+ * Returns >= 0 (process exit code) if handled locally, or -1 to fall back to engine. */
+static int daemon_control_cli(
+    const frdc_pack_t *pack,
+    int argc,
+    char **argv,
+    int first_cmd_idx,
+    double t0_ms,
+    int is_stop)
+{
+    if (first_cmd_idx < 1 || first_cmd_idx >= argc || !argv[first_cmd_idx]) {
+        return -1;
+    }
+
+    const char *op_name = is_stop ? "daemon.stop" : "daemon.status";
+    const char *subcmd = is_stop ? "stop" : "status";
+    int cmd_end_idx = first_cmd_idx;
+
+    if (strcmp(argv[first_cmd_idx], op_name) == 0) {
+        cmd_end_idx = first_cmd_idx;
+    } else if (strcmp(argv[first_cmd_idx], "daemon") == 0 &&
+               first_cmd_idx + 1 < argc &&
+               argv[first_cmd_idx + 1] &&
+               strcmp(argv[first_cmd_idx + 1], subcmd) == 0) {
+        cmd_end_idx = first_cmd_idx + 1;
+    } else {
+        return -1;
+    }
+
+    const char *sock_override = NULL;
+    for (int i = 1; i < argc; i++) {
+        if (i >= first_cmd_idx && i <= cmd_end_idx) continue;
+        const char *tok = argv[i];
+        if (!tok) continue;
+        if (strncmp(tok, "--", 2) != 0) {
+            return -1;
+        }
+
+        char flag[64];
+        const char *inline_val = split_flag_val(tok, flag, sizeof(flag));
+
+        if (strcmp(flag, "--no-daemon") == 0) {
+            if (inline_val) {
+                int bv = 0;
+                if (parse_bool_str_local(inline_val, &bv) != 0) return -1;
+            }
+            continue;
+        } else if (strcmp(flag, "--socket") == 0) {
+            const char *val = inline_val;
+            if (!val) {
+                if (i + 1 >= argc || i + 1 == first_cmd_idx ||
+                    !argv[i + 1] || strncmp(argv[i + 1], "--", 2) == 0) {
+                    frdc_emit_error_envelope(
+                        pack, op_name, "usage/missing-value", 2, 1,
+                        "Flag '--socket' requires a value.", "--socket", NULL, NULL,
+                        "Provide a socket path after --socket.", frdc_monotonic_ms() - t0_ms);
+                    return 2;
+                }
+                val = argv[++i];
+            }
+            sock_override = val;
+        } else if (strcmp(flag, "--format") == 0) {
+            const char *val = inline_val;
+            if (!val) {
+                if (i + 1 >= argc || i + 1 == first_cmd_idx ||
+                    !argv[i + 1] || strncmp(argv[i + 1], "--", 2) == 0) {
+                    frdc_emit_error_envelope(
+                        pack, op_name, "usage/missing-value", 2, 1,
+                        "Flag '--format' requires a value.", "--format", NULL, NULL,
+                        "Provide a value after --format.", frdc_monotonic_ms() - t0_ms);
+                    return 2;
+                }
+                val = argv[++i];
+            }
+            char fl[32];
+            str_trim_lower(val, fl, sizeof(fl));
+            if (strcmp(fl, "json") != 0) {
+                return -1; /* Let Julia engine render non-JSON formats */
+            }
+        } else {
+            return -1; /* Delegate unknown or slicing flags to engine */
+        }
+    }
+
+    char sock_path[FRDC_PATH_MAX];
+    if (frdc_resolve_socket_path(sock_override, sock_path, sizeof(sock_path)) != 0) {
+        frdc_emit_error_envelope(
+            pack, op_name, "env/daemon-unavailable", 6, 1,
+            "Unable to resolve daemon socket path.", NULL, NULL, NULL,
+            "Pass --socket <path> or check FRDC_SOCKET.", frdc_monotonic_ms() - t0_ms);
+        return 6;
+    }
+
+    static const uint8_t empty_obj[2] = { '{', '}' };
+    frdc_ipc_frame_t reply;
+    memset(&reply, 0, sizeof(reply));
+    char err_buf[256];
+    err_buf[0] = '\0';
+
+    int rc = frdc_ipc_exchange(
+        sock_path,
+        NULL,
+        0,
+        is_stop ? (uint8_t)FRDIPC_MSG_SHUTDOWN : (uint8_t)FRDIPC_MSG_PING,
+        0U,
+        1U,
+        empty_obj,
+        2U,
+        &reply,
+        err_buf,
+        sizeof(err_buf));
+
+    if (!is_stop) {
+        if (rc == 0 && reply.msg_type == FRDIPC_MSG_PONG &&
+            reply.payload && reply.payload_len > 0U) {
+            yyjson_doc *pdoc = yyjson_read((const char *)reply.payload, (size_t)reply.payload_len, 0);
+            yyjson_val *pobj = pdoc ? yyjson_doc_get_root(pdoc) : NULL;
+            if (pobj && yyjson_is_obj(pobj)) {
+                size_t cap = yyjson_obj_size(pobj) + 2U;
+                daemon_kv_t *entries = (daemon_kv_t *)calloc(cap, sizeof(daemon_kv_t));
+                if (entries) {
+                    size_t count = 0;
+                    entries[count].key = "running";
+                    entries[count].val = NULL;
+                    entries[count].synth_kind = 1;
+                    count++;
+                    entries[count].key = "socket";
+                    entries[count].val = NULL;
+                    entries[count].synth_kind = 3;
+                    count++;
+
+                    size_t idx = 0, max = 0;
+                    yyjson_val *k = NULL, *v = NULL;
+                    yyjson_obj_foreach(pobj, idx, max, k, v) {
+                        if (!k || !yyjson_is_str(k)) continue;
+                        const char *ks = yyjson_get_str(k);
+                        int replaced = 0;
+                        for (size_t j = 0; j < count; j++) {
+                            if (strcmp(entries[j].key, ks) == 0) {
+                                entries[j].val = v;
+                                entries[j].synth_kind = 0;
+                                replaced = 1;
+                                break;
+                            }
+                        }
+                        if (!replaced && count < cap) {
+                            entries[count].key = ks;
+                            entries[count].val = v;
+                            entries[count].synth_kind = 0;
+                            count++;
+                        }
+                    }
+
+                    emit_kv_table_envelope(
+                        pack, "daemon.status", entries, count, sock_path,
+                        frdc_monotonic_ms() - t0_ms);
+                    free(entries);
+                    yyjson_doc_free(pdoc);
+                    frdc_ipc_frame_free(&reply);
+                    return 0;
+                }
+            }
+            if (pdoc) yyjson_doc_free(pdoc);
+        }
+        frdc_ipc_frame_free(&reply);
+
+        daemon_kv_t offline[2];
+        offline[0].key = "running";
+        offline[0].val = NULL;
+        offline[0].synth_kind = 2;
+        offline[1].key = "socket";
+        offline[1].val = NULL;
+        offline[1].synth_kind = 3;
+        emit_kv_table_envelope(
+            pack, "daemon.status", offline, 2U, sock_path,
+            frdc_monotonic_ms() - t0_ms);
+        return 0;
+    }
+
+    /* daemon.stop */
+    if (rc == 0 && reply.msg_type == FRDIPC_MSG_PONG &&
+        reply.payload && reply.payload_len > 0U) {
+        yyjson_doc *pdoc = yyjson_read((const char *)reply.payload, (size_t)reply.payload_len, 0);
+        yyjson_val *pobj = pdoc ? yyjson_doc_get_root(pdoc) : NULL;
+        if (pobj && yyjson_is_obj(pobj)) {
+            size_t cap = yyjson_obj_size(pobj) + 1U;
+            daemon_kv_t *entries = (daemon_kv_t *)calloc(cap, sizeof(daemon_kv_t));
+            if (entries) {
+                size_t count = 0;
+                size_t idx = 0, max = 0;
+                yyjson_val *k = NULL, *v = NULL;
+                yyjson_obj_foreach(pobj, idx, max, k, v) {
+                    if (!k || !yyjson_is_str(k)) continue;
+                    const char *ks = yyjson_get_str(k);
+                    int replaced = 0;
+                    for (size_t j = 0; j < count; j++) {
+                        if (strcmp(entries[j].key, ks) == 0) {
+                            entries[j].val = v;
+                            entries[j].synth_kind = 0;
+                            replaced = 1;
+                            break;
+                        }
+                    }
+                    if (!replaced && count < cap) {
+                        entries[count].key = ks;
+                        entries[count].val = v;
+                        entries[count].synth_kind = 0;
+                        count++;
+                    }
+                }
+                emit_kv_table_envelope(
+                    pack, "daemon.stop", entries, count, sock_path,
+                    frdc_monotonic_ms() - t0_ms);
+                free(entries);
+                yyjson_doc_free(pdoc);
+                frdc_ipc_frame_free(&reply);
+                return 0;
+            }
+        }
+        if (pdoc) yyjson_doc_free(pdoc);
+        frdc_ipc_frame_free(&reply);
+        frdc_emit_error_envelope(
+            pack, "daemon.stop", "env/daemon-eof", 6, 1,
+            "Daemon closed connection before sending a valid response.",
+            NULL, NULL, NULL, NULL, frdc_monotonic_ms() - t0_ms);
+        return 6;
+    }
+
+    frdc_ipc_frame_free(&reply);
+    if (strncmp(err_buf, "Unable to connect", 17) == 0) {
+        char msg[FRDC_PATH_MAX + 64];
+        snprintf(msg, sizeof(msg), "Could not connect to daemon at '%s'.", sock_path);
+        frdc_emit_error_envelope(
+            pack, "daemon.stop", "env/daemon-unavailable", 6, 1,
+            msg, NULL, NULL, NULL,
+            "Start the daemon via 'frdc daemon start' or pass --no-daemon.",
+            frdc_monotonic_ms() - t0_ms);
+    } else {
+        frdc_emit_error_envelope(
+            pack, "daemon.stop", "env/daemon-eof", 6, 1,
+            err_buf[0] ? err_buf : "Daemon closed connection before sending a response.",
+            NULL, NULL, NULL, NULL, frdc_monotonic_ms() - t0_ms);
+    }
+    return 6;
+}
+
+int frdc_daemon_status_cli(
+    const frdc_pack_t *pack,
+    int argc,
+    char **argv,
+    int first_cmd_idx,
+    double t0_ms)
+{
+    return daemon_control_cli(pack, argc, argv, first_cmd_idx, t0_ms, 0);
+}
+
+int frdc_daemon_stop_cli(
+    const frdc_pack_t *pack,
+    int argc,
+    char **argv,
+    int first_cmd_idx,
+    double t0_ms)
+{
+    return daemon_control_cli(pack, argc, argv, first_cmd_idx, t0_ms, 1);
+}
+
 /* -------------------------------------------------------------------------
  * Top-level entry point
  * ------------------------------------------------------------------------- */
@@ -2110,20 +2492,38 @@ static int frdc_run_main(int argc, char **argv) {
         return 0;
     }
 
-    /* 5. Fast-path `schema` and `serve --mcp` */
-    if (pack_ok && first_cmd_idx >= 0 && !saw_warranty_or_cond) {
+    /* 5. Fast-path `schema`, `serve --mcp`, and `daemon status`/`daemon stop` */
+    if (first_cmd_idx >= 0 && !saw_warranty_or_cond && !saw_version && !saw_help) {
         const char *cmd = argv[first_cmd_idx];
-        if (strcmp(cmd, "schema") == 0 && !format_text && !format_other) {
+        if (pack_ok && strcmp(cmd, "schema") == 0 && !format_text && !format_other) {
             int rc = handle_schema_cli(&pack, argc, argv, first_cmd_idx, t0);
             if (rc >= 0) {
                 frdc_pack_free(&pack);
                 return rc;
             }
-        } else if (strcmp(cmd, "serve") == 0) {
+        } else if (pack_ok && strcmp(cmd, "serve") == 0) {
             int rc = handle_serve_cli(&pack, engine_path, argc, argv, first_cmd_idx, saw_no_daemon, t0);
             if (rc >= 0) {
                 frdc_pack_free(&pack);
                 return rc;
+            }
+        } else if (!format_text && !format_other) {
+            if (strcmp(cmd, "daemon.status") == 0 ||
+                (strcmp(cmd, "daemon") == 0 && first_cmd_idx + 1 < argc &&
+                 argv[first_cmd_idx + 1] && strcmp(argv[first_cmd_idx + 1], "status") == 0)) {
+                int rc = frdc_daemon_status_cli(pack_ok ? &pack : NULL, argc, argv, first_cmd_idx, t0);
+                if (rc >= 0) {
+                    frdc_pack_free(&pack);
+                    return rc;
+                }
+            } else if (strcmp(cmd, "daemon.stop") == 0 ||
+                       (strcmp(cmd, "daemon") == 0 && first_cmd_idx + 1 < argc &&
+                        argv[first_cmd_idx + 1] && strcmp(argv[first_cmd_idx + 1], "stop") == 0)) {
+                int rc = frdc_daemon_stop_cli(pack_ok ? &pack : NULL, argc, argv, first_cmd_idx, t0);
+                if (rc >= 0) {
+                    frdc_pack_free(&pack);
+                    return rc;
+                }
             }
         }
     }

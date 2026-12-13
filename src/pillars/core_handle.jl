@@ -210,12 +210,73 @@ function _handle_daemon_stop(params::Dict{Symbol,Any}, ctx::ExecutionContext)
     return daemon_stop(sock)
 end
 
+function _daemon_socket_connectable(sock::String)::Bool
+    if !Sys.iswindows() && !ispath(sock)
+        return false
+    end
+    try
+        conn = Sockets.connect(sock)
+        try
+            close(conn)
+        catch
+        end
+        return true
+    catch
+        return false
+    end
+end
+
+function _posix_pid_alive(pid::Int)::Bool
+    @static if Sys.iswindows()
+        return false
+    else
+        pid <= 0 && return false
+        rc = ccall(:kill, Cint, (Cint, Cint), Cint(pid), Cint(0))
+        return rc == Cint(0) || Libc.errno() == Libc.EPERM
+    end
+end
+
+function _wait_for_daemon_exit(
+    sock::String,
+    old_pid::Union{Nothing,Int};
+    timeout_s::Float64 = 3.0,
+    poll_s::Float64 = 0.025,
+)::Nothing
+    budget_ns = UInt64(round(timeout_s * 1.0e9))
+    start_ns = time_ns()
+    while true
+        if !_daemon_socket_connectable(sock)
+            if Sys.iswindows()
+                return nothing
+            end
+            sock_gone = !ispath(sock)
+            pid_gone = old_pid !== nothing && !_posix_pid_alive(old_pid)
+            if sock_gone || pid_gone
+                return nothing
+            end
+        end
+        (time_ns() - start_ns) >= budget_ns && return nothing
+        sleep(poll_s)
+    end
+end
+
 function _handle_daemon_restart(params::Dict{Symbol,Any}, ctx::ExecutionContext)
     sock = daemon_socket_path(; socket = params[:socket])
+    stop_resp = nothing
+    stop_sent = false
     try
-        daemon_stop(sock)
-    catch
+        stop_resp = daemon_stop(sock)
+        stop_sent = true
+    catch ex
+        if ex isa FrdcError && ex.code == "env/daemon-eof"
+            stop_sent = true
+        end
         # Daemon may not currently be running.
+    end
+    if stop_sent
+        raw_pid = stop_resp isa AbstractDict ? get(stop_resp, "pid", nothing) : nothing
+        old_pid = raw_pid isa Integer ? Int(raw_pid) : nothing
+        _wait_for_daemon_exit(sock, old_pid)
     end
     serve_daemon(;
         socket = params[:socket],

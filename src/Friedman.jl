@@ -78,6 +78,7 @@ include("output/render.jl")
 # 4. Pure JLD2 v2 storage, reproducibility & container loaders
 include("storage/ref.jl")
 include("storage/repro.jl")
+include("storage/file_locks.jl")
 include("storage/jld2_store.jl")
 include("io/containers.jl")
 

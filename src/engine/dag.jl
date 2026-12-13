@@ -595,10 +595,38 @@ function execute_dag(
             n = runnable[1]
             [_run_dag_node(n, dag_seed, eff_ctx, dag_cancel, on_error, consumer_count[n["id"]::String])]
         else
-            tasks = [
-                Threads.@spawn _run_dag_node(n, dag_seed, eff_ctx, dag_cancel, on_error, consumer_count[n["id"]::String])
-                for n in runnable
-            ]
+            wave_cap = min(max(1, Threads.nthreads(:default)), length(runnable))
+            wave_sem = Base.Semaphore(wave_cap)
+            tasks = Vector{Task}(undef, length(runnable))
+            n_spawned = 0
+            try
+                for (i, n) in enumerate(runnable)
+                    Base.acquire(wave_sem)
+                    crefs = consumer_count[n["id"]::String]
+                    try
+                        tasks[i] = Threads.@spawn begin
+                            try
+                                _run_dag_node(n, dag_seed, eff_ctx, dag_cancel, on_error, crefs)
+                            finally
+                                Base.release(wave_sem)
+                            end
+                        end
+                    catch
+                        Base.release(wave_sem)
+                        rethrow()
+                    end
+                    n_spawned = i
+                end
+            finally
+                if n_spawned < length(runnable)
+                    for j in 1:n_spawned
+                        try
+                            wait(tasks[j])
+                        catch
+                        end
+                    end
+                end
+            end
             [fetch(t) for t in tasks]
         end
 

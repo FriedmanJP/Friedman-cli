@@ -37,6 +37,7 @@
 #  include <direct.h>
 #else
 #  include <fcntl.h>
+#  include <signal.h>
 #  include <sys/file.h>
 #  include <sys/socket.h>
 #  include <sys/stat.h>
@@ -321,11 +322,23 @@ static int win_pipe_read_exact(HANDLE h, uint8_t *buf, size_t len) {
     return 0;
 }
 
-static HANDLE win_create_owner_mutex(void) {
+static uint64_t win_fnv1a_64(const char *s) {
+    uint64_t h = 0xcbf29ce484222325ULL;
+    if (!s) return h;
+    for (const unsigned char *p = (const unsigned char *)s; *p != '\0'; p++) {
+        h ^= (uint64_t)(*p);
+        h *= 0x00000100000001b3ULL;
+    }
+    return h;
+}
+
+static HANDLE win_create_owner_mutex(const char *sock_path) {
     char user[32];
     ipc_sanitized_user_tag(user, sizeof(user));
+    uint64_t h = win_fnv1a_64(sock_path);
     char mname[96];
-    snprintf(mname, sizeof(mname), "Local\\frdc-v2-autostart-%s", user);
+    snprintf(mname, sizeof(mname), "Local\\frdc-v2-autostart-%s-%016llx",
+             user, (unsigned long long)h);
     wchar_t wmname[128];
     if (win_utf8_to_wide(mname, wmname, 128) != 0) return NULL;
 
@@ -400,7 +413,7 @@ static HANDLE win_connect_or_autostart(
         return INVALID_HANDLE_VALUE;
     }
 
-    HANDLE hMutex = win_create_owner_mutex();
+    HANDLE hMutex = win_create_owner_mutex(sock_path);
     if (hMutex) {
         DWORD wr = WaitForSingleObject(hMutex, ipc_start_timeout_ms());
         if (wr != WAIT_OBJECT_0 && wr != WAIT_ABANDONED) {
@@ -473,6 +486,12 @@ static HANDLE win_connect_or_autostart(
 
 #else /* POSIX */
 
+static volatile sig_atomic_t g_cancel_sig = 0;
+
+static void posix_cancel_handler(int sig) {
+    g_cancel_sig = (sig_atomic_t)sig;
+}
+
 static int posix_connect_unix(const char *sock_path) {
     struct sockaddr_un addr;
     memset(&addr, 0, sizeof(addr));
@@ -498,7 +517,13 @@ static int posix_connect_unix(const char *sock_path) {
         if (connect(fd, (struct sockaddr *)&addr, (socklen_t)sizeof(addr)) == 0) {
             return fd;
         }
-        if (errno == EINTR) continue;
+        if (errno == EINTR) {
+            if (g_cancel_sig != 0) {
+                close(fd);
+                return -1;
+            }
+            continue;
+        }
         close(fd);
         return -1;
     }
@@ -523,12 +548,27 @@ static int posix_write_all(int fd, const uint8_t *buf, size_t len) {
     return 0;
 }
 
+static void posix_send_cancel_frame(int fd, uint32_t req_id, int sig) {
+    const char *reason = (sig == SIGTERM) ? "sigterm" : "sigint";
+    uint32_t rlen = (uint32_t)strlen(reason);
+    uint8_t chdr[FRDIPC_HEADER_SIZE];
+    ipc_encode_header(chdr, FRDIPC_MSG_CANCEL_REQ, 0U, req_id, rlen);
+    if (posix_write_all(fd, chdr, FRDIPC_HEADER_SIZE) == 0 && rlen > 0U) {
+        (void)posix_write_all(fd, (const uint8_t *)reason, rlen);
+    }
+}
+
+/* Returns 0 on success, -1 on I/O error/EOF, -2 if interrupted by cancel signal */
 static int posix_read_exact(int fd, uint8_t *buf, size_t len) {
     size_t got = 0;
     while (got < len) {
+        if (g_cancel_sig != 0) return -2;
         ssize_t n = read(fd, buf + got, len - got);
         if (n < 0) {
-            if (errno == EINTR) continue;
+            if (errno == EINTR) {
+                if (g_cancel_sig != 0) return -2;
+                continue;
+            }
             return -1;
         }
         if (n == 0) return -1;
@@ -552,7 +592,7 @@ static int posix_connect_or_autostart(
     int fd = posix_connect_unix(sock_path);
     if (fd >= 0) return fd;
 
-    if (!allow_autostart || ipc_autostart_blocked_by_env() ||
+    if (g_cancel_sig != 0 || !allow_autostart || ipc_autostart_blocked_by_env() ||
         !engine_path || engine_path[0] == '\0') {
         return -1;
     }
@@ -571,7 +611,12 @@ static int posix_connect_or_autostart(
     int lock_fd = open(lock_path, O_CREAT | O_RDWR, 0600);
     if (lock_fd >= 0) {
         while (flock(lock_fd, LOCK_EX) != 0) {
-            if (errno != EINTR) break;
+            if (errno != EINTR || g_cancel_sig != 0) break;
+        }
+        if (g_cancel_sig != 0) {
+            (void)flock(lock_fd, LOCK_UN);
+            close(lock_fd);
+            return -1;
         }
     }
 
@@ -584,10 +629,18 @@ static int posix_connect_or_autostart(
         return fd;
     }
 
-    pid_t pid = fork();
-    if (pid == 0) {
+    /* Classic double-fork so long-lived parents (e.g. mcp_proxy) never reap zombies */
+    pid_t mid = fork();
+    if (mid == 0) {
         (void)setsid();
         if (lock_fd >= 0) close(lock_fd);
+        pid_t grand = fork();
+        if (grand < 0) {
+            _exit(127);
+        }
+        if (grand > 0) {
+            _exit(0);
+        }
         int devnull = open("/dev/null", O_RDWR);
         if (devnull >= 0) {
             (void)dup2(devnull, STDIN_FILENO);
@@ -600,18 +653,23 @@ static int posix_connect_or_autostart(
         _exit(127);
     }
 
-    if (pid > 0) {
-        double deadline = frdc_monotonic_ms() + (double)ipc_start_timeout_ms();
-        while (frdc_monotonic_ms() < deadline) {
-            fd = posix_connect_unix(sock_path);
-            if (fd >= 0) break;
-            int status = 0;
-            pid_t w = waitpid(pid, &status, WNOHANG);
-            if (w == pid) {
+    if (mid > 0) {
+        int mid_ok = 1;
+        int mid_status = 0;
+        pid_t wr;
+        do {
+            wr = waitpid(mid, &mid_status, 0);
+        } while (wr < 0 && errno == EINTR);
+        if (wr == mid && (!WIFEXITED(mid_status) || WEXITSTATUS(mid_status) != 0)) {
+            mid_ok = 0;
+        }
+        if (mid_ok) {
+            double deadline = frdc_monotonic_ms() + (double)ipc_start_timeout_ms();
+            while (frdc_monotonic_ms() < deadline && g_cancel_sig == 0) {
                 fd = posix_connect_unix(sock_path);
-                break;
+                if (fd >= 0) break;
+                posix_sleep_ms(50U);
             }
-            posix_sleep_ms(50U);
         }
     }
 
@@ -721,7 +779,16 @@ int frdc_ipc_exchange(
     }
 
     uint8_t rep_hdr[FRDIPC_HEADER_SIZE];
-    if (posix_read_exact(fd, rep_hdr, FRDIPC_HEADER_SIZE) != 0) {
+    int hr = posix_read_exact(fd, rep_hdr, FRDIPC_HEADER_SIZE);
+    if (hr == -2) {
+        posix_send_cancel_frame(fd, req_id, (int)g_cancel_sig);
+        close(fd);
+        if (err_buf && err_cap > 0) {
+            snprintf(err_buf, err_cap, "FRDIPC request cancelled by signal");
+        }
+        return -2;
+    }
+    if (hr != 0) {
         close(fd);
         if (err_buf && err_cap > 0) {
             snprintf(err_buf, err_cap, "Failed to read FRDIPC response header");
@@ -740,7 +807,17 @@ int frdc_ipc_exchange(
             close(fd);
             return -1;
         }
-        if (posix_read_exact(fd, reply_out->payload, reply_out->payload_len) != 0) {
+        int pr = posix_read_exact(fd, reply_out->payload, reply_out->payload_len);
+        if (pr == -2) {
+            posix_send_cancel_frame(fd, req_id, (int)g_cancel_sig);
+            frdc_ipc_frame_free(reply_out);
+            close(fd);
+            if (err_buf && err_cap > 0) {
+                snprintf(err_buf, err_cap, "FRDIPC request cancelled by signal");
+            }
+            return -2;
+        }
+        if (pr != 0) {
             frdc_ipc_frame_free(reply_out);
             close(fd);
             if (err_buf && err_cap > 0) {
@@ -758,7 +835,11 @@ int frdc_ipc_exchange(
 
 static int ipc_argv_needs_stdin(int argc, char **argv) {
     for (int i = 1; i < argc; i++) {
-        if (argv[i] && strcmp(argv[i], "-") == 0) {
+        const char *a = argv[i];
+        if (!a) continue;
+        if (strcmp(a, "-") == 0 ||
+            (strncmp(a, "--spec=-", 8) == 0 && a[8] == '\0') ||
+            (strncmp(a, "--params=-", 10) == 0 && a[10] == '\0')) {
             return 1;
         }
     }
@@ -866,7 +947,24 @@ int frdc_daemon_exec(
     if (req_id == 0U) req_id = 1U;
 
     frdc_ipc_frame_t reply;
+    memset(&reply, 0, sizeof(reply));
     char err_buf[256];
+
+#ifndef _WIN32
+    struct sigaction sa;
+    struct sigaction old_int;
+    struct sigaction old_term;
+    memset(&sa, 0, sizeof(sa));
+    memset(&old_int, 0, sizeof(old_int));
+    memset(&old_term, 0, sizeof(old_term));
+    sa.sa_handler = posix_cancel_handler;
+    sigemptyset(&sa.sa_mask);
+    sa.sa_flags = 0; /* Explicitly omit SA_RESTART so read() returns EINTR */
+    g_cancel_sig = 0;
+    int int_installed = (sigaction(SIGINT, &sa, &old_int) == 0);
+    int term_installed = (sigaction(SIGTERM, &sa, &old_term) == 0);
+#endif
+
     int rc = frdc_ipc_exchange(
         sock_path,
         engine_path,
@@ -880,6 +978,18 @@ int frdc_daemon_exec(
         err_buf,
         sizeof(err_buf));
     free(req_json);
+
+#ifndef _WIN32
+    sig_atomic_t caught_sig = g_cancel_sig;
+    g_cancel_sig = 0;
+    if (int_installed) (void)sigaction(SIGINT, &old_int, NULL);
+    if (term_installed) (void)sigaction(SIGTERM, &old_term, NULL);
+    if (rc == -2 || caught_sig != 0) {
+        frdc_ipc_frame_free(&reply);
+        if (exit_code_out) *exit_code_out = 130;
+        return 0;
+    }
+#endif
 
     if (rc != 0) {
         return -1;
