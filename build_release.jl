@@ -494,7 +494,7 @@ function _verify_relocated_offline_smoke(app_dir::String, expected_version::Stri
         occursin("\"query\":\"huggett\"", sr.stdout) || error("Smoke schema missing huggett query: $(sr.stdout)")
         println("  [OK] frdc schema --search huggett ($(round(sr.elapsed_ms; digits = 2)) ms)")
 
-        # 3. frdc serve --mcp --mode all (initialize + tools/list = 16 tools)
+        # 3. frdc serve --mcp --mode all (initialize + tools/list = 18 tools)
         mcp_payload =
             "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2024-11-05\",\"clientInfo\":{\"name\":\"smoke\",\"version\":\"1.0\"},\"capabilities\":{}}}\n" *
             "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}\n" *
@@ -505,8 +505,8 @@ function _verify_relocated_offline_smoke(app_dir::String, expected_version::Stri
         length(mlines) == 2 || error("Smoke serve --mcp expected 2 response lines, got $(length(mlines))")
         occursin("\"protocolVersion\":\"2024-11-05\"", mlines[1]) || error("Smoke MCP initialize invalid: $(mlines[1])")
         tool_count = length(collect(eachmatch(r"\"inputSchema\"\s*:", mlines[2])))
-        tool_count == 16 || error("Smoke MCP tools/list expected 16 tools, got $(tool_count)")
-        println("  [OK] frdc serve --mcp --mode all (16 tools, $(round(mr.elapsed_ms; digits = 2)) ms)")
+        tool_count == 18 || error("Smoke MCP tools/list expected 18 tools, got $(tool_count)")
+        println("  [OK] frdc serve --mcp --mode all (18 tools, $(round(mr.elapsed_ms; digits = 2)) ms)")
 
         # 4. data example --dataset denmark (relocated MEMS_DATA_DIR, strict empty stderr)
         d_path = joinpath(work_dir, "d.jld2")

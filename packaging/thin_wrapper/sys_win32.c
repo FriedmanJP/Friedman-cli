@@ -1257,43 +1257,14 @@ int frdc_sys_spawn_worker(
     memset(&pi, 0, sizeof(pi));
     si.cb = (DWORD)sizeof(si);
 
-    SECURITY_ATTRIBUTES nul_sa;
-    memset(&nul_sa, 0, sizeof(nul_sa));
-    nul_sa.nLength = (DWORD)sizeof(nul_sa);
-    nul_sa.bInheritHandle = TRUE;
-
-    HANDLE hNul = CreateFileW(
-        L"NUL",
-        GENERIC_READ | GENERIC_WRITE,
-        FILE_SHARE_READ | FILE_SHARE_WRITE,
-        &nul_sa,
-        OPEN_EXISTING,
-        FILE_ATTRIBUTE_NORMAL,
-        NULL);
-    BOOL inherit_handles = FALSE;
-    if (hNul != INVALID_HANDLE_VALUE) {
-        wchar_t dbg_buf[16];
-        DWORD dbg_len = GetEnvironmentVariableW(L"FRDC_OVERWATCH_DEBUG", dbg_buf, 16);
-        HANDLE hErr = hNul;
-        if (dbg_len > 0UL) {
-            HANDLE cur_err = GetStdHandle(STD_ERROR_HANDLE);
-            if (cur_err != NULL && cur_err != INVALID_HANDLE_VALUE) {
-                hErr = cur_err;
-            }
-        }
-        si.dwFlags = STARTF_USESTDHANDLES;
-        si.hStdInput = hNul;
-        si.hStdOutput = hNul;
-        si.hStdError = hErr;
-        inherit_handles = TRUE;
-    }
-
+    /* Never pass bInheritHandles = TRUE without PROC_THREAD_ATTRIBUTE_HANDLE_LIST:
+     * inheriting parent stdout/stderr pipes blocks callers waiting on Overwatch EOF. */
     BOOL created = CreateProcessW(
         NULL,
         wcmd,
         NULL,
         NULL,
-        inherit_handles,
+        FALSE,
         CREATE_UNICODE_ENVIRONMENT | CREATE_NO_WINDOW,
         env_block,
         NULL,
@@ -1301,7 +1272,6 @@ int frdc_sys_spawn_worker(
         &pi);
     DWORD create_err = created ? 0UL : GetLastError();
 
-    if (hNul != INVALID_HANDLE_VALUE) CloseHandle(hNul);
     free(env_block);
     free(wcmd);
 

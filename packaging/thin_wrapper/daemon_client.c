@@ -853,7 +853,7 @@ int frdc_ipc_open_persistent(
     HANDLE h = win_connect_or_autostart(sock_path, engine_path, allow_autostart);
     if (h == INVALID_HANDLE_VALUE) {
         if (err_buf && err_cap > 0) {
-            snprintf(err_buf, err_cap, "Unable to connect to daemon pipe '%s'", sock_path);
+            snprintf(err_buf, err_cap, "Unable to connect to daemon pipe '%.180s'", sock_path);
         }
         return -1;
     }
@@ -864,7 +864,7 @@ int frdc_ipc_open_persistent(
     int fd = posix_connect_or_autostart(sock_path, engine_path, allow_autostart);
     if (fd < 0) {
         if (err_buf && err_cap > 0) {
-            snprintf(err_buf, err_cap, "Unable to connect to daemon socket '%s'", sock_path);
+            snprintf(err_buf, err_cap, "Unable to connect to daemon socket '%.180s'", sock_path);
         }
         return -1;
     }
@@ -1072,7 +1072,7 @@ int frdc_ipc_exchange(
     HANDLE h = win_connect_or_autostart(sock_path, engine_path, allow_autostart);
     if (h == INVALID_HANDLE_VALUE) {
         if (err_buf && err_cap > 0) {
-            snprintf(err_buf, err_cap, "Unable to connect to daemon pipe '%s'", sock_path);
+            snprintf(err_buf, err_cap, "Unable to connect to daemon pipe '%.180s'", sock_path);
         }
         return -1;
     }
@@ -1105,7 +1105,7 @@ int frdc_ipc_exchange(
     int fd = posix_connect_or_autostart(sock_path, engine_path, allow_autostart);
     if (fd < 0) {
         if (err_buf && err_cap > 0) {
-            snprintf(err_buf, err_cap, "Unable to connect to daemon socket '%s'", sock_path);
+            snprintf(err_buf, err_cap, "Unable to connect to daemon socket '%.180s'", sock_path);
         }
         return -1;
     }
@@ -1176,7 +1176,7 @@ static int ipc_exchange_v3(
     HANDLE h = win_connect_or_autostart(sock_path, engine_path, allow_autostart);
     if (h == INVALID_HANDLE_VALUE) {
         if (err_buf && err_cap > 0) {
-            snprintf(err_buf, err_cap, "Unable to connect to daemon pipe '%s'", sock_path);
+            snprintf(err_buf, err_cap, "Unable to connect to daemon pipe '%.180s'", sock_path);
         }
         return -1;
     }
@@ -1209,7 +1209,7 @@ static int ipc_exchange_v3(
     int fd = posix_connect_or_autostart(sock_path, engine_path, allow_autostart);
     if (fd < 0) {
         if (err_buf && err_cap > 0) {
-            snprintf(err_buf, err_cap, "Unable to connect to daemon socket '%s'", sock_path);
+            snprintf(err_buf, err_cap, "Unable to connect to daemon socket '%.180s'", sock_path);
         }
         return -1;
     }

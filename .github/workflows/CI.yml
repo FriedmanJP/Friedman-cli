@@ -108,7 +108,7 @@ jobs:
             version: "1.13"
             suite: contracts-core
             coverage: true
-            test_args: "--jobs=2 contracts/test_contracts_data_math_io contracts/test_contracts_timeseries contracts/test_contracts_regression_teststat"
+            test_args: "--jobs=2 contracts/test_contracts_data_math_io contracts/test_contracts_timeseries contracts/test_contracts_regression_teststat contracts/test_jobs_sweep_distributed"
           - os: ubuntu-latest
             arch: x64
             version: "1.13"
