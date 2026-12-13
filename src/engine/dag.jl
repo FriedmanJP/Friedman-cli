@@ -445,7 +445,8 @@ function _run_dag_node(
                     obj, out_p;
                     ctx = node_ctx, theme = theme,
                     var = get(plot_raw, "var", nothing), shock = get(plot_raw, "shock", nothing),
-                    vars = get(plot_raw, "vars", nothing), view = get(plot_raw, "view", nothing),
+                    vars = get(plot_raw, "vars", nothing), var_labels = get(plot_raw, "var_labels", nothing),
+                    view = get(plot_raw, "view", nothing),
                     width = get(plot_raw, "width", nothing), height = get(plot_raw, "height", nothing),
                     dpi = get(plot_raw, "dpi", nothing), title = get(plot_raw, "title", nothing),
                 ))

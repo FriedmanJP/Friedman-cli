@@ -24,7 +24,7 @@ const FRDC_VERSION = let v = pkgversion(@__MODULE__)
     v === nothing ? "2.0.0" : string(v)
 end
 const MEMS_VERSION = let v = pkgversion(MacroEconometricModels)
-    v === nothing ? "2.0.1" : string(v)
+    v === nothing ? "2.1.0" : string(v)
 end
 
 public FRDC_VERSION, MEMS_VERSION
@@ -97,9 +97,11 @@ include("engine/daemon.jl")
 include("engine/mcp.jl")
 
 # 8. Structural Macro v2 zero-eval DSL sandbox, Presets & declarative builders
+include("structural/dsl_allowlist.jl")
 include("structural/dsl_sandbox.jl")
 include("structural/presets.jl")
 include("structural/builders.jl")
+include("structural/builders_solve_est.jl")
 
 # 9. Econometric, structural, reporting & plotting pillars
 include("pillars/core_handle.jl")
@@ -120,6 +122,7 @@ include("pillars/teststat_panel_diag.jl")
 include("pillars/structural_solve.jl")
 include("pillars/structural_empirical.jl")
 include("pillars/structural_policy.jl")
+include("pillars/structural_analysis.jl")
 include("pillars/io.jl")
 include("pillars/reporting.jl")
 include("pillars/plotting.jl")
@@ -143,6 +146,7 @@ function _register_all_ops!()::Nothing
     register_structural_solve_ops!()
     register_structural_empirical_ops!()
     register_structural_policy_ops!()
+    register_structural_analysis_ops!()
     register_io_ops!()
     register_reporting_ops!()
     register_plotting_ops!()

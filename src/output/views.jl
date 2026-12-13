@@ -294,6 +294,284 @@ function _views_for_counterfactual(obj)::Vector{_TableView}
     return views
 end
 
+function _kv_view(name::String, kvs::AbstractVector{<:Pair})::_TableView
+    return (name = name, columns = (field = String[string(p.first) for p in kvs], value = Any[_to_scalar_cell(p.second) for p in kvs]))
+end
+_kv_view(name::String, kvs::Pair...)::_TableView = _kv_view(name, Pair[kvs...])
+
+function _metrics_view(name::String, obj, syms::Tuple{Vararg{Symbol}})::_TableView
+    return (name = name, columns = (metric = String[String(s) for s in syms], value = Float64[Float64(_safe_getprop(obj, s, NaN)) for s in syms]))
+end
+
+_float_col(v, n::Int)::Vector{Float64} = Float64[(v isa AbstractVector && i <= length(v)) ? Float64(v[i]) : NaN for i in 1:n]
+_arr_stat(f, x, default = NaN) = (x isa AbstractArray && !isempty(x)) ? Float64(f(x)) : default
+_subrows_or_all(M::AbstractMatrix, idx) = (idx isa AbstractVector && !isempty(idx) && all(i -> 1 <= i <= size(M, 1), idx)) ? M[idx, :] : M
+
+function _safe_str_labels(raw, n::Int, prefix::String)::Vector{String}
+    base = raw isa AbstractVector ? String[string(x) for x in raw] : String[]
+    return String[i <= length(base) ? base[i] : "$(prefix)$(i)" for i in 1:n]
+end
+
+function _wide_series_matrix(M::AbstractMatrix, prefix::String)::NamedTuple
+    n_series, n_t = size(M)
+    syms = vcat([:t], Symbol[Symbol("$(prefix)_$(i)") for i in 1:n_series])
+    vecs = Any[collect(1:n_t)]
+    for i in 1:n_series
+        push!(vecs, Float64[Float64(M[i, t]) for t in 1:n_t])
+    end
+    return NamedTuple{Tuple(syms)}(Tuple(vecs))
+end
+
+function _impact_matrix_view(M::AbstractMatrix, vnames_raw, snames_raw)::_TableView
+    rl = _safe_str_labels(vnames_raw, size(M, 1), "v")
+    cl = _safe_str_labels(snames_raw, size(M, 2), "s")
+    return (name = "impact", columns = _matrix_to_long_table(M, rl, cl; row_col = :variable, col_col = :shock, val_col = :value))
+end
+
+function _views_for_stochastic_ss(obj)::Vector{_TableView}
+    vals = _safe_getprop(obj, :values, Float64[])
+    det_ss, devs = _safe_getprop(obj, :deterministic_ss, Float64[]), _safe_getprop(obj, :deviations, Float64[])
+    n_vars = vals isa AbstractVector ? length(vals) : 0
+    views = _TableView[_kv_view("summary",
+        "order" => Int(_safe_getprop(obj, :order, 0)), "method" => string(_safe_getprop(obj, :method, :unknown)),
+        "converged" => Bool(_safe_getprop(obj, :converged, false)), "residual_norm" => Float64(_safe_getprop(obj, :residual_norm, NaN)),
+        "n_vars" => n_vars, "max_abs_deviation" => (devs isa AbstractArray && !isempty(devs)) ? Float64(maximum(abs, devs)) : 0.0,
+    )]
+    if n_vars > 0
+        det_col, sss_col = _float_col(det_ss, n_vars), _float_col(vals, n_vars)
+        dev_col = Float64[(devs isa AbstractVector && i <= length(devs)) ? Float64(devs[i]) : (sss_col[i] - det_col[i]) for i in 1:n_vars]
+        push!(views, (name = "variables", columns = (
+            variable = _safe_str_labels(_safe_getprop(obj, :varnames, nothing), n_vars, "v"),
+            deterministic_ss = det_col, stochastic_ss = sss_col, deviations = dev_col,
+        )))
+    end
+    return views
+end
+
+function _views_for_asset_pricing_moments(obj)::Vector{_TableView}
+    m_syms = (:rf_mean, :rf_std, :equity_return_mean, :equity_premium, :equity_std,
+              :sharpe_ratio, :sdf_mean, :sdf_std, :hansen_jagannathan_bound)
+    views = _TableView[_metrics_view("moments", obj, m_syms)]
+    mats = _safe_getprop(obj, :maturities, Int[])
+    ny, ntp = _safe_getprop(obj, :nominal_yield_curve, nothing), _safe_getprop(obj, :nominal_term_premia, nothing)
+    has_ny = ny isa AbstractVector && !isempty(ny)
+    if mats isa AbstractVector && !isempty(mats)
+        n = length(mats)
+        syms = Symbol[:maturity, :real_yield, :term_premium]
+        vecs = Any[Int[Int(m) for m in mats], _float_col(_safe_getprop(obj, :real_yield_curve, Float64[]), n), _float_col(_safe_getprop(obj, :term_premia, Float64[]), n)]
+        if has_ny && length(ny) == n
+            push!(syms, :nominal_yield); push!(vecs, Float64[Float64(x) for x in ny])
+        end
+        if ntp isa AbstractVector && length(ntp) == n
+            push!(syms, :nominal_term_premium); push!(vecs, Float64[Float64(x) for x in ntp])
+        end
+        push!(views, (name = "yield_curve", columns = NamedTuple{Tuple(syms)}(Tuple(vecs))))
+    end
+    push!(views, _kv_view("summary",
+        "order" => Int(_safe_getprop(obj, :order, 0)), "method" => string(_safe_getprop(obj, :method, :unknown)),
+        "annualization" => Int(_safe_getprop(obj, :annualization, 4)), "n_maturities" => mats isa AbstractVector ? length(mats) : 0,
+        "has_nominal_curve" => has_ny,
+    ))
+    return views
+end
+
+function _views_for_sticky_info(obj)::Vector{_TableView}
+    orig_idx, vnames_raw, snames_raw = _safe_getprop(obj, :orig_indices, Int[]), _safe_getprop(obj, :varnames, String[]), _safe_getprop(obj, :shock_names, String[])
+    lams, thetas, eu = _safe_getprop(obj, :lambdas, nothing), _safe_getprop(obj, :thetas, nothing), _safe_getprop(obj, :eu, Int[])
+    n_vars = (orig_idx isa AbstractVector && !isempty(orig_idx)) ? length(orig_idx) : (vnames_raw isa AbstractVector ? length(vnames_raw) : 0)
+    views = _TableView[_kv_view("summary",
+        "n_vars" => n_vars, "n_shocks" => snames_raw isa AbstractVector ? length(snames_raw) : 0,
+        "max_lag" => Int(_safe_getprop(obj, :max_lag, 0)), "state_trunc" => Int(_safe_getprop(obj, :state_trunc, 0)),
+        "n_cohorts" => lams isa AbstractDict ? length(lams) : 0,
+        "determined" => eu isa AbstractVector && length(eu) >= 2 && eu[1] == 1 && eu[2] == 1,
+        "eu_existence" => (eu isa AbstractVector && length(eu) >= 1) ? Int(eu[1]) : 0,
+        "eu_uniqueness" => (eu isa AbstractVector && length(eu) >= 2) ? Int(eu[2]) : 0,
+        "n_thetas" => thetas isa AbstractVector ? length(thetas) : 0,
+    )]
+    if thetas isa AbstractVector && !isempty(thetas) && thetas[1] isa AbstractMatrix
+        M_imp = _subrows_or_all(thetas[1], orig_idx)
+        !isempty(M_imp) && push!(views, _impact_matrix_view(M_imp, vnames_raw, snames_raw))
+    end
+    if lams isa AbstractDict && !isempty(lams)
+        ks = sort!(collect(keys(lams)); by = string)
+        l_col = Float64[Float64(lams[k]) for k in ks]
+        push!(views, (name = "cohorts", columns = (
+            cohort = String[string(k) for k in ks], lambda = l_col,
+            mean_duration = Float64[v > 0.0 ? (1.0 / v) : Inf for v in l_col],
+            implied_cg_slope = Float64[v > 0.0 ? ((1.0 - v) / v) : Inf for v in l_col],
+        )))
+    end
+    return views
+end
+
+function _views_for_ge_info(obj)::Vector{_TableView}
+    orig_idx, vnames_raw, snames_raw = _safe_getprop(obj, :orig_indices, Int[]), _safe_getprop(obj, :varnames, String[]), _safe_getprop(obj, :shock_names, String[])
+    T_j, R_j, C_o, D_o = _safe_getprop(obj, :T_joint, nothing), _safe_getprop(obj, :R_joint, nothing), _safe_getprop(obj, :C_obs, nothing), _safe_getprop(obj, :D_obs, nothing)
+    thetas, eu = _safe_getprop(obj, :thetas, nothing), _safe_getprop(obj, :eu, Int[])
+    n_vars = (orig_idx isa AbstractVector && !isempty(orig_idx)) ? length(orig_idx) : (vnames_raw isa AbstractVector ? length(vnames_raw) : 0)
+    cg_val = try Float64(MEM.implied_cg_slope(obj)) catch; NaN end
+    summ = Pair{String,Any}[
+        "converged" => Bool(_safe_getprop(obj, :converged, false)), "iterations" => Int(_safe_getprop(obj, :iterations, 0)),
+        "residual_norm" => Float64(_safe_getprop(obj, :residual_norm, NaN)),
+        "determined" => eu isa AbstractVector && length(eu) >= 2 && eu[1] == 1 && eu[2] == 1,
+        "n_vars" => n_vars, "n_states" => T_j isa AbstractMatrix ? size(T_j, 1) : 0,
+        "n_shocks" => snames_raw isa AbstractVector ? length(snames_raw) : (R_j isa AbstractMatrix ? size(R_j, 2) : 0),
+        "n_ma_lags" => thetas isa AbstractVector ? length(thetas) : 0,
+    ]
+    if obj isa MEM.GERISolution
+        ch_sols, blk_cap = _safe_getprop(obj, :channel_solutions, nothing), _safe_getprop(obj, :block_capacities, nothing)
+        append!(summ, Pair{String,Any}[
+            "total_capacity_bits" => Float64(_safe_getprop(obj, :total_capacity_bits, NaN)),
+            "total_capacity_nats" => Float64(_safe_getprop(obj, :total_capacity_nats, NaN)),
+            "omega_per_nat" => Float64(_safe_getprop(obj, :omega_per_nat, NaN)),
+            "n_channels" => ch_sols isa AbstractDict ? length(ch_sols) : 0,
+            "n_blocks" => blk_cap isa AbstractDict ? length(blk_cap) : 0, "implied_cg_slope" => cg_val,
+        ])
+    else
+        kgains = _safe_getprop(obj, :kalman_gains, nothing)
+        append!(summ, Pair{String,Any}["n_channels" => kgains isa AbstractDict ? length(kgains) : 0, "implied_cg_slope" => cg_val])
+    end
+    views = _TableView[_kv_view("summary", summ)]
+    Y0 = if C_o isa AbstractMatrix && R_j isa AbstractMatrix && !isempty(C_o) && !isempty(R_j) && size(C_o, 2) == size(R_j, 1)
+        y = _subrows_or_all(C_o, orig_idx) * R_j
+        if D_o isa AbstractMatrix
+            d = _subrows_or_all(D_o, orig_idx)
+            size(d) == size(y) && (y = y + d)
+        end
+        y
+    elseif thetas isa AbstractVector && !isempty(thetas) && thetas[1] isa AbstractMatrix
+        _subrows_or_all(thetas[1], orig_idx)
+    else
+        nothing
+    end
+    Y0 isa AbstractMatrix && !isempty(Y0) && push!(views, _impact_matrix_view(Y0, vnames_raw, snames_raw))
+    ss_entries = [(mn, mat) for (mn, mat) in (("T_joint", T_j), ("R_joint", R_j), ("C_obs", C_o), ("D_obs", D_o)) if mat isa AbstractMatrix]
+    if !isempty(ss_entries)
+        push!(views, (name = "state_space", columns = (
+            matrix = String[p[1] for p in ss_entries], rows = Int[size(p[2], 1) for p in ss_entries], cols = Int[size(p[2], 2) for p in ss_entries],
+            frobenius_norm = Float64[isempty(p[2]) ? 0.0 : Float64(norm(p[2])) for p in ss_entries],
+            max_abs = Float64[isempty(p[2]) ? 0.0 : Float64(maximum(abs, p[2])) for p in ss_entries],
+        )))
+    end
+    if obj isa MEM.GERISolution
+        blk_cap = _safe_getprop(obj, :block_capacities, nothing)
+        if blk_cap isa AbstractDict && !isempty(blk_cap)
+            ks = sort!(collect(keys(blk_cap)); by = string)
+            caps = Float64[Float64(blk_cap[k]) for k in ks]
+            tot = Float64(_safe_getprop(obj, :total_capacity_bits, 0.0))
+            denom = tot > 0.0 ? tot : sum(caps)
+            push!(views, (name = "capacities", columns = (block = String[string(k) for k in ks], capacity_bits = caps, share = Float64[denom > 0.0 ? (c / denom) : 0.0 for c in caps])))
+        end
+    else
+        kgains = _safe_getprop(obj, :kalman_gains, nothing)
+        if kgains isa AbstractDict && !isempty(kgains)
+            ks = sort!(collect(keys(kgains)); by = string)
+            push!(views, (name = "channels", columns = (
+                channel = String[string(k) for k in ks],
+                rows = Int[kgains[k] isa AbstractMatrix ? size(kgains[k], 1) : 0 for k in ks],
+                cols = Int[kgains[k] isa AbstractMatrix ? size(kgains[k], 2) : 0 for k in ks],
+                gain_11 = Float64[(kgains[k] isa AbstractMatrix && !isempty(kgains[k])) ? Float64(kgains[k][1, 1]) : NaN for k in ks],
+                frobenius_norm = Float64[(kgains[k] isa AbstractMatrix && !isempty(kgains[k])) ? Float64(norm(kgains[k])) : 0.0 for k in ks],
+            )))
+        end
+    end
+    return views
+end
+
+function _views_for_sovereign_default(obj)::Vector{_TableView}
+    blk = _safe_getprop(obj, :block, nothing)
+    b_grid, y_grid = _safe_getprop(blk, :b_grid, nothing), _safe_getprop(_safe_getprop(blk, :income, nothing), :states, nothing)
+    q, dp = _safe_getprop(obj, :q, nothing), _safe_getprop(obj, :default_policy, nothing)
+    dprob, sp = _safe_getprop(obj, :default_prob, nothing), _safe_getprop(obj, :spread, nothing)
+    fin_sp = sp isa AbstractArray ? Float64[Float64(x) for x in sp if isfinite(x)] : Float64[]
+    views = _TableView[_kv_view("summary",
+        "block" => string(_safe_getprop(blk, :name, :sovereign)), "mode" => string(_safe_getprop(blk, :mode, :unknown)),
+        "converged" => Bool(_safe_getprop(obj, :converged, false)), "iterations" => Int(_safe_getprop(obj, :iterations, 0)),
+        "residual" => Float64(_safe_getprop(obj, :residual, NaN)),
+        "n_b" => b_grid isa AbstractVector ? length(b_grid) : (q isa AbstractMatrix ? size(q, 1) : 0),
+        "n_y" => y_grid isa AbstractVector ? length(y_grid) : (q isa AbstractMatrix ? size(q, 2) : 0),
+        "b_min" => _arr_stat(minimum, b_grid), "b_max" => _arr_stat(maximum, b_grid),
+        "y_min" => _arr_stat(minimum, y_grid), "y_max" => _arr_stat(maximum, y_grid),
+        "default_fraction" => (dp isa AbstractArray && !isempty(dp)) ? Float64(count(dp)) / length(dp) : NaN,
+        "mean_default_prob" => _arr_stat(mean, dprob), "q_min" => _arr_stat(minimum, q), "q_max" => _arr_stat(maximum, q),
+        "mean_spread" => isempty(fin_sp) ? NaN : Float64(mean(fin_sp)),
+    )]
+    v_def = _safe_getprop(obj, :V_default, nothing)
+    if y_grid isa AbstractVector && !isempty(y_grid) && v_def isa AbstractVector && length(v_def) == length(y_grid)
+        ny = length(y_grid)
+        has_dp = dp isa AbstractMatrix && size(dp, 2) == ny && size(dp, 1) > 0
+        has_q = q isa AbstractMatrix && size(q, 2) == ny && size(q, 1) > 0
+        push!(views, (name = "income_states", columns = (
+            y_idx = collect(1:ny), income = Float64[Float64(x) for x in y_grid], V_default = Float64[Float64(x) for x in v_def],
+            default_fraction = Float64[has_dp ? Float64(count(@view(dp[:, j]))) / size(dp, 1) : NaN for j in 1:ny],
+            mean_q = Float64[has_q ? Float64(mean(@view(q[:, j]))) : NaN for j in 1:ny],
+        )))
+    end
+    return views
+end
+
+function _views_for_sovereign_moments(obj)::Vector{_TableView}
+    m_syms = (:default_rate_ann, :mean_spread_bps, :std_spread_bps, :mean_debt_to_gdp,
+              :mean_debt_to_annual_gdp, :corr_spread_y, :corr_tby_y, :rel_std_c_y, :exclusion_share)
+    return _TableView[
+        _metrics_view("moments", obj, m_syms),
+        _kv_view("summary", "T_sim" => Int(_safe_getprop(obj, :T_sim, 0)), "n_paths" => Int(_safe_getprop(obj, :n_paths, 0))),
+    ]
+end
+
+function _views_for_debt_laffer_curve(obj)::Vector{_TableView}
+    views = _TableView[]
+    bg, lr = _safe_getprop(obj, :b_grid, Float64[]), _safe_getprop(obj, :laffer_region, Bool[])
+    if bg isa AbstractVector && !isempty(bg)
+        n = length(bg)
+        push!(views, (name = "curve", columns = (
+            b_grid = Float64[Float64(x) for x in bg], q_schedule = _float_col(_safe_getprop(obj, :q_schedule, Float64[]), n),
+            revenue = _float_col(_safe_getprop(obj, :revenue, Float64[]), n),
+            laffer_region = Bool[(lr isa AbstractVector && i <= length(lr)) ? Bool(lr[i]) : false for i in 1:n],
+        )))
+    end
+    push!(views, _kv_view("summary",
+        "y_idx" => Int(_safe_getprop(obj, :y_idx, 0)), "y_val" => Float64(_safe_getprop(obj, :y_val, NaN)),
+        "peak_b" => Float64(_safe_getprop(obj, :peak_b, NaN)), "peak_revenue" => Float64(_safe_getprop(obj, :peak_revenue, NaN)),
+        "n_points" => bg isa AbstractVector ? length(bg) : 0, "n_laffer_region" => lr isa AbstractVector ? count(lr) : 0,
+    ))
+    return views
+end
+
+function _views_for_sovereign_event_study(obj)::Vector{_TableView}
+    views = _TableView[]
+    hs = _safe_getprop(obj, :horizons, Int[])
+    if hs isa AbstractVector && !isempty(hs)
+        n = length(hs)
+        push!(views, (name = "event_study", columns = (
+            horizon = Int[Int(h) for h in hs], output = _float_col(_safe_getprop(obj, :output, Float64[]), n),
+            consumption = _float_col(_safe_getprop(obj, :consumption, Float64[]), n),
+            debt_to_gdp = _float_col(_safe_getprop(obj, :debt_to_gdp, Float64[]), n),
+            spread_bps = _float_col(_safe_getprop(obj, :spread_bps, Float64[]), n),
+            trade_balance_gdp = _float_col(_safe_getprop(obj, :trade_balance_gdp, Float64[]), n),
+        )))
+    end
+    push!(views, _kv_view("summary",
+        "n_events" => Int(_safe_getprop(obj, :n_events, 0)), "n_horizons" => hs isa AbstractVector ? length(hs) : 0,
+        "min_horizon" => (hs isa AbstractVector && !isempty(hs)) ? Int(minimum(hs)) : nothing,
+        "max_horizon" => (hs isa AbstractVector && !isempty(hs)) ? Int(maximum(hs)) : nothing,
+    ))
+    return views
+end
+
+function _views_for_kalman_smoother(obj)::Vector{_TableView}
+    views = _TableView[]
+    sm, fs, sh = _safe_getprop(obj, :smoothed_states, nothing), _safe_getprop(obj, :filtered_states, nothing), _safe_getprop(obj, :smoothed_shocks, nothing)
+    (sm isa AbstractMatrix && size(sm, 1) > 0 && size(sm, 2) > 0) && push!(views, (name = "smoothed_states", columns = _wide_series_matrix(sm, "state")))
+    (fs isa AbstractMatrix && size(fs, 1) > 0 && size(fs, 2) > 0) && push!(views, (name = "filtered_states", columns = _wide_series_matrix(fs, "state")))
+    (sh isa AbstractMatrix && size(sh, 1) > 0 && size(sh, 2) > 0) && push!(views, (name = "smoothed_shocks", columns = _wide_series_matrix(sh, "shock")))
+    push!(views, _kv_view("summary",
+        "n_states" => sm isa AbstractMatrix ? size(sm, 1) : 0, "n_shocks" => sh isa AbstractMatrix ? size(sh, 1) : 0,
+        "n_periods" => sm isa AbstractMatrix ? size(sm, 2) : 0, "log_likelihood" => Float64(_safe_getprop(obj, :log_likelihood, NaN)),
+    ))
+    return views
+end
+
 function _views_for_generic_struct(obj)::Vector{_TableView}
     views = _TableView[]
     # 1-row hypothesis test table if statistic & pvalue are present
@@ -449,6 +727,24 @@ function _all_tables_for(obj)::Vector{_TableView}
         return _views_for_io_result(obj)
     elseif obj isa MEM.AbstractCounterfactual
         return _views_for_counterfactual(obj)
+    elseif obj isa MEM.StochasticSteadyState
+        return _views_for_stochastic_ss(obj)
+    elseif obj isa MEM.AssetPricingMoments
+        return _views_for_asset_pricing_moments(obj)
+    elseif obj isa MEM.StickyInfoSolution
+        return _views_for_sticky_info(obj)
+    elseif obj isa MEM.GERISolution || obj isa MEM.DispersedInfoSolution
+        return _views_for_ge_info(obj)
+    elseif obj isa MEM.SovereignDefaultSolution
+        return _views_for_sovereign_default(obj)
+    elseif obj isa MEM.SovereignMoments
+        return _views_for_sovereign_moments(obj)
+    elseif obj isa MEM.DebtLafferCurve
+        return _views_for_debt_laffer_curve(obj)
+    elseif obj isa MEM.SovereignEventStudy
+        return _views_for_sovereign_event_study(obj)
+    elseif obj isa MEM.KalmanSmootherResult
+        return _views_for_kalman_smoother(obj)
     end
 
     return _views_for_generic_struct(obj)

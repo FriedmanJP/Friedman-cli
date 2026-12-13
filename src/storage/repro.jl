@@ -131,7 +131,7 @@ function export_julia_script(meta::AbstractDict)::String
     path_str = string(get(meta, "path", "model.jld2"))
     key_val = get(meta, "key", nothing)
     tname = string(get(meta, "type", "Handle"))
-    pkg_ver = string(get(m, "package_version", get(meta, "package_version", "2.0.1")))
+    pkg_ver = string(get(m, "package_version", get(meta, "package_version", MEMS_VERSION)))
     jl_ver = string(get(m, "julia_version", get(meta, "julia_version", string(VERSION))))
     n_threads = get(m, "n_threads", Threads.nthreads())
     blas_threads = get(m, "blas_threads", 1)

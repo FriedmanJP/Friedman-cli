@@ -148,6 +148,14 @@ function _serial_exclusion_hint(tname::String)::String
         return "Export PlotOutput using export_plot / save_plot (.svg, .png, .pdf, .html) rather than saving to .jld2."
     elseif tname == "PartitionedLikelihood"
         return "Persist the parent EstimationProblem instead; PartitionedLikelihood holds runtime closures."
+    elseif tname in ("StickyInfo", "DispersedInfo", "HMC", "NUTS",
+                     "InversionFilter", "QuadraticKalmanFilter",
+                     "CubicKalmanFilter", "TemperedParticleFilter")
+        return "Pass solver, estimator, and filter configurations declaratively as CLI/JSON options rather than saving as .jld2."
+    elseif tname in ("TwoStateEmployment", "MarkovTransition", "ArellanoCost",
+                     "QuadraticCost", "ProportionalCost", "CallableDefaultCost",
+                     "RiskNeutralLender", "RiskAverseLender")
+        return "Persist the parent Economy, EndogenousMarkovHAAgentBlock, or EndogenousPricingBlock handle instead."
     end
     return "Save a serializable MacroEconometricModels data, model, or result container."
 end
@@ -339,7 +347,7 @@ function _save_bundle_entry_jld2(
                                 "format_version" => 2,
                                 "bundle" => true,
                                 "note" => isempty(note) ? String(get(root_hdr, "note", "")) : String(note),
-                                "package_version" => get(new_eh, "package_version", get(root_hdr, "package_version", "2.0.1")),
+                                "package_version" => get(new_eh, "package_version", get(root_hdr, "package_version", MEMS_VERSION)),
                                 "julia_version" => string(VERSION),
                                 "created" => get(root_hdr, "created", get(new_eh, "created", "")),
                                 "entries" => old_entries,
@@ -358,7 +366,7 @@ function _save_bundle_entry_jld2(
                         "format_version" => 2,
                         "bundle" => true,
                         "note" => String(note),
-                        "package_version" => get(new_eh, "package_version", "2.0.1"),
+                        "package_version" => get(new_eh, "package_version", MEMS_VERSION),
                         "julia_version" => string(VERSION),
                         "created" => get(new_eh, "created", ""),
                         "entries" => Dict{String,Any}(key => new_eh),
