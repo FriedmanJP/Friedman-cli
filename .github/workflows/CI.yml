@@ -114,7 +114,7 @@ jobs:
             version: "1.13"
             suite: contracts-multi-struct
             coverage: true
-            test_args: "--jobs=2 contracts/test_contracts_multivariate contracts/test_contracts_structural_dag"
+            test_args: "--jobs=2 contracts/test_contracts_multivariate contracts/test_contracts_structural_dag contracts/test_contracts_structural_v21"
           - os: ubuntu-latest
             arch: x64
             version: "1.14+opt"
