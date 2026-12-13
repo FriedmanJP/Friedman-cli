@@ -41,6 +41,9 @@ function _build_effective_ctx(
             detail = globals.detail,
             wire_precision = globals.precision,
             log_level = globals.log_level,
+            agent_id = globals.agent_id === nothing ? _default_agent_id(ENV) : globals.agent_id,
+            max_output_bytes = globals.max_output_bytes,
+            unsafe_allow_heavy = globals.unsafe_allow_heavy,
         )
     end
     eff_format = globals.format != :json ? globals.format : base_ctx.format
@@ -50,6 +53,9 @@ function _build_effective_ctx(
     eff_seed = globals.seed != UInt64(42) ? globals.seed : base_ctx.seed
     eff_rng = eff_seed != base_ctx.seed ? Random.Xoshiro(eff_seed) : base_ctx.rng
     eff_log = globals.log_level != Logging.Warn ? globals.log_level : base_ctx.log_level
+    eff_agent = globals.agent_id !== nothing ? globals.agent_id : base_ctx.agent_id
+    eff_mob = globals.max_output_bytes !== nothing ? globals.max_output_bytes : base_ctx.max_output_bytes
+    eff_unsafe = globals.unsafe_allow_heavy || base_ctx.unsafe_allow_heavy
     return ExecutionContext(
         base_ctx.request_id,
         base_ctx.stdout_io,
@@ -68,6 +74,10 @@ function _build_effective_ctx(
         base_ctx.pillar_mask,
         eff_log,
         base_ctx.started_ns,
+        eff_agent,
+        eff_mob,
+        eff_unsafe,
+        base_ctx.progress_cb,
     )
 end
 
@@ -166,6 +176,7 @@ function execute_op(
 
         check_cancelled!(ctx.cancel)
         params = coerce_and_validate_params(spec, raw_params)
+        check_preflight_guardrails!(spec, params, ctx)
 
         raw_result = if op_str in _NON_COMPUTE_SLOT_OPS
             with_execution_context(ctx) do
@@ -175,14 +186,16 @@ function execute_op(
         else
             with_execution_context(ctx) do
                 with_compute_slot() do
-                    check_cancelled!(ctx.cancel)
-                    return spec.handler(params, ctx)
+                    with_compute_dedup(spec, params, ctx) do run_ctx
+                        check_cancelled!(run_ctx.cancel)
+                        return spec.handler(params, run_ctx)
+                    end
                 end
             end
         end
 
         if raw_result isa Envelope
-            return raw_result
+            return apply_output_budget_spill(raw_result, ctx)
         end
 
         obj = raw_result
@@ -233,7 +246,7 @@ function execute_op(
             end
         end
 
-        return ok_envelope(
+        env = ok_envelope(
             op_str,
             obj,
             ctx;
@@ -248,6 +261,7 @@ function execute_op(
             max_rows = max_rows,
             repro_manifest = repro_manifest,
         )
+        return apply_output_budget_spill(env, ctx; obj = obj)
     catch ex
         err = map_exception(ex; op = op_str)
         return error_envelope(op_str, err, ctx)

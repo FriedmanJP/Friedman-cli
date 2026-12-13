@@ -21,6 +21,7 @@
 
 #include <ctype.h>
 #include <errno.h>
+#include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -35,6 +36,11 @@
 #  include <windows.h>
 #  include <direct.h>
 #else
+#  include <fcntl.h>
+#  include <poll.h>
+#  include <signal.h>
+#  include <sys/socket.h>
+#  include <sys/stat.h>
 #  include <sys/wait.h>
 #  include <unistd.h>
 #endif
@@ -42,8 +48,37 @@
 #include "frdc_thin.h"
 
 /* -------------------------------------------------------------------------
- * Subprocess fallback handle for `frdc-engine serve --mcp`
+ * Multiplexed MCP reactor constants and core data structures
  * ------------------------------------------------------------------------- */
+
+#define FRDC_MCP_MAX_INFLIGHT             128U
+#define FRDC_MCP_DEFAULT_MAX_OUTPUT_BYTES 65536LL
+#define FRDC_MCP_PROGRESS_MIN_INTERVAL_MS 250ULL
+#define FRDC_MCP_CANCEL_FLUSH_TIMEOUT_MS  250.0
+#define FRDC_MCP_MAX_RX_BYTES \
+    ((size_t)FRDIPC_MAX_PAYLOAD + (size_t)FRDIPC_HEADER_SIZE + 4096U)
+#define FRDC_MCP_MAX_TX_BYTES             (256U * 1024U * 1024U)
+#define FRDC_MCP_WIN_IO_CHUNK             65536U
+
+typedef struct {
+    uint8_t *data;
+    size_t   head;
+    size_t   len;
+    size_t   cap;
+} mcp_buf_t;
+
+typedef struct {
+    bool     active;
+    bool     detached;
+    bool     has_id;
+    bool     has_emitted_progress;
+    uint32_t req_id;
+    uint64_t stream_id;
+    char    *jsonrpc_id;
+    char    *progress_token;
+    char    *progress_token_json;
+    uint64_t last_progress_ms;
+} mcp_slot_t;
 
 typedef struct {
     int active;
@@ -58,26 +93,324 @@ typedef struct {
 #endif
 } mcp_child_t;
 
+typedef struct {
+    const frdc_pack_t     *pack;
+    const frdc_mcp_opts_t *opts;
+    mcp_slot_t             slots[FRDC_MCP_MAX_INFLIGHT];
+    size_t                 active_slots;
+    uint32_t               next_req_id;
+    uint64_t               next_stream_id;
+    char                   client_agent_id[64];
+    int64_t                max_output_bytes;
+    int                    cancel_on_eof;
+    char                   sock_path[FRDC_PATH_MAX];
+    int                    has_sock_path;
+    frdc_ipc_conn_t        ipc_conn;
+    mcp_child_t            child;
+    mcp_buf_t              ipc_tx;
+    mcp_buf_t              ipc_rx;
+    int                    stdin_eof;
+    int                    stdout_broken;
+    int                    cancelling_shutdown;
+    double                 cancel_deadline_ms;
+#ifdef _WIN32
+    CRITICAL_SECTION       stdout_cs;
+    int                    stdout_cs_init;
+#else
+    mcp_buf_t              stdin_rx;
+    mcp_buf_t              stdout_tx;
+    int                    stdin_discard_line;
+#endif
+} mcp_state_t;
+
+/* -------------------------------------------------------------------------
+ * Dynamic byte buffer helpers (compacting FIFO, zero-UB memcpy/memmove)
+ * ------------------------------------------------------------------------- */
+
+static void mcp_buf_init(mcp_buf_t *b) {
+    memset(b, 0, sizeof(*b));
+}
+
+static void mcp_buf_free(mcp_buf_t *b) {
+    if (!b) return;
+    free(b->data);
+    memset(b, 0, sizeof(*b));
+}
+
+static void mcp_buf_clear(mcp_buf_t *b) {
+    if (!b) return;
+    b->head = 0;
+    b->len = 0;
+}
+
+static void mcp_buf_consume(mcp_buf_t *b, size_t n) {
+    if (!b || n == 0) return;
+    if (n >= b->len) {
+        b->head = 0;
+        b->len = 0;
+        return;
+    }
+    b->head += n;
+    b->len -= n;
+    if (b->head >= 65536U && b->head >= b->cap / 2U) {
+        if (b->len > 0) {
+            memmove(b->data, b->data + b->head, b->len);
+        }
+        b->head = 0;
+    }
+}
+
+static int mcp_buf_reserve(mcp_buf_t *b, size_t extra, size_t max_bytes) {
+    if (!b) return -1;
+    if (extra == 0) return 0;
+    if (extra > max_bytes || b->len > max_bytes - extra) return -1;
+
+    if (b->head + b->len + extra <= b->cap) {
+        return 0;
+    }
+    if (b->head > 0) {
+        if (b->len > 0) {
+            memmove(b->data, b->data + b->head, b->len);
+        }
+        b->head = 0;
+        if (b->len + extra <= b->cap) {
+            return 0;
+        }
+    }
+
+    size_t needed = b->len + extra;
+    size_t ncap = (b->cap > 0) ? b->cap : 4096U;
+    while (ncap < needed) {
+        if (ncap >= max_bytes / 2U) {
+            ncap = max_bytes;
+            break;
+        }
+        ncap *= 2U;
+    }
+    if (ncap < needed) return -1;
+
+    uint8_t *ndata = (uint8_t *)realloc(b->data, ncap);
+    if (!ndata) return -1;
+    b->data = ndata;
+    b->cap = ncap;
+    return 0;
+}
+
+static int mcp_buf_append(mcp_buf_t *b, const void *src, size_t n, size_t max_bytes) {
+    if (!b) return -1;
+    if (n == 0) return 0;
+    if (!src) return -1;
+    if (mcp_buf_reserve(b, n, max_bytes) != 0) return -1;
+    memcpy(b->data + b->head + b->len, src, n);
+    b->len += n;
+    return 0;
+}
+
+/* -------------------------------------------------------------------------
+ * Portable string, clock, and configuration helpers
+ * ------------------------------------------------------------------------- */
+
 static const char *mcp_mode_str(int mode) {
     if (mode == FRDC_MCP_MODE_MINIMAL) return "minimal";
     if (mode == FRDC_MCP_MODE_FLAT) return "flat";
     return "all";
 }
 
-static void mcp_write_line(const char *json, size_t len) {
-    if (!json || len == 0) return;
-    (void)fwrite(json, 1, len, stdout);
-    if (json[len - 1] != '\n') {
-        (void)fputc('\n', stdout);
-    }
-    (void)fflush(stdout);
+static uint64_t mcp_now_ms_u64(void) {
+    double ms = frdc_monotonic_ms();
+    if (ms <= 0.0) return 0ULL;
+    return (uint64_t)ms;
 }
 
-static void mcp_write_mut_doc(yyjson_mut_doc *doc) {
+static char *mcp_memdup_str(const char *s, size_t n) {
+    char *copy = (char *)malloc(n + 1U);
+    if (!copy) return NULL;
+    if (n > 0 && s) {
+        memcpy(copy, s, n);
+    }
+    copy[n] = '\0';
+    return copy;
+}
+
+static int mcp_env_is_truthy(const char *val) {
+    if (!val) return 0;
+    while (*val == ' ' || *val == '\t' || *val == '\r' || *val == '\n') val++;
+    if (*val == '\0') return 0;
+    if (strcmp(val, "1") == 0) return 1;
+    char low[16];
+    size_t i = 0;
+    while (val[i] != '\0' && i + 1U < sizeof(low)) {
+        low[i] = (char)tolower((unsigned char)val[i]);
+        i++;
+    }
+    low[i] = '\0';
+    return (strcmp(low, "true") == 0 || strcmp(low, "yes") == 0 || strcmp(low, "on") == 0);
+}
+
+static void mcp_trim_copy_n(const char *src, size_t src_len, char *dst, size_t cap) {
+    if (!dst || cap == 0) return;
+    dst[0] = '\0';
+    if (!src || src_len == 0) return;
+
+    size_t s = 0;
+    while (s < src_len &&
+           (src[s] == ' ' || src[s] == '\t' || src[s] == '\r' || src[s] == '\n')) {
+        s++;
+    }
+    size_t e = src_len;
+    while (e > s &&
+           (src[e - 1] == ' ' || src[e - 1] == '\t' ||
+            src[e - 1] == '\r' || src[e - 1] == '\n')) {
+        e--;
+    }
+    size_t n = e - s;
+    if (n >= cap) n = cap - 1U;
+    if (n > 0) {
+        memcpy(dst, src + s, n);
+    }
+    dst[n] = '\0';
+}
+
+static int64_t mcp_parse_max_output_bytes(void) {
+    const char *raw = getenv("FRDC_MAX_OUTPUT_BYTES");
+    if (!raw) return FRDC_MCP_DEFAULT_MAX_OUTPUT_BYTES;
+
+    char trimmed[64];
+    mcp_trim_copy_n(raw, strlen(raw), trimmed, sizeof(trimmed));
+    if (trimmed[0] == '\0') return FRDC_MCP_DEFAULT_MAX_OUTPUT_BYTES;
+
+    errno = 0;
+    char *endp = NULL;
+    long long v = strtoll(trimmed, &endp, 10);
+    if (errno != 0 || !endp || endp == trimmed || *endp != '\0') {
+        return FRDC_MCP_DEFAULT_MAX_OUTPUT_BYTES;
+    }
+    if (v == 0LL) return 0LL;
+    if (v > 0LL) return (int64_t)v;
+    return FRDC_MCP_DEFAULT_MAX_OUTPUT_BYTES;
+}
+
+static void mcp_effective_agent_id(const mcp_state_t *st, char *out, size_t cap) {
+    if (!out || cap == 0) return;
+    const char *env_id = getenv("FRDC_AGENT_ID");
+    if (env_id) {
+        mcp_trim_copy_n(env_id, strlen(env_id), out, cap);
+        if (out[0] != '\0') return;
+    }
+    if (st && st->client_agent_id[0] != '\0') {
+        snprintf(out, cap, "%s", st->client_agent_id);
+        return;
+    }
+    snprintf(out, cap, "mcp-client");
+}
+
+/* -------------------------------------------------------------------------
+ * In-flight slot table management (128 concurrent slots)
+ * ------------------------------------------------------------------------- */
+
+static void mcp_slot_release(mcp_state_t *st, mcp_slot_t *slot) {
+    if (!st || !slot) return;
+    if (slot->active && st->active_slots > 0) {
+        st->active_slots--;
+    }
+    free(slot->jsonrpc_id);
+    free(slot->progress_token);
+    free(slot->progress_token_json);
+    memset(slot, 0, sizeof(*slot));
+}
+
+static void mcp_slots_free_all(mcp_state_t *st) {
+    if (!st) return;
+    for (size_t i = 0; i < FRDC_MCP_MAX_INFLIGHT; i++) {
+        mcp_slot_release(st, &st->slots[i]);
+    }
+    st->active_slots = 0;
+}
+
+static mcp_slot_t *mcp_slot_alloc(mcp_state_t *st) {
+    if (!st || st->active_slots >= FRDC_MCP_MAX_INFLIGHT) return NULL;
+    for (size_t i = 0; i < FRDC_MCP_MAX_INFLIGHT; i++) {
+        if (!st->slots[i].active) {
+            return &st->slots[i];
+        }
+    }
+    return NULL;
+}
+
+static mcp_slot_t *mcp_slot_find_by_req_id(mcp_state_t *st, uint32_t req_id) {
+    if (!st || req_id == 0U) return NULL;
+    for (size_t i = 0; i < FRDC_MCP_MAX_INFLIGHT; i++) {
+        if (st->slots[i].active && st->slots[i].req_id == req_id) {
+            return &st->slots[i];
+        }
+    }
+    return NULL;
+}
+
+static uint32_t mcp_next_req_id(mcp_state_t *st) {
+    uint32_t rid = ++st->next_req_id;
+    while (rid == 0U || mcp_slot_find_by_req_id(st, rid) != NULL) {
+        rid = ++st->next_req_id;
+    }
+    return rid;
+}
+
+/* -------------------------------------------------------------------------
+ * Unified outbound JSON-RPC line emitter (non-blocking POSIX / locked Win32)
+ * ------------------------------------------------------------------------- */
+
+static void mcp_emit_line(mcp_state_t *st, const char *json, size_t len) {
+    if (!st || !json || len == 0 || st->stdout_broken) return;
+
+#ifdef _WIN32
+    if (st->stdout_cs_init) EnterCriticalSection(&st->stdout_cs);
+    HANDLE h_out = GetStdHandle(STD_OUTPUT_HANDLE);
+    if (h_out == NULL || h_out == INVALID_HANDLE_VALUE) {
+        st->stdout_broken = 1;
+        if (st->stdout_cs_init) LeaveCriticalSection(&st->stdout_cs);
+        return;
+    }
+    size_t sent = 0;
+    while (sent < len) {
+        DWORD chunk = (len - sent > FRDC_MCP_WIN_IO_CHUNK)
+            ? FRDC_MCP_WIN_IO_CHUNK
+            : (DWORD)(len - sent);
+        DWORD written = 0;
+        if (!WriteFile(h_out, json + sent, chunk, &written, NULL) || written == 0) {
+            st->stdout_broken = 1;
+            if (st->stdout_cs_init) LeaveCriticalSection(&st->stdout_cs);
+            return;
+        }
+        sent += (size_t)written;
+    }
+    if (json[len - 1] != '\n') {
+        const char nl = '\n';
+        DWORD written = 0;
+        if (!WriteFile(h_out, &nl, 1, &written, NULL) || written != 1) {
+            st->stdout_broken = 1;
+        }
+    }
+    if (st->stdout_cs_init) LeaveCriticalSection(&st->stdout_cs);
+#else
+    int need_nl = (json[len - 1] != '\n');
+    size_t total = len + (need_nl ? 1U : 0U);
+    if (mcp_buf_reserve(&st->stdout_tx, total, FRDC_MCP_MAX_TX_BYTES) != 0) {
+        return;
+    }
+    (void)mcp_buf_append(&st->stdout_tx, json, len, FRDC_MCP_MAX_TX_BYTES);
+    if (need_nl) {
+        const char nl = '\n';
+        (void)mcp_buf_append(&st->stdout_tx, &nl, 1U, FRDC_MCP_MAX_TX_BYTES);
+    }
+#endif
+}
+
+static void mcp_emit_mut_doc(mcp_state_t *st, yyjson_mut_doc *doc) {
+    if (!st || !doc) return;
     size_t out_len = 0;
     char *s = yyjson_mut_write(doc, 0, &out_len);
     if (s) {
-        mcp_write_line(s, out_len);
+        mcp_emit_line(st, s, out_len);
         free(s);
     }
 }
@@ -88,7 +421,8 @@ static yyjson_mut_val *mcp_copy_id(yyjson_mut_doc *doc, yyjson_val *id_val) {
     return cp ? cp : yyjson_mut_null(doc);
 }
 
-static void mcp_send_error(
+static void mcp_emit_error(
+    mcp_state_t *st,
     yyjson_val *id_val,
     int code,
     const char *message,
@@ -120,58 +454,67 @@ static void mcp_send_error(
     }
 
     yyjson_mut_obj_add_val(doc, root, "error", err);
-    mcp_write_mut_doc(doc);
+    mcp_emit_mut_doc(st, doc);
     yyjson_mut_doc_free(doc);
 }
 
-static void mcp_send_ok_result(yyjson_val *id_val, yyjson_mut_doc *doc, yyjson_mut_val *result) {
+static void mcp_emit_overload_error(mcp_state_t *st, yyjson_val *id_val) {
+    yyjson_mut_doc *doc = yyjson_mut_doc_new(NULL);
+    if (!doc) return;
+    yyjson_mut_val *root = yyjson_mut_obj(doc);
+    yyjson_mut_doc_set_root(doc, root);
+
+    yyjson_mut_obj_add_str(doc, root, "jsonrpc", "2.0");
+    yyjson_mut_obj_add_val(doc, root, "id", mcp_copy_id(doc, id_val));
+
+    yyjson_mut_val *err = yyjson_mut_obj(doc);
+    yyjson_mut_obj_add_int(doc, err, "code", -32029);
+    yyjson_mut_obj_add_str(
+        doc, err, "message",
+        "Too many concurrent in-flight MCP requests (max 128)");
+
+    yyjson_mut_val *data = yyjson_mut_obj(doc);
+    yyjson_mut_obj_add_bool(doc, data, "retryable", true);
+    yyjson_mut_obj_add_val(doc, err, "data", data);
+
+    yyjson_mut_obj_add_val(doc, root, "error", err);
+    mcp_emit_mut_doc(st, doc);
+    yyjson_mut_doc_free(doc);
+}
+
+static void mcp_emit_slot_error(
+    mcp_state_t *st,
+    const mcp_slot_t *slot,
+    int code,
+    const char *message,
+    const char *err_code,
+    const char *fix_hint)
+{
+    if (!st || !slot || !slot->has_id) return;
+    yyjson_doc *id_doc = NULL;
+    yyjson_val *id_val = NULL;
+    if (slot->jsonrpc_id && slot->jsonrpc_id[0] != '\0') {
+        id_doc = yyjson_read(slot->jsonrpc_id, strlen(slot->jsonrpc_id), 0);
+        if (id_doc) {
+            id_val = yyjson_doc_get_root(id_doc);
+        }
+    }
+    mcp_emit_error(st, id_val, code, message, err_code, fix_hint);
+    if (id_doc) yyjson_doc_free(id_doc);
+}
+
+static void mcp_emit_ok_result(
+    mcp_state_t *st,
+    yyjson_val *id_val,
+    yyjson_mut_doc *doc,
+    yyjson_mut_val *result)
+{
     yyjson_mut_val *root = yyjson_mut_obj(doc);
     yyjson_mut_doc_set_root(doc, root);
     yyjson_mut_obj_add_str(doc, root, "jsonrpc", "2.0");
     yyjson_mut_obj_add_val(doc, root, "id", mcp_copy_id(doc, id_val));
     yyjson_mut_obj_add_val(doc, root, "result", result);
-    mcp_write_mut_doc(doc);
-}
-
-/* -------------------------------------------------------------------------
- * Dynamic line reader for stdin (handles arbitrarily large JSON-RPC lines)
- * ------------------------------------------------------------------------- */
-
-static int mcp_read_line(FILE *fp, char **buf_ptr, size_t *cap_ptr, size_t *len_out) {
-    if (*buf_ptr == NULL || *cap_ptr == 0) {
-        *cap_ptr = 4096U;
-        *buf_ptr = (char *)malloc(*cap_ptr);
-        if (!*buf_ptr) return -1;
-    }
-
-    size_t len = 0;
-    for (;;) {
-        int ch = fgetc(fp);
-        if (ch == EOF) {
-            if (len == 0) return 0;
-            break;
-        }
-        if (len + 2U > *cap_ptr) {
-            if (*cap_ptr >= (size_t)FRDIPC_MAX_PAYLOAD) {
-                return -1;
-            }
-            size_t ncap = (*cap_ptr) * 2U;
-            if (ncap > (size_t)FRDIPC_MAX_PAYLOAD) ncap = (size_t)FRDIPC_MAX_PAYLOAD;
-            char *nbuf = (char *)realloc(*buf_ptr, ncap);
-            if (!nbuf) return -1;
-            *buf_ptr = nbuf;
-            *cap_ptr = ncap;
-        }
-        if (ch == '\n') break;
-        (*buf_ptr)[len++] = (char)ch;
-    }
-
-    while (len > 0 && (*buf_ptr)[len - 1] == '\r') {
-        len--;
-    }
-    (*buf_ptr)[len] = '\0';
-    *len_out = len;
-    return 1;
+    mcp_emit_mut_doc(st, doc);
 }
 
 /* -------------------------------------------------------------------------
@@ -209,24 +552,23 @@ static void mcp_add_control_tool(
 static void mcp_make_flat_leaf_name(const char *op_id, char *out, size_t cap) {
     size_t w = 0;
     const char *pfx = "frdc_";
-    for (size_t i = 0; pfx[i] != '\0' && w + 1 < cap; i++) {
+    for (size_t i = 0; pfx[i] != '\0' && w + 1U < cap; i++) {
         out[w++] = pfx[i];
     }
-    for (size_t i = 0; op_id[i] != '\0' && w + 1 < cap; i++) {
+    for (size_t i = 0; op_id[i] != '\0' && w + 1U < cap; i++) {
         char c = op_id[i];
         out[w++] = (c == '.' || c == '-') ? '_' : c;
     }
     out[w] = '\0';
 }
 
-static void mcp_handle_tools_list(
-    const frdc_pack_t *pack,
-    const frdc_mcp_opts_t *opts,
-    yyjson_val *id_val)
-{
+static void mcp_handle_tools_list(mcp_state_t *st, yyjson_val *id_val) {
+    const frdc_pack_t *pack = st->pack;
+    const frdc_mcp_opts_t *opts = st->opts;
+
     yyjson_mut_doc *doc = yyjson_mut_doc_new(NULL);
     if (!doc) {
-        mcp_send_error(id_val, -32603, "Internal error: out of memory", NULL, NULL);
+        mcp_emit_error(st, id_val, -32603, "Internal error: out of memory", NULL, NULL);
         return;
     }
 
@@ -309,7 +651,8 @@ static void mcp_handle_tools_list(
 
             if (seen_count >= FRDC_MCP_FLAT_CAP) {
                 yyjson_mut_doc_free(doc);
-                mcp_send_error(
+                mcp_emit_error(
+                    st,
                     id_val,
                     -32602,
                     "MCP flat mode exceeded the hard cap of 64 tools.",
@@ -342,7 +685,7 @@ static void mcp_handle_tools_list(
 
     yyjson_mut_val *res = yyjson_mut_obj(doc);
     yyjson_mut_obj_add_val(doc, res, "tools", tools_arr);
-    mcp_send_ok_result(id_val, doc, res);
+    mcp_emit_ok_result(st, id_val, doc, res);
     yyjson_mut_doc_free(doc);
 }
 
@@ -350,7 +693,13 @@ static void mcp_handle_tools_list(
  * Local pure-C99 execution for frdc_discover / frdc_schema
  * ------------------------------------------------------------------------- */
 
-static void mcp_send_tool_text(yyjson_val *id_val, const char *text, size_t text_len, bool is_error) {
+static void mcp_emit_tool_text(
+    mcp_state_t *st,
+    yyjson_val *id_val,
+    const char *text,
+    size_t text_len,
+    bool is_error)
+{
     yyjson_mut_doc *doc = yyjson_mut_doc_new(NULL);
     if (!doc) return;
 
@@ -364,16 +713,18 @@ static void mcp_send_tool_text(yyjson_val *id_val, const char *text, size_t text
     yyjson_mut_obj_add_val(doc, res, "content", content);
     yyjson_mut_obj_add_bool(doc, res, "isError", is_error);
 
-    mcp_send_ok_result(id_val, doc, res);
+    mcp_emit_ok_result(st, id_val, doc, res);
     yyjson_mut_doc_free(doc);
 }
 
 static void mcp_handle_local_discover(
-    const frdc_pack_t *pack,
-    const frdc_mcp_opts_t *opts,
+    mcp_state_t *st,
     yyjson_val *id_val,
     yyjson_val *args_val)
 {
+    const frdc_pack_t *pack = st->pack;
+    const frdc_mcp_opts_t *opts = st->opts;
+
     const char *pillar = NULL;
     const char *op = NULL;
     const char *search = NULL;
@@ -421,7 +772,7 @@ static void mcp_handle_local_discover(
             char *es = yyjson_mut_write(edoc, 0, &elen);
             yyjson_mut_doc_free(edoc);
             if (es) {
-                mcp_send_tool_text(id_val, es, elen, true);
+                mcp_emit_tool_text(st, id_val, es, elen, true);
                 free(es);
             }
             return;
@@ -431,7 +782,7 @@ static void mcp_handle_local_discover(
 
     yyjson_mut_doc *sdoc = yyjson_mut_doc_new(NULL);
     if (!sdoc) {
-        mcp_send_error(id_val, -32603, "Internal error: out of memory", NULL, NULL);
+        mcp_emit_error(st, id_val, -32603, "Internal error: out of memory", NULL, NULL);
         return;
     }
 
@@ -466,7 +817,7 @@ static void mcp_handle_local_discover(
         char *es = yyjson_mut_write(sdoc, 0, &elen);
         yyjson_mut_doc_free(sdoc);
         if (es) {
-            mcp_send_tool_text(id_val, es, elen, true);
+            mcp_emit_tool_text(st, id_val, es, elen, true);
             free(es);
         }
         return;
@@ -477,16 +828,55 @@ static void mcp_handle_local_discover(
     char *ss = yyjson_mut_write(sdoc, 0, &slen);
     yyjson_mut_doc_free(sdoc);
     if (ss) {
-        mcp_send_tool_text(id_val, ss, slen, false);
+        mcp_emit_tool_text(st, id_val, ss, slen, false);
         free(ss);
     } else {
-        mcp_send_error(id_val, -32603, "Failed to serialize schema payload", NULL, NULL);
+        mcp_emit_error(st, id_val, -32603, "Failed to serialize schema payload", NULL, NULL);
     }
 }
 
 /* -------------------------------------------------------------------------
  * Subprocess fallback for compute tools when daemon is disabled/unavailable
  * ------------------------------------------------------------------------- */
+
+#ifndef _WIN32
+static int mcp_read_fp_line(FILE *fp, char **buf_ptr, size_t *cap_ptr, size_t *len_out) {
+    if (*buf_ptr == NULL || *cap_ptr == 0) {
+        *cap_ptr = 4096U;
+        *buf_ptr = (char *)malloc(*cap_ptr);
+        if (!*buf_ptr) return -1;
+    }
+
+    size_t len = 0;
+    for (;;) {
+        int ch = fgetc(fp);
+        if (ch == EOF) {
+            if (len == 0) return 0;
+            break;
+        }
+        if (len + 2U > *cap_ptr) {
+            if (*cap_ptr >= (size_t)FRDIPC_MAX_PAYLOAD) {
+                return -1;
+            }
+            size_t ncap = (*cap_ptr) * 2U;
+            if (ncap > (size_t)FRDIPC_MAX_PAYLOAD) ncap = (size_t)FRDIPC_MAX_PAYLOAD;
+            char *nbuf = (char *)realloc(*buf_ptr, ncap);
+            if (!nbuf) return -1;
+            *buf_ptr = nbuf;
+            *cap_ptr = ncap;
+        }
+        if (ch == '\n') break;
+        (*buf_ptr)[len++] = (char)ch;
+    }
+
+    while (len > 0 && (*buf_ptr)[len - 1] == '\r') {
+        len--;
+    }
+    (*buf_ptr)[len] = '\0';
+    *len_out = len;
+    return 1;
+}
+#endif
 
 static void mcp_child_close(mcp_child_t *ch) {
     if (!ch || !ch->active) return;
@@ -542,9 +932,9 @@ static int mcp_child_ensure(mcp_child_t *ch, const frdc_mcp_opts_t *opts) {
 
     char cmd[FRDC_PATH_MAX * 2];
     size_t ep_len = strlen(opts->engine_path);
-    int is_cmd = (ep_len >= 4 &&
-                  (tolower((unsigned char)opts->engine_path[ep_len - 4]) == '.') &&
-                  (tolower((unsigned char)opts->engine_path[ep_len - 3]) == 'c'));
+    int is_cmd = (ep_len >= 4U &&
+                  (tolower((unsigned char)opts->engine_path[ep_len - 4U]) == '.') &&
+                  (tolower((unsigned char)opts->engine_path[ep_len - 3U]) == 'c'));
     int n;
     if (opts->ops_filter && opts->ops_filter[0]) {
         if (is_cmd) {
@@ -666,22 +1056,29 @@ static int mcp_child_ensure(mcp_child_t *ch, const frdc_mcp_opts_t *opts) {
 }
 
 static int mcp_child_exchange(
-    mcp_child_t *ch,
-    const frdc_mcp_opts_t *opts,
+    mcp_state_t *st,
     const char *req_line,
     size_t req_len)
 {
-    if (mcp_child_ensure(ch, opts) != 0) return -1;
+    mcp_child_t *ch = &st->child;
+    if (mcp_child_ensure(ch, st->opts) != 0) return -1;
 
 #ifdef _WIN32
-    DWORD written = 0;
-    if (!WriteFile(ch->h_in_wr, req_line, (DWORD)req_len, &written, NULL) ||
-        written != (DWORD)req_len) {
-        mcp_child_close(ch);
-        return -1;
+    size_t sent = 0;
+    while (sent < req_len) {
+        DWORD chunk = (req_len - sent > FRDC_MCP_WIN_IO_CHUNK)
+            ? FRDC_MCP_WIN_IO_CHUNK
+            : (DWORD)(req_len - sent);
+        DWORD written = 0;
+        if (!WriteFile(ch->h_in_wr, req_line + sent, chunk, &written, NULL) || written == 0) {
+            mcp_child_close(ch);
+            return -1;
+        }
+        sent += (size_t)written;
     }
     const char nl = '\n';
-    if (!WriteFile(ch->h_in_wr, &nl, 1, &written, NULL) || written != 1) {
+    DWORD nl_written = 0;
+    if (!WriteFile(ch->h_in_wr, &nl, 1, &nl_written, NULL) || nl_written != 1) {
         mcp_child_close(ch);
         return -1;
     }
@@ -701,7 +1098,13 @@ static int mcp_child_exchange(
         }
         if (c == '\n') break;
         if (len + 2U > cap) {
+            if (cap >= (size_t)FRDIPC_MAX_PAYLOAD) {
+                free(rbuf);
+                mcp_child_close(ch);
+                return -1;
+            }
             size_t ncap = cap * 2U;
+            if (ncap > (size_t)FRDIPC_MAX_PAYLOAD) ncap = (size_t)FRDIPC_MAX_PAYLOAD;
             char *nbuf = (char *)realloc(rbuf, ncap);
             if (!nbuf) {
                 free(rbuf);
@@ -715,7 +1118,7 @@ static int mcp_child_exchange(
     }
     while (len > 0 && rbuf[len - 1] == '\r') len--;
     rbuf[len] = '\0';
-    mcp_write_line(rbuf, len);
+    mcp_emit_line(st, rbuf, len);
     free(rbuf);
     return 0;
 #else
@@ -729,113 +1132,454 @@ static int mcp_child_exchange(
     char *rbuf = NULL;
     size_t rcap = 0;
     size_t rlen = 0;
-    int rr = mcp_read_line(ch->from_child, &rbuf, &rcap, &rlen);
+    int rr = mcp_read_fp_line(ch->from_child, &rbuf, &rcap, &rlen);
     if (rr <= 0) {
         free(rbuf);
         mcp_child_close(ch);
         return -1;
     }
-    mcp_write_line(rbuf, rlen);
+    mcp_emit_line(st, rbuf, rlen);
     free(rbuf);
     return 0;
 #endif
 }
 
 /* -------------------------------------------------------------------------
- * Forward compute tools/call over FRDIPC v2 MSG_MCP_CALL (with fallback)
+ * Persistent FRDIPC framing, progress rate-limiting, cancel, & disconnect
+ * ------------------------------------------------------------------------- */
+
+static int mcp_ipc_ensure_open(mcp_state_t *st) {
+    if (!st || !st->opts->use_daemon) return -1;
+    if (st->ipc_conn.open) return 0;
+
+    if (!st->has_sock_path) {
+        if (frdc_resolve_socket_path(NULL, st->sock_path, sizeof(st->sock_path)) != 0) {
+            return -1;
+        }
+        st->has_sock_path = 1;
+    }
+
+    char err_buf[256];
+    if (frdc_ipc_open_persistent(
+            st->sock_path,
+            st->opts->engine_path,
+            1,
+            &st->ipc_conn,
+            err_buf,
+            sizeof(err_buf)) != 0) {
+        return -1;
+    }
+
+#ifndef _WIN32
+    {
+        int fl = fcntl(st->ipc_conn.fd, F_GETFL, 0);
+        if (fl < 0 || fcntl(st->ipc_conn.fd, F_SETFL, fl | O_NONBLOCK) != 0) {
+            frdc_ipc_close_persistent(&st->ipc_conn);
+            return -1;
+        }
+    }
+#endif
+
+    mcp_buf_clear(&st->ipc_tx);
+    mcp_buf_clear(&st->ipc_rx);
+    return 0;
+}
+
+static int mcp_enqueue_ipc_frame(
+    mcp_state_t *st,
+    uint8_t msg_type,
+    uint16_t flags,
+    uint32_t req_id,
+    const uint8_t *payload,
+    uint32_t payload_len)
+{
+    if (!st || !st->ipc_conn.open || payload_len > FRDIPC_MAX_PAYLOAD) return -1;
+    if (payload_len > 0 && !payload) return -1;
+
+    size_t total = (size_t)FRDIPC_HEADER_SIZE + (size_t)payload_len;
+    if (mcp_buf_reserve(&st->ipc_tx, total, FRDC_MCP_MAX_TX_BYTES) != 0) {
+        return -1;
+    }
+
+    uint8_t hdr[FRDIPC_HEADER_SIZE];
+    frdc_ipc_encode_header(hdr, msg_type, flags, req_id, payload_len);
+    if (mcp_buf_append(&st->ipc_tx, hdr, FRDIPC_HEADER_SIZE, FRDC_MCP_MAX_TX_BYTES) != 0) {
+        return -1;
+    }
+    if (payload_len > 0 &&
+        mcp_buf_append(&st->ipc_tx, payload, (size_t)payload_len, FRDC_MCP_MAX_TX_BYTES) != 0) {
+        return -1;
+    }
+    return 0;
+}
+
+static void mcp_enqueue_cancel_req(mcp_state_t *st, uint32_t req_id, const char *reason) {
+    if (!st || !st->ipc_conn.open || req_id == 0U) return;
+    const char *msg = (reason && reason[0] != '\0') ? reason : "mcp_cancelled";
+    size_t len = strlen(msg);
+    if (len > 256U) len = 256U;
+    (void)mcp_enqueue_ipc_frame(
+        st, FRDIPC_MSG_CANCEL_REQ, 0U, req_id, (const uint8_t *)msg, (uint32_t)len);
+}
+
+static void mcp_begin_cancel_shutdown(mcp_state_t *st, const char *reason) {
+    if (!st || st->cancelling_shutdown) return;
+    st->cancelling_shutdown = 1;
+    st->cancel_deadline_ms = frdc_monotonic_ms() + FRDC_MCP_CANCEL_FLUSH_TIMEOUT_MS;
+    if (st->ipc_conn.open) {
+        for (size_t i = 0; i < FRDC_MCP_MAX_INFLIGHT; i++) {
+            if (st->slots[i].active && !st->slots[i].detached) {
+                mcp_enqueue_cancel_req(st, st->slots[i].req_id, reason);
+            }
+        }
+    }
+}
+
+static void mcp_handle_ipc_disconnect(mcp_state_t *st) {
+    if (!st) return;
+    frdc_ipc_close_persistent(&st->ipc_conn);
+    mcp_buf_clear(&st->ipc_tx);
+    mcp_buf_clear(&st->ipc_rx);
+
+    for (size_t i = 0; i < FRDC_MCP_MAX_INFLIGHT; i++) {
+        if (!st->slots[i].active) continue;
+        if (!st->stdout_broken && !st->cancelling_shutdown && st->slots[i].has_id) {
+            mcp_emit_slot_error(
+                st,
+                &st->slots[i],
+                -32000,
+                "Daemon IPC connection dropped while request was in flight.",
+                "env/daemon-disconnected",
+                "Retry the request; the proxy will lazily reconnect to the daemon.");
+        }
+        mcp_slot_release(st, &st->slots[i]);
+    }
+}
+
+static void mcp_handle_progress_frame(
+    mcp_state_t *st,
+    uint32_t req_id,
+    const uint8_t *payload,
+    uint32_t payload_len)
+{
+    if (!st || st->stdout_broken || st->cancelling_shutdown) return;
+    mcp_slot_t *slot = mcp_slot_find_by_req_id(st, req_id);
+    if (!slot || !slot->progress_token || !slot->progress_token_json) return;
+    if (!payload || payload_len == 0) return;
+
+    yyjson_doc *pdoc = yyjson_read((const char *)payload, (size_t)payload_len, 0);
+    if (!pdoc) return;
+    yyjson_val *proot = yyjson_doc_get_root(pdoc);
+    if (!proot || !yyjson_is_obj(proot)) {
+        yyjson_doc_free(pdoc);
+        return;
+    }
+
+    yyjson_val *v_prog = yyjson_obj_get(proot, "progress");
+    yyjson_val *v_total = yyjson_obj_get(proot, "total");
+    yyjson_val *v_msg = yyjson_obj_get(proot, "message");
+
+    bool has_prog = (v_prog != NULL && yyjson_is_num(v_prog));
+    bool has_total = (v_total != NULL && yyjson_is_num(v_total));
+    bool is_final = (has_prog && has_total &&
+                     yyjson_get_num(v_total) > 0.0 &&
+                     yyjson_get_num(v_prog) >= yyjson_get_num(v_total));
+
+    uint64_t now_ms = mcp_now_ms_u64();
+    if (!is_final && slot->has_emitted_progress &&
+        now_ms >= slot->last_progress_ms &&
+        (now_ms - slot->last_progress_ms) < FRDC_MCP_PROGRESS_MIN_INTERVAL_MS) {
+        yyjson_doc_free(pdoc);
+        return;
+    }
+
+    yyjson_doc *pt_doc = yyjson_read(
+        slot->progress_token_json, strlen(slot->progress_token_json), 0);
+    yyjson_val *pt_root = pt_doc ? yyjson_doc_get_root(pt_doc) : NULL;
+    if (!pt_root) {
+        if (pt_doc) yyjson_doc_free(pt_doc);
+        yyjson_doc_free(pdoc);
+        return;
+    }
+
+    yyjson_mut_doc *ndoc = yyjson_mut_doc_new(NULL);
+    if (ndoc) {
+        yyjson_mut_val *nroot = yyjson_mut_obj(ndoc);
+        yyjson_mut_doc_set_root(ndoc, nroot);
+        yyjson_mut_obj_add_str(ndoc, nroot, "jsonrpc", "2.0");
+        yyjson_mut_obj_add_str(ndoc, nroot, "method", "notifications/progress");
+
+        yyjson_mut_val *params = yyjson_mut_obj(ndoc);
+        yyjson_mut_val *pt_cp = yyjson_val_mut_copy(ndoc, pt_root);
+        if (pt_cp) {
+            yyjson_mut_obj_add_val(ndoc, params, "progressToken", pt_cp);
+        } else {
+            yyjson_mut_obj_add_str(ndoc, params, "progressToken", slot->progress_token);
+        }
+
+        if (has_prog) {
+            yyjson_mut_val *pcp = yyjson_val_mut_copy(ndoc, v_prog);
+            if (pcp) {
+                yyjson_mut_obj_add_val(ndoc, params, "progress", pcp);
+            } else {
+                yyjson_mut_obj_add_int(ndoc, params, "progress", 0);
+            }
+        } else {
+            yyjson_mut_obj_add_int(ndoc, params, "progress", 0);
+        }
+
+        if (has_total) {
+            yyjson_mut_val *tcp = yyjson_val_mut_copy(ndoc, v_total);
+            if (tcp) {
+                yyjson_mut_obj_add_val(ndoc, params, "total", tcp);
+            }
+        }
+        if (v_msg && yyjson_is_str(v_msg)) {
+            yyjson_mut_obj_add_strn(
+                ndoc, params, "message", yyjson_get_str(v_msg), yyjson_get_len(v_msg));
+        }
+
+        yyjson_mut_obj_add_val(ndoc, nroot, "params", params);
+
+        slot->last_progress_ms = now_ms;
+        slot->has_emitted_progress = true;
+        mcp_emit_mut_doc(st, ndoc);
+        yyjson_mut_doc_free(ndoc);
+    }
+
+    yyjson_doc_free(pt_doc);
+    yyjson_doc_free(pdoc);
+}
+
+static void mcp_dispatch_ipc_frame(
+    mcp_state_t *st,
+    const frdc_ipc_frame_t *hdr,
+    const uint8_t *payload)
+{
+    if (!st || !hdr) return;
+
+    if (hdr->msg_type == FRDIPC_MSG_PROGRESS) {
+        mcp_handle_progress_frame(st, hdr->req_id, payload, hdr->payload_len);
+        return;
+    }
+
+    if (hdr->msg_type == FRDIPC_MSG_MCP_RESULT) {
+        mcp_slot_t *slot = mcp_slot_find_by_req_id(st, hdr->req_id);
+        if (!slot) return;
+        bool should_emit = slot->has_id && !st->stdout_broken && !st->cancelling_shutdown;
+        if (should_emit && payload && hdr->payload_len > 0) {
+            mcp_slot_release(st, slot);
+            mcp_emit_line(st, (const char *)payload, (size_t)hdr->payload_len);
+        } else if (should_emit) {
+            mcp_emit_slot_error(
+                st,
+                slot,
+                -32000,
+                "Daemon returned an empty MCP response payload.",
+                "env/daemon-empty-response",
+                "Retry the request or inspect daemon status via 'frdc daemon status'.");
+            mcp_slot_release(st, slot);
+        } else {
+            mcp_slot_release(st, slot);
+        }
+        return;
+    }
+
+    /* FRDIPC_MSG_PONG (e.g. CANCEL_REQ acknowledgement) and other frames are ignored */
+}
+
+static int mcp_process_ipc_rx(mcp_state_t *st) {
+    while (st->ipc_rx.len >= FRDIPC_HEADER_SIZE) {
+        const uint8_t *raw_hdr = st->ipc_rx.data + st->ipc_rx.head;
+        frdc_ipc_frame_t hdr;
+        memset(&hdr, 0, sizeof(hdr));
+        char err_buf[128];
+        if (frdc_ipc_decode_header(raw_hdr, &hdr, err_buf, sizeof(err_buf)) != 0) {
+            return -1;
+        }
+        size_t total = (size_t)FRDIPC_HEADER_SIZE + (size_t)hdr.payload_len;
+        if (st->ipc_rx.len < total) {
+            break;
+        }
+        const uint8_t *payload = (hdr.payload_len > 0)
+            ? (raw_hdr + FRDIPC_HEADER_SIZE)
+            : NULL;
+        mcp_dispatch_ipc_frame(st, &hdr, payload);
+        mcp_buf_consume(&st->ipc_rx, total);
+    }
+    return 0;
+}
+
+/* -------------------------------------------------------------------------
+ * Forward compute tools/call asynchronously over persistent FRDIPC v2 link
  * ------------------------------------------------------------------------- */
 
 static void mcp_forward_compute_call(
-    const frdc_mcp_opts_t *opts,
-    mcp_child_t *child,
-    uint32_t *req_counter,
+    mcp_state_t *st,
     yyjson_val *msg_root,
+    yyjson_val *params_val,
     yyjson_val *id_val,
     const char *raw_line,
     size_t raw_len)
 {
-    if (opts->use_daemon) {
-        char sock_path[FRDC_PATH_MAX];
-        if (frdc_resolve_socket_path(NULL, sock_path, sizeof(sock_path)) == 0) {
-            char cwd_buf[FRDC_PATH_MAX];
-            cwd_buf[0] = '\0';
-#ifdef _WIN32
-            if (!_getcwd(cwd_buf, (int)sizeof(cwd_buf))) cwd_buf[0] = '\0';
-#else
-            if (!getcwd(cwd_buf, sizeof(cwd_buf))) cwd_buf[0] = '\0';
-#endif
-            yyjson_mut_doc *wdoc = yyjson_mut_doc_new(NULL);
-            if (wdoc) {
-                yyjson_mut_val *wroot = yyjson_mut_obj(wdoc);
-                yyjson_mut_doc_set_root(wdoc, wroot);
-                yyjson_mut_obj_add_str(wdoc, wroot, "mode", mcp_mode_str(opts->mode));
-                yyjson_mut_obj_add_str(
-                    wdoc, wroot, "pillars",
-                    (opts->pillars_raw && opts->pillars_raw[0]) ? opts->pillars_raw : "all");
-                if (opts->ops_filter && opts->ops_filter[0]) {
-                    yyjson_mut_obj_add_str(wdoc, wroot, "ops_filter", opts->ops_filter);
-                } else {
-                    yyjson_mut_obj_add_null(wdoc, wroot, "ops_filter");
-                }
-                if (cwd_buf[0] != '\0') {
-                    yyjson_mut_obj_add_str(wdoc, wroot, "cwd", cwd_buf);
-                }
-                const char *data_root = getenv("FRDC_DATA_ROOT");
-                if (data_root && data_root[0] != '\0') {
-                    yyjson_mut_obj_add_str(wdoc, wroot, "data_root", data_root);
-                }
-                const char *agent_id = getenv("FRDC_AGENT_ID");
-                if (agent_id && agent_id[0] != '\0') {
-                    yyjson_mut_obj_add_str(wdoc, wroot, "agent_id", agent_id);
-                }
-                yyjson_mut_val *msg_cp = yyjson_val_mut_copy(wdoc, msg_root);
-                if (msg_cp) {
-                    yyjson_mut_obj_add_val(wdoc, wroot, "message", msg_cp);
-                }
-
-                size_t plen = 0;
-                char *pjson = yyjson_mut_write(wdoc, 0, &plen);
-                yyjson_mut_doc_free(wdoc);
-
-                if (pjson && plen <= FRDIPC_MAX_PAYLOAD) {
-                    uint32_t rid = ++(*req_counter);
-                    if (rid == 0U) rid = ++(*req_counter);
-
-                    frdc_ipc_frame_t reply;
-                    char err_buf[256];
-                    int rc = frdc_ipc_exchange(
-                        sock_path,
-                        opts->engine_path,
-                        1,
-                        FRDIPC_MSG_MCP_CALL,
-                        0U,
-                        rid,
-                        (const uint8_t *)pjson,
-                        (uint32_t)plen,
-                        &reply,
-                        err_buf,
-                        sizeof(err_buf));
-                    free(pjson);
-
-                    if (rc == 0 && reply.msg_type == FRDIPC_MSG_MCP_RESULT &&
-                        reply.payload && reply.payload_len > 0) {
-                        mcp_write_line((const char *)reply.payload, (size_t)reply.payload_len);
-                        frdc_ipc_frame_free(&reply);
-                        return;
-                    }
-                    frdc_ipc_frame_free(&reply);
-                } else {
-                    free(pjson);
-                }
-            }
-        }
-    }
-
-    if (mcp_child_exchange(child, opts, raw_line, raw_len) == 0) {
+    mcp_slot_t *slot = mcp_slot_alloc(st);
+    if (!slot) {
+        mcp_emit_overload_error(st, id_val);
         return;
     }
 
-    mcp_send_error(
+    if (st->opts->use_daemon && mcp_ipc_ensure_open(st) == 0) {
+        char cwd_buf[FRDC_PATH_MAX];
+        cwd_buf[0] = '\0';
+#ifdef _WIN32
+        if (!_getcwd(cwd_buf, (int)sizeof(cwd_buf))) cwd_buf[0] = '\0';
+#else
+        if (!getcwd(cwd_buf, sizeof(cwd_buf))) cwd_buf[0] = '\0';
+#endif
+
+        yyjson_val *pt_val = NULL;
+        bool is_detached = false;
+        if (params_val && yyjson_is_obj(params_val)) {
+            yyjson_val *meta = yyjson_obj_get(params_val, "_meta");
+            if (meta && yyjson_is_obj(meta)) {
+                yyjson_val *cand = yyjson_obj_get(meta, "progressToken");
+                if (cand && (yyjson_is_str(cand) || yyjson_is_int(cand) || yyjson_is_uint(cand))) {
+                    pt_val = cand;
+                }
+                yyjson_val *det = yyjson_obj_get(meta, "detached");
+                if (det && yyjson_is_bool(det) && yyjson_get_bool(det)) {
+                    is_detached = true;
+                }
+            }
+        }
+
+        yyjson_mut_doc *wdoc = yyjson_mut_doc_new(NULL);
+        if (!wdoc) {
+            mcp_emit_error(st, id_val, -32603, "Internal error: out of memory", NULL, NULL);
+            return;
+        }
+
+        yyjson_mut_val *wroot = yyjson_mut_obj(wdoc);
+        yyjson_mut_doc_set_root(wdoc, wroot);
+        yyjson_mut_obj_add_str(wdoc, wroot, "mode", mcp_mode_str(st->opts->mode));
+        yyjson_mut_obj_add_str(
+            wdoc, wroot, "pillars",
+            (st->opts->pillars_raw && st->opts->pillars_raw[0]) ? st->opts->pillars_raw : "all");
+        if (st->opts->ops_filter && st->opts->ops_filter[0]) {
+            yyjson_mut_obj_add_str(wdoc, wroot, "ops_filter", st->opts->ops_filter);
+        } else {
+            yyjson_mut_obj_add_null(wdoc, wroot, "ops_filter");
+        }
+        if (cwd_buf[0] != '\0') {
+            yyjson_mut_obj_add_str(wdoc, wroot, "cwd", cwd_buf);
+        }
+        const char *data_root = getenv("FRDC_DATA_ROOT");
+        if (data_root && data_root[0] != '\0') {
+            yyjson_mut_obj_add_str(wdoc, wroot, "data_root", data_root);
+        }
+
+        char agent_buf[64];
+        mcp_effective_agent_id(st, agent_buf, sizeof(agent_buf));
+        yyjson_mut_obj_add_str(wdoc, wroot, "agent_id", agent_buf);
+        yyjson_mut_obj_add_sint(wdoc, wroot, "max_output_bytes", st->max_output_bytes);
+
+        if (pt_val) {
+            yyjson_mut_val *pt_cp = yyjson_val_mut_copy(wdoc, pt_val);
+            if (pt_cp) {
+                yyjson_mut_obj_add_val(wdoc, wroot, "progress_token", pt_cp);
+            }
+        }
+
+        yyjson_mut_val *msg_cp = yyjson_val_mut_copy(wdoc, msg_root);
+        if (msg_cp) {
+            yyjson_mut_obj_add_val(wdoc, wroot, "message", msg_cp);
+        }
+
+        size_t plen = 0;
+        char *pjson = yyjson_mut_write(wdoc, 0, &plen);
+        yyjson_mut_doc_free(wdoc);
+
+        if (!pjson || plen > (size_t)FRDIPC_MAX_PAYLOAD) {
+            free(pjson);
+            mcp_emit_error(
+                st, id_val, -32603,
+                "Failed to serialize MCP call payload or payload exceeds maximum frame size.",
+                NULL, NULL);
+            return;
+        }
+
+        char *id_json = NULL;
+        if (id_val) {
+            id_json = yyjson_val_write(id_val, 0, NULL);
+            if (!id_json) {
+                free(pjson);
+                mcp_emit_error(st, id_val, -32603, "Internal error: out of memory", NULL, NULL);
+                return;
+            }
+        }
+
+        char *pt_json = NULL;
+        char *pt_str = NULL;
+        if (pt_val) {
+            pt_json = yyjson_val_write(pt_val, 0, NULL);
+            if (pt_json) {
+                if (yyjson_is_str(pt_val)) {
+                    pt_str = mcp_memdup_str(yyjson_get_str(pt_val), yyjson_get_len(pt_val));
+                } else {
+                    pt_str = mcp_memdup_str(pt_json, strlen(pt_json));
+                }
+            }
+            if (!pt_json || !pt_str) {
+                free(pt_json);
+                free(pt_str);
+                free(id_json);
+                free(pjson);
+                mcp_emit_error(st, id_val, -32603, "Internal error: out of memory", NULL, NULL);
+                return;
+            }
+        }
+
+        uint32_t rid = mcp_next_req_id(st);
+        if (mcp_enqueue_ipc_frame(
+                st,
+                FRDIPC_MSG_MCP_CALL,
+                0U,
+                rid,
+                (const uint8_t *)pjson,
+                (uint32_t)plen) != 0) {
+            free(pt_json);
+            free(pt_str);
+            free(id_json);
+            free(pjson);
+            mcp_emit_error(
+                st, id_val, -32603,
+                "Internal error: IPC transmit buffer full.",
+                NULL, NULL);
+            return;
+        }
+        free(pjson);
+
+        memset(slot, 0, sizeof(*slot));
+        slot->active = true;
+        slot->detached = is_detached;
+        slot->has_id = (id_val != NULL);
+        slot->has_emitted_progress = false;
+        slot->req_id = rid;
+        slot->stream_id = ++st->next_stream_id;
+        slot->jsonrpc_id = id_json;
+        slot->progress_token = pt_str;
+        slot->progress_token_json = pt_json;
+        slot->last_progress_ms = 0ULL;
+        st->active_slots++;
+        return;
+    }
+
+    if (mcp_child_exchange(st, raw_line, raw_len) == 0) {
+        return;
+    }
+
+    mcp_emit_error(
+        st,
         id_val,
         -32000,
         "Engine unavailable for MCP compute tool call.",
@@ -844,126 +1588,1021 @@ static void mcp_forward_compute_call(
 }
 
 /* -------------------------------------------------------------------------
- * Main MCP JSON-RPC 2.0 stdin/stdout loop
+ * JSON-RPC 2.0 request / notification router (shared across POSIX & Win32)
+ * ------------------------------------------------------------------------- */
+
+static void mcp_handle_notification_cancelled(mcp_state_t *st, yyjson_val *root) {
+    yyjson_val *params = yyjson_obj_get(root, "params");
+    if (!params || !yyjson_is_obj(params)) return;
+
+    yyjson_val *rid_val = yyjson_obj_get(params, "requestId");
+    if (!rid_val || yyjson_is_null(rid_val)) return;
+    if (!yyjson_is_str(rid_val) && !yyjson_is_int(rid_val) && !yyjson_is_uint(rid_val)) {
+        return;
+    }
+
+    const char *reason = "mcp_cancelled";
+    yyjson_val *reason_val = yyjson_obj_get(params, "reason");
+    if (reason_val && yyjson_is_str(reason_val) && yyjson_get_len(reason_val) > 0) {
+        reason = yyjson_get_str(reason_val);
+    }
+
+    char *cid_json = yyjson_val_write(rid_val, 0, NULL);
+    if (!cid_json) return;
+
+    for (size_t i = 0; i < FRDC_MCP_MAX_INFLIGHT; i++) {
+        mcp_slot_t *slot = &st->slots[i];
+        if (!slot->active || !slot->jsonrpc_id) continue;
+        if (strcmp(slot->jsonrpc_id, cid_json) == 0) {
+            if (st->ipc_conn.open) {
+                mcp_enqueue_cancel_req(st, slot->req_id, reason);
+            }
+        }
+    }
+
+    free(cid_json);
+}
+
+static void mcp_dispatch_json_line(mcp_state_t *st, const char *line, size_t line_len) {
+    if (!st || !line) return;
+
+    const char *p = line;
+    const char *end = line + line_len;
+    while (p < end && (*p == ' ' || *p == '\t' || *p == '\r')) p++;
+    while (end > p && (end[-1] == ' ' || end[-1] == '\t' || end[-1] == '\r')) end--;
+    if (p == end) return;
+
+    size_t trimmed_len = (size_t)(end - p);
+    yyjson_doc *doc = yyjson_read(p, trimmed_len, 0);
+    if (!doc) {
+        mcp_emit_error(st, NULL, -32700, "Parse error: invalid JSON", NULL, NULL);
+        return;
+    }
+
+    yyjson_val *root = yyjson_doc_get_root(doc);
+    if (!root || !yyjson_is_obj(root)) {
+        yyjson_doc_free(doc);
+        mcp_emit_error(st, NULL, -32600, "Invalid Request", NULL, NULL);
+        return;
+    }
+
+    yyjson_val *id_val = yyjson_obj_get(root, "id");
+    int has_id = (id_val != NULL);
+    yyjson_val *method_val = yyjson_obj_get(root, "method");
+
+    if (!method_val || !yyjson_is_str(method_val)) {
+        if (has_id) {
+            mcp_emit_error(st, id_val, -32600, "Invalid Request: missing method", NULL, NULL);
+        }
+        yyjson_doc_free(doc);
+        return;
+    }
+
+    const char *method = yyjson_get_str(method_val);
+
+    if (strcmp(method, "initialize") == 0) {
+        yyjson_val *params_val = yyjson_obj_get(root, "params");
+        if (params_val && yyjson_is_obj(params_val)) {
+            yyjson_val *ci = yyjson_obj_get(params_val, "clientInfo");
+            if (ci && yyjson_is_obj(ci)) {
+                yyjson_val *cname = yyjson_obj_get(ci, "name");
+                if (cname && yyjson_is_str(cname)) {
+                    mcp_trim_copy_n(
+                        yyjson_get_str(cname),
+                        yyjson_get_len(cname),
+                        st->client_agent_id,
+                        sizeof(st->client_agent_id));
+                }
+            }
+        }
+
+        yyjson_mut_doc *rdoc = yyjson_mut_doc_new(NULL);
+        if (rdoc) {
+            yyjson_mut_val *res = yyjson_mut_obj(rdoc);
+            yyjson_mut_obj_add_str(
+                rdoc, res, "protocolVersion",
+                st->pack->mcp_protocol_version ? st->pack->mcp_protocol_version : "2024-11-05");
+
+            yyjson_mut_val *caps = yyjson_mut_obj(rdoc);
+            yyjson_mut_val *tools_cap = yyjson_mut_obj(rdoc);
+            yyjson_mut_obj_add_bool(rdoc, tools_cap, "listChanged", false);
+            yyjson_mut_obj_add_val(rdoc, caps, "tools", tools_cap);
+            yyjson_mut_obj_add_val(rdoc, res, "capabilities", caps);
+
+            yyjson_mut_val *info = yyjson_mut_obj(rdoc);
+            yyjson_mut_obj_add_str(rdoc, info, "name", "friedman-cli");
+            yyjson_mut_obj_add_str(
+                rdoc, info, "version",
+                st->pack->cli_version ? st->pack->cli_version : "2.0.0");
+            yyjson_mut_obj_add_val(rdoc, res, "serverInfo", info);
+
+            mcp_emit_ok_result(st, id_val, rdoc, res);
+            yyjson_mut_doc_free(rdoc);
+        }
+    } else if (strcmp(method, "notifications/initialized") == 0) {
+        /* Notification produces no JSON-RPC response */
+    } else if (strcmp(method, "notifications/cancelled") == 0) {
+        mcp_handle_notification_cancelled(st, root);
+    } else if (strcmp(method, "ping") == 0) {
+        yyjson_mut_doc *rdoc = yyjson_mut_doc_new(NULL);
+        if (rdoc) {
+            yyjson_mut_val *res = yyjson_mut_obj(rdoc);
+            mcp_emit_ok_result(st, id_val, rdoc, res);
+            yyjson_mut_doc_free(rdoc);
+        }
+    } else if (strcmp(method, "tools/list") == 0) {
+        mcp_handle_tools_list(st, id_val);
+    } else if (strcmp(method, "tools/call") == 0) {
+        yyjson_val *params_val = yyjson_obj_get(root, "params");
+        if (!params_val || !yyjson_is_obj(params_val)) {
+            mcp_emit_error(st, id_val, -32602, "Invalid params: expected object", NULL, NULL);
+        } else {
+            yyjson_val *name_val = yyjson_obj_get(params_val, "name");
+            if (!name_val || !yyjson_is_str(name_val) || yyjson_get_len(name_val) == 0) {
+                mcp_emit_error(st, id_val, -32602, "Invalid params: missing tool name", NULL, NULL);
+            } else {
+                const char *tname = yyjson_get_str(name_val);
+                if (strcmp(tname, "frdc_discover") == 0 ||
+                    strcmp(tname, "frdc_schema") == 0) {
+                    yyjson_val *args_val = yyjson_obj_get(params_val, "arguments");
+                    mcp_handle_local_discover(st, id_val, args_val);
+                } else {
+                    mcp_forward_compute_call(st, root, params_val, id_val, p, trimmed_len);
+                }
+            }
+        }
+    } else if (has_id) {
+        char msg[192];
+        snprintf(msg, sizeof(msg), "Method not found: %.160s", method);
+        mcp_emit_error(st, id_val, -32601, msg, NULL, NULL);
+    }
+
+    yyjson_doc_free(doc);
+}
+
+/* -------------------------------------------------------------------------
+ * Platform Event Loops:
+ *   - Windows: 2-thread architecture (stdin reader thread + overlapped pipe)
+ *   - POSIX:   single-threaded poll(2) reactor over {STDIN, STDOUT, ipc_fd}
+ * ------------------------------------------------------------------------- */
+
+#ifdef _WIN32
+
+typedef struct mcp_win_line_node {
+    struct mcp_win_line_node *next;
+    char                     *line;
+    size_t                    len;
+    int                       too_large;
+} mcp_win_line_node_t;
+
+typedef struct {
+    CRITICAL_SECTION     cs;
+    HANDLE               ev_notify;
+    mcp_win_line_node_t *head;
+    mcp_win_line_node_t *tail;
+    int                  eof;
+} mcp_win_queue_t;
+
+typedef struct {
+    OVERLAPPED ov_rd;
+    OVERLAPPED ov_wr;
+    HANDLE     ev_rd;
+    HANDLE     ev_wr;
+    int        rd_pending;
+    int        wr_pending;
+    uint8_t    rd_chunk[16384];
+    uint8_t    wr_chunk[FRDC_MCP_WIN_IO_CHUNK];
+} mcp_win_pipe_io_t;
+
+static volatile LONG g_mcp_win_stop = 0;
+
+static BOOL WINAPI mcp_win_ctrl_handler(DWORD ctrl_type) {
+    if (ctrl_type == CTRL_C_EVENT ||
+        ctrl_type == CTRL_BREAK_EVENT ||
+        ctrl_type == CTRL_CLOSE_EVENT ||
+        ctrl_type == CTRL_SHUTDOWN_EVENT) {
+        InterlockedExchange(&g_mcp_win_stop, 1);
+        return TRUE;
+    }
+    return FALSE;
+}
+
+static void mcp_win_queue_push(mcp_win_queue_t *q, char *line, size_t len, int too_large) {
+    mcp_win_line_node_t *node = (mcp_win_line_node_t *)malloc(sizeof(*node));
+    if (!node) {
+        free(line);
+        return;
+    }
+    node->next = NULL;
+    node->line = line;
+    node->len = len;
+    node->too_large = too_large;
+
+    EnterCriticalSection(&q->cs);
+    if (q->tail) {
+        q->tail->next = node;
+    } else {
+        q->head = node;
+    }
+    q->tail = node;
+    SetEvent(q->ev_notify);
+    LeaveCriticalSection(&q->cs);
+}
+
+static DWORD WINAPI mcp_win_stdin_thread(LPVOID arg) {
+    mcp_win_queue_t *q = (mcp_win_queue_t *)arg;
+    HANDLE h_in = GetStdHandle(STD_INPUT_HANDLE);
+    mcp_buf_t rx;
+    mcp_buf_init(&rx);
+    int discarding = 0;
+    uint8_t chunk[8192];
+
+    if (h_in != NULL && h_in != INVALID_HANDLE_VALUE) {
+        for (;;) {
+            DWORD nread = 0;
+            BOOL ok = ReadFile(h_in, chunk, (DWORD)sizeof(chunk), &nread, NULL);
+            if (!ok || nread == 0) {
+                break;
+            }
+
+            size_t off = 0;
+            size_t avail = (size_t)nread;
+            while (off < avail) {
+                if (discarding) {
+                    const uint8_t *nl = (const uint8_t *)memchr(
+                        chunk + off, '\n', avail - off);
+                    if (!nl) {
+                        off = avail;
+                    } else {
+                        off = (size_t)(nl - chunk) + 1U;
+                        discarding = 0;
+                    }
+                    continue;
+                }
+
+                size_t seg_len = avail - off;
+                const uint8_t *nl = (const uint8_t *)memchr(chunk + off, '\n', seg_len);
+                if (nl) {
+                    size_t take = (size_t)(nl - (chunk + off));
+                    if (rx.len + take > FRDC_MCP_MAX_RX_BYTES) {
+                        mcp_buf_clear(&rx);
+                        mcp_win_queue_push(q, NULL, 0, 1);
+                    } else {
+                        if (take > 0 &&
+                            mcp_buf_append(&rx, chunk + off, take, FRDC_MCP_MAX_RX_BYTES) != 0) {
+                            mcp_buf_clear(&rx);
+                            mcp_win_queue_push(q, NULL, 0, 1);
+                        } else {
+                            size_t llen = rx.len;
+                            const char *base = (llen > 0)
+                                ? (const char *)(rx.data + rx.head)
+                                : "";
+                            while (llen > 0 && base[llen - 1] == '\r') llen--;
+                            char *copy = mcp_memdup_str(base, llen);
+                            mcp_buf_clear(&rx);
+                            if (copy) {
+                                mcp_win_queue_push(q, copy, llen, 0);
+                            }
+                        }
+                    }
+                    off += take + 1U;
+                } else {
+                    if (rx.len + seg_len > FRDC_MCP_MAX_RX_BYTES) {
+                        mcp_buf_clear(&rx);
+                        mcp_win_queue_push(q, NULL, 0, 1);
+                        discarding = 1;
+                    } else if (mcp_buf_append(
+                                   &rx, chunk + off, seg_len, FRDC_MCP_MAX_RX_BYTES) != 0) {
+                        mcp_buf_clear(&rx);
+                        mcp_win_queue_push(q, NULL, 0, 1);
+                        discarding = 1;
+                    }
+                    off = avail;
+                }
+            }
+        }
+    }
+
+    if (!discarding && rx.len > 0) {
+        size_t llen = rx.len;
+        const char *base = (const char *)(rx.data + rx.head);
+        while (llen > 0 && base[llen - 1] == '\r') llen--;
+        char *copy = mcp_memdup_str(base, llen);
+        if (copy) {
+            mcp_win_queue_push(q, copy, llen, 0);
+        }
+    }
+
+    mcp_buf_free(&rx);
+
+    EnterCriticalSection(&q->cs);
+    q->eof = 1;
+    SetEvent(q->ev_notify);
+    LeaveCriticalSection(&q->cs);
+    return 0;
+}
+
+static void mcp_win_cancel_pending_pipe_io(mcp_state_t *st, mcp_win_pipe_io_t *pio) {
+    if (!st || !pio) return;
+    if (st->ipc_conn.open && st->ipc_conn.handle &&
+        (HANDLE)st->ipc_conn.handle != INVALID_HANDLE_VALUE &&
+        (pio->rd_pending || pio->wr_pending)) {
+        HANDLE h_pipe = (HANDLE)st->ipc_conn.handle;
+        (void)CancelIoEx(h_pipe, NULL);
+        DWORD dummy = 0;
+        if (pio->rd_pending) {
+            (void)GetOverlappedResult(h_pipe, &pio->ov_rd, &dummy, TRUE);
+            pio->rd_pending = 0;
+        }
+        if (pio->wr_pending) {
+            (void)GetOverlappedResult(h_pipe, &pio->ov_wr, &dummy, TRUE);
+            pio->wr_pending = 0;
+        }
+    } else {
+        pio->rd_pending = 0;
+        pio->wr_pending = 0;
+    }
+}
+
+static void mcp_win_pipe_disconnect(mcp_state_t *st, mcp_win_pipe_io_t *pio) {
+    mcp_win_cancel_pending_pipe_io(st, pio);
+    mcp_handle_ipc_disconnect(st);
+}
+
+static void mcp_win_start_pipe_io(mcp_state_t *st, mcp_win_pipe_io_t *pio) {
+    if (!st->ipc_conn.open) return;
+    HANDLE h_pipe = (HANDLE)st->ipc_conn.handle;
+
+    /* Start overlapped writes until pending or ipc_tx drained */
+    int wr_budget = 16;
+    while (st->ipc_conn.open && !pio->wr_pending && st->ipc_tx.len > 0 && wr_budget-- > 0) {
+        size_t chunk = (st->ipc_tx.len > FRDC_MCP_WIN_IO_CHUNK)
+            ? FRDC_MCP_WIN_IO_CHUNK
+            : st->ipc_tx.len;
+        memcpy(pio->wr_chunk, st->ipc_tx.data + st->ipc_tx.head, chunk);
+        mcp_buf_consume(&st->ipc_tx, chunk);
+
+        memset(&pio->ov_wr, 0, sizeof(pio->ov_wr));
+        pio->ov_wr.hEvent = pio->ev_wr;
+        ResetEvent(pio->ev_wr);
+
+        DWORD written = 0;
+        BOOL ok = WriteFile(h_pipe, pio->wr_chunk, (DWORD)chunk, &written, &pio->ov_wr);
+        if (ok) {
+            if (written != (DWORD)chunk) {
+                mcp_win_pipe_disconnect(st, pio);
+                return;
+            }
+        } else {
+            DWORD err = GetLastError();
+            if (err == ERROR_IO_PENDING) {
+                pio->wr_pending = 1;
+            } else {
+                mcp_win_pipe_disconnect(st, pio);
+                return;
+            }
+        }
+    }
+
+    /* Start overlapped reads when not shutting down */
+    int rd_budget = 16;
+    while (st->ipc_conn.open && !pio->rd_pending && !st->cancelling_shutdown && rd_budget-- > 0) {
+        memset(&pio->ov_rd, 0, sizeof(pio->ov_rd));
+        pio->ov_rd.hEvent = pio->ev_rd;
+        ResetEvent(pio->ev_rd);
+
+        DWORD nread = 0;
+        BOOL ok = ReadFile(
+            h_pipe, pio->rd_chunk, (DWORD)sizeof(pio->rd_chunk), &nread, &pio->ov_rd);
+        if (ok) {
+            if (nread == 0) {
+                mcp_win_pipe_disconnect(st, pio);
+                return;
+            }
+            if (mcp_buf_append(
+                    &st->ipc_rx, pio->rd_chunk, (size_t)nread, FRDC_MCP_MAX_RX_BYTES) != 0 ||
+                mcp_process_ipc_rx(st) != 0) {
+                mcp_win_pipe_disconnect(st, pio);
+                return;
+            }
+        } else {
+            DWORD err = GetLastError();
+            if (err == ERROR_IO_PENDING) {
+                pio->rd_pending = 1;
+            } else {
+                mcp_win_pipe_disconnect(st, pio);
+                return;
+            }
+        }
+    }
+}
+
+static void mcp_win_drain_queue(mcp_state_t *st, mcp_win_queue_t *q) {
+    mcp_win_line_node_t *batch = NULL;
+    int hit_eof = 0;
+
+    EnterCriticalSection(&q->cs);
+    batch = q->head;
+    q->head = NULL;
+    q->tail = NULL;
+    hit_eof = q->eof;
+    if (!hit_eof) {
+        ResetEvent(q->ev_notify);
+    }
+    LeaveCriticalSection(&q->cs);
+
+    while (batch) {
+        mcp_win_line_node_t *next = batch->next;
+        if (!st->cancelling_shutdown && !st->stdout_broken) {
+            if (batch->too_large) {
+                mcp_emit_error(st, NULL, -32700, "Parse error: line too large", NULL, NULL);
+            } else if (batch->line) {
+                mcp_dispatch_json_line(st, batch->line, batch->len);
+            }
+        }
+        free(batch->line);
+        free(batch);
+        batch = next;
+    }
+
+    if (hit_eof) {
+        st->stdin_eof = 1;
+    }
+}
+
+static int mcp_run_windows(mcp_state_t *st) {
+    InitializeCriticalSection(&st->stdout_cs);
+    st->stdout_cs_init = 1;
+
+    mcp_win_queue_t *q = (mcp_win_queue_t *)calloc(1, sizeof(*q));
+    if (!q) {
+        DeleteCriticalSection(&st->stdout_cs);
+        st->stdout_cs_init = 0;
+        return 1;
+    }
+    InitializeCriticalSection(&q->cs);
+    q->ev_notify = CreateEventW(NULL, TRUE, FALSE, NULL);
+    if (!q->ev_notify) {
+        DeleteCriticalSection(&q->cs);
+        free(q);
+        DeleteCriticalSection(&st->stdout_cs);
+        st->stdout_cs_init = 0;
+        return 1;
+    }
+
+    mcp_win_pipe_io_t pio;
+    memset(&pio, 0, sizeof(pio));
+    pio.ev_rd = CreateEventW(NULL, TRUE, FALSE, NULL);
+    pio.ev_wr = CreateEventW(NULL, TRUE, FALSE, NULL);
+    if (!pio.ev_rd || !pio.ev_wr) {
+        if (pio.ev_rd) CloseHandle(pio.ev_rd);
+        if (pio.ev_wr) CloseHandle(pio.ev_wr);
+        CloseHandle(q->ev_notify);
+        DeleteCriticalSection(&q->cs);
+        free(q);
+        DeleteCriticalSection(&st->stdout_cs);
+        st->stdout_cs_init = 0;
+        return 1;
+    }
+
+    InterlockedExchange(&g_mcp_win_stop, 0);
+    BOOL ctrl_installed = SetConsoleCtrlHandler(mcp_win_ctrl_handler, TRUE);
+
+    HANDLE h_stdin_thread = CreateThread(NULL, 0, mcp_win_stdin_thread, q, 0, NULL);
+    if (!h_stdin_thread) {
+        if (ctrl_installed) SetConsoleCtrlHandler(mcp_win_ctrl_handler, FALSE);
+        CloseHandle(pio.ev_rd);
+        CloseHandle(pio.ev_wr);
+        CloseHandle(q->ev_notify);
+        DeleteCriticalSection(&q->cs);
+        free(q);
+        DeleteCriticalSection(&st->stdout_cs);
+        st->stdout_cs_init = 0;
+        return 1;
+    }
+
+    for (;;) {
+        if (InterlockedCompareExchange(&g_mcp_win_stop, 0, 0) != 0 ||
+            st->stdout_broken ||
+            (st->stdin_eof && st->cancel_on_eof)) {
+            if (!st->cancelling_shutdown) {
+                const char *reason = (InterlockedCompareExchange(&g_mcp_win_stop, 0, 0) != 0)
+                    ? "sigint"
+                    : (st->stdout_broken ? "client_disconnected" : "stdin_eof");
+                mcp_begin_cancel_shutdown(st, reason);
+            }
+        }
+
+        if (!st->cancelling_shutdown && st->stdin_eof && st->active_slots == 0 &&
+            (!st->ipc_conn.open || (st->ipc_tx.len == 0 && !pio.wr_pending))) {
+            break;
+        }
+
+        mcp_win_start_pipe_io(st, &pio);
+
+        if (st->cancelling_shutdown) {
+            if (!st->ipc_conn.open ||
+                (st->ipc_tx.len == 0 && !pio.wr_pending) ||
+                frdc_monotonic_ms() >= st->cancel_deadline_ms) {
+                break;
+            }
+        } else if (st->stdin_eof && st->active_slots == 0 &&
+                   (!st->ipc_conn.open || (st->ipc_tx.len == 0 && !pio.wr_pending))) {
+            break;
+        }
+
+        HANDLE waits[3];
+        DWORD nwaits = 0;
+
+        if (!st->stdin_eof && !st->cancelling_shutdown) {
+            waits[nwaits++] = q->ev_notify;
+        }
+        if (st->ipc_conn.open && pio.rd_pending) {
+            waits[nwaits++] = pio.ev_rd;
+        }
+        if (st->ipc_conn.open && pio.wr_pending) {
+            waits[nwaits++] = pio.ev_wr;
+        }
+
+        if (nwaits == 0) {
+            break;
+        }
+
+        DWORD timeout_ms = 200U;
+        if (st->cancelling_shutdown) {
+            double rem = st->cancel_deadline_ms - frdc_monotonic_ms();
+            if (rem <= 0.0) break;
+            timeout_ms = (rem > 250.0) ? 250U : (DWORD)(rem + 1.0);
+        }
+
+        DWORD wr = WaitForMultipleObjects(nwaits, waits, FALSE, timeout_ms);
+        if (wr == WAIT_TIMEOUT) {
+            continue;
+        }
+        if (wr == WAIT_FAILED) {
+            break;
+        }
+
+        /* Service all signaled handles fairly to prevent stdin/pipe starvation */
+        if (st->ipc_conn.open && pio.wr_pending &&
+            WaitForSingleObject(pio.ev_wr, 0) == WAIT_OBJECT_0) {
+            DWORD written = 0;
+            HANDLE h_pipe = (HANDLE)st->ipc_conn.handle;
+            BOOL ok = GetOverlappedResult(h_pipe, &pio.ov_wr, &written, FALSE);
+            pio.wr_pending = 0;
+            if (!ok || written == 0) {
+                mcp_win_pipe_disconnect(st, &pio);
+            }
+        }
+        if (st->ipc_conn.open && pio.rd_pending &&
+            WaitForSingleObject(pio.ev_rd, 0) == WAIT_OBJECT_0) {
+            DWORD nread = 0;
+            HANDLE h_pipe = (HANDLE)st->ipc_conn.handle;
+            BOOL ok = GetOverlappedResult(h_pipe, &pio.ov_rd, &nread, FALSE);
+            pio.rd_pending = 0;
+            if (!ok || nread == 0) {
+                mcp_win_pipe_disconnect(st, &pio);
+            } else if (mcp_buf_append(
+                           &st->ipc_rx, pio.rd_chunk, (size_t)nread,
+                           FRDC_MCP_MAX_RX_BYTES) != 0 ||
+                       mcp_process_ipc_rx(st) != 0) {
+                mcp_win_pipe_disconnect(st, &pio);
+            }
+        }
+        if (!st->stdin_eof && !st->cancelling_shutdown &&
+            WaitForSingleObject(q->ev_notify, 0) == WAIT_OBJECT_0) {
+            mcp_win_drain_queue(st, q);
+        }
+    }
+
+    mcp_win_cancel_pending_pipe_io(st, &pio);
+    frdc_ipc_close_persistent(&st->ipc_conn);
+    CloseHandle(pio.ev_rd);
+    CloseHandle(pio.ev_wr);
+
+    if (ctrl_installed) {
+        SetConsoleCtrlHandler(mcp_win_ctrl_handler, FALSE);
+    }
+
+    if (!st->stdin_eof) {
+        (void)CancelSynchronousIo(h_stdin_thread);
+    }
+    DWORD join_rc = WaitForSingleObject(h_stdin_thread, 250U);
+    CloseHandle(h_stdin_thread);
+    if (join_rc == WAIT_OBJECT_0) {
+        mcp_win_line_node_t *cur = q->head;
+        while (cur) {
+            mcp_win_line_node_t *nxt = cur->next;
+            free(cur->line);
+            free(cur);
+            cur = nxt;
+        }
+        CloseHandle(q->ev_notify);
+        DeleteCriticalSection(&q->cs);
+        free(q);
+    }
+
+    DeleteCriticalSection(&st->stdout_cs);
+    st->stdout_cs_init = 0;
+    return 0;
+}
+
+#else /* POSIX */
+
+static volatile sig_atomic_t g_mcp_stop_sig = 0;
+
+static void mcp_posix_stop_handler(int sig) {
+    g_mcp_stop_sig = (sig_atomic_t)sig;
+}
+
+static int mcp_posix_set_nonblock_if_stream(int fd, int *saved_flags_out) {
+    *saved_flags_out = -1;
+    struct stat st;
+    if (fstat(fd, &st) != 0) return 0;
+    if (!S_ISFIFO(st.st_mode) && !S_ISSOCK(st.st_mode)) return 0;
+    int fl = fcntl(fd, F_GETFL, 0);
+    if (fl < 0) return 0;
+    if ((fl & O_NONBLOCK) != 0) return 1;
+    if (fcntl(fd, F_SETFL, fl | O_NONBLOCK) == 0) {
+        *saved_flags_out = fl;
+        return 1;
+    }
+    return 0;
+}
+
+static void mcp_posix_flush_stdout(mcp_state_t *st) {
+    while (!st->stdout_broken && st->stdout_tx.len > 0) {
+        ssize_t n = write(
+            STDOUT_FILENO,
+            st->stdout_tx.data + st->stdout_tx.head,
+            st->stdout_tx.len);
+        if (n > 0) {
+            mcp_buf_consume(&st->stdout_tx, (size_t)n);
+            continue;
+        }
+        if (n < 0) {
+            if (errno == EINTR) continue;
+            if (errno == EAGAIN || errno == EWOULDBLOCK) break;
+        }
+        st->stdout_broken = 1;
+        mcp_buf_clear(&st->stdout_tx);
+        break;
+    }
+}
+
+static void mcp_posix_flush_ipc_tx(mcp_state_t *st) {
+    while (st->ipc_conn.open && st->ipc_tx.len > 0) {
+        ssize_t n;
+#ifdef MSG_NOSIGNAL
+        n = send(
+            st->ipc_conn.fd,
+            st->ipc_tx.data + st->ipc_tx.head,
+            st->ipc_tx.len,
+            MSG_NOSIGNAL);
+#else
+        n = write(
+            st->ipc_conn.fd,
+            st->ipc_tx.data + st->ipc_tx.head,
+            st->ipc_tx.len);
+#endif
+        if (n > 0) {
+            mcp_buf_consume(&st->ipc_tx, (size_t)n);
+            continue;
+        }
+        if (n < 0) {
+            if (errno == EINTR) continue;
+            if (errno == EAGAIN || errno == EWOULDBLOCK) break;
+        }
+        mcp_handle_ipc_disconnect(st);
+        break;
+    }
+}
+
+static void mcp_posix_read_ipc(mcp_state_t *st) {
+    uint8_t chunk[16384];
+    size_t budget = 256U * 1024U;
+    int disconnected = 0;
+
+    while (st->ipc_conn.open && budget > 0) {
+        ssize_t n = read(st->ipc_conn.fd, chunk, sizeof(chunk));
+        if (n > 0) {
+            size_t got = (size_t)n;
+            if (mcp_buf_append(&st->ipc_rx, chunk, got, FRDC_MCP_MAX_RX_BYTES) != 0) {
+                disconnected = 1;
+                break;
+            }
+            if (mcp_process_ipc_rx(st) != 0) {
+                disconnected = 1;
+                break;
+            }
+            budget = (got >= budget) ? 0U : (budget - got);
+            continue;
+        }
+        if (n == 0) {
+            disconnected = 1;
+            break;
+        }
+        if (errno == EINTR) continue;
+        if (errno == EAGAIN || errno == EWOULDBLOCK) break;
+        disconnected = 1;
+        break;
+    }
+
+    if (st->ipc_conn.open && st->ipc_rx.len >= FRDIPC_HEADER_SIZE) {
+        if (mcp_process_ipc_rx(st) != 0) {
+            disconnected = 1;
+        }
+    }
+    if (disconnected && st->ipc_conn.open) {
+        mcp_handle_ipc_disconnect(st);
+    }
+}
+
+static void mcp_posix_drain_stdin_lines(mcp_state_t *st, int flush_partial_eof) {
+    while (!st->cancelling_shutdown && !st->stdout_broken && st->stdin_rx.len > 0) {
+        const uint8_t *base = st->stdin_rx.data + st->stdin_rx.head;
+        const uint8_t *nl = (const uint8_t *)memchr(base, '\n', st->stdin_rx.len);
+        if (!nl) {
+            if (flush_partial_eof) {
+                size_t llen = st->stdin_rx.len;
+                mcp_dispatch_json_line(st, (const char *)base, llen);
+                mcp_buf_consume(&st->stdin_rx, llen);
+            }
+            break;
+        }
+        size_t llen = (size_t)(nl - base);
+        mcp_dispatch_json_line(st, (const char *)base, llen);
+        mcp_buf_consume(&st->stdin_rx, llen + 1U);
+    }
+}
+
+static void mcp_posix_read_stdin(mcp_state_t *st, int stdin_nonblock) {
+    uint8_t chunk[16384];
+    size_t budget = 64U * 1024U;
+
+    for (;;) {
+        ssize_t n = read(STDIN_FILENO, chunk, sizeof(chunk));
+        if (n > 0) {
+            size_t avail = (size_t)n;
+            size_t off = 0;
+            while (off < avail) {
+                if (st->stdin_discard_line) {
+                    const uint8_t *nl = (const uint8_t *)memchr(
+                        chunk + off, '\n', avail - off);
+                    if (!nl) {
+                        off = avail;
+                    } else {
+                        off = (size_t)(nl - chunk) + 1U;
+                        st->stdin_discard_line = 0;
+                    }
+                    continue;
+                }
+                size_t rem = avail - off;
+                const uint8_t *nl = (const uint8_t *)memchr(chunk + off, '\n', rem);
+                size_t take = nl ? ((size_t)(nl - (chunk + off)) + 1U) : rem;
+                if (st->stdin_rx.len + take > FRDC_MCP_MAX_RX_BYTES) {
+                    mcp_buf_clear(&st->stdin_rx);
+                    mcp_emit_error(st, NULL, -32700, "Parse error: line too large", NULL, NULL);
+                    if (!nl) {
+                        st->stdin_discard_line = 1;
+                    }
+                    off += take;
+                    continue;
+                }
+                if (mcp_buf_append(&st->stdin_rx, chunk + off, take, FRDC_MCP_MAX_RX_BYTES) != 0) {
+                    mcp_buf_clear(&st->stdin_rx);
+                    mcp_emit_error(st, NULL, -32700, "Parse error: out of memory", NULL, NULL);
+                    if (!nl) {
+                        st->stdin_discard_line = 1;
+                    }
+                    off += take;
+                    continue;
+                }
+                off += take;
+                if (nl) {
+                    mcp_posix_drain_stdin_lines(st, 0);
+                    if (st->cancelling_shutdown || st->stdout_broken) {
+                        return;
+                    }
+                }
+            }
+            if (!stdin_nonblock) break;
+            if (avail >= budget) break;
+            budget -= avail;
+            continue;
+        }
+        if (n == 0) {
+            st->stdin_eof = 1;
+            if (!st->stdin_discard_line) {
+                mcp_posix_drain_stdin_lines(st, 1);
+            }
+            break;
+        }
+        if (errno == EINTR) continue;
+        if (errno == EAGAIN || errno == EWOULDBLOCK) break;
+        st->stdin_eof = 1;
+        break;
+    }
+}
+
+static int mcp_run_posix(mcp_state_t *st) {
+    (void)fflush(stdout);
+
+    int saved_in_fl = -1;
+    int saved_out_fl = -1;
+    int stdin_nonblock = mcp_posix_set_nonblock_if_stream(STDIN_FILENO, &saved_in_fl);
+    (void)mcp_posix_set_nonblock_if_stream(STDOUT_FILENO, &saved_out_fl);
+
+    struct sigaction sa_ign;
+    struct sigaction old_pipe;
+    struct sigaction sa_stop;
+    struct sigaction old_int;
+    struct sigaction old_term;
+    memset(&sa_ign, 0, sizeof(sa_ign));
+    memset(&old_pipe, 0, sizeof(old_pipe));
+    memset(&sa_stop, 0, sizeof(sa_stop));
+    memset(&old_int, 0, sizeof(old_int));
+    memset(&old_term, 0, sizeof(old_term));
+
+    sa_ign.sa_handler = SIG_IGN;
+    sigemptyset(&sa_ign.sa_mask);
+    int pipe_installed = (sigaction(SIGPIPE, &sa_ign, &old_pipe) == 0);
+
+    sa_stop.sa_handler = mcp_posix_stop_handler;
+    sigemptyset(&sa_stop.sa_mask);
+    sa_stop.sa_flags = 0; /* Omit SA_RESTART so poll(2) wakes immediately on EINTR */
+    g_mcp_stop_sig = 0;
+    int int_installed = (sigaction(SIGINT, &sa_stop, &old_int) == 0);
+    int term_installed = (sigaction(SIGTERM, &sa_stop, &old_term) == 0);
+
+    for (;;) {
+        if (g_mcp_stop_sig != 0 || st->stdout_broken || (st->stdin_eof && st->cancel_on_eof)) {
+            if (!st->cancelling_shutdown) {
+                const char *reason = "stdin_eof";
+                if (g_mcp_stop_sig == SIGTERM) {
+                    reason = "sigterm";
+                } else if (g_mcp_stop_sig != 0) {
+                    reason = "sigint";
+                } else if (st->stdout_broken) {
+                    reason = "client_disconnected";
+                }
+                mcp_begin_cancel_shutdown(st, reason);
+            }
+        }
+
+        /* Opportunistic non-blocking flush minimizes fast-path syscall latency */
+        if (st->ipc_conn.open && st->ipc_tx.len > 0) {
+            mcp_posix_flush_ipc_tx(st);
+        }
+        if (!st->stdout_broken && st->stdout_tx.len > 0) {
+            mcp_posix_flush_stdout(st);
+        }
+
+        if (st->cancelling_shutdown) {
+            int ipc_done = (!st->ipc_conn.open || st->ipc_tx.len == 0);
+            int out_done = (st->stdout_broken || st->stdout_tx.len == 0);
+            if ((ipc_done && out_done) || frdc_monotonic_ms() >= st->cancel_deadline_ms) {
+                break;
+            }
+        } else {
+            if (st->stdin_eof && st->active_slots == 0 &&
+                (st->stdout_broken || st->stdout_tx.len == 0) &&
+                (!st->ipc_conn.open || st->ipc_tx.len == 0)) {
+                break;
+            }
+        }
+
+        struct pollfd pfds[3];
+        int pfd_tags[3];
+        nfds_t nfds = 0;
+
+        if (!st->stdin_eof && !st->cancelling_shutdown) {
+            pfds[nfds].fd = STDIN_FILENO;
+            pfds[nfds].events = POLLIN;
+            pfds[nfds].revents = 0;
+            pfd_tags[nfds] = 1;
+            nfds++;
+        }
+        if (!st->stdout_broken) {
+            pfds[nfds].fd = STDOUT_FILENO;
+            pfds[nfds].events = (st->stdout_tx.len > 0) ? POLLOUT : 0;
+            pfds[nfds].revents = 0;
+            pfd_tags[nfds] = 2;
+            nfds++;
+        }
+        if (st->ipc_conn.open) {
+            short ev = 0;
+            if (!st->cancelling_shutdown) ev = (short)(ev | POLLIN);
+            if (st->ipc_tx.len > 0) ev = (short)(ev | POLLOUT);
+            if (ev != 0) {
+                pfds[nfds].fd = st->ipc_conn.fd;
+                pfds[nfds].events = ev;
+                pfds[nfds].revents = 0;
+                pfd_tags[nfds] = 3;
+                nfds++;
+            }
+        }
+
+        if (nfds == 0) break;
+
+        int timeout_ms = 200;
+        if (st->cancelling_shutdown) {
+            double rem = st->cancel_deadline_ms - frdc_monotonic_ms();
+            if (rem <= 0.0) break;
+            timeout_ms = (rem > 250.0) ? 250 : (int)(rem + 1.0);
+            if (timeout_ms < 1) timeout_ms = 1;
+        }
+
+        int nready = poll(pfds, nfds, timeout_ms);
+        if (nready < 0) {
+            if (errno == EINTR) continue;
+            break;
+        }
+        if (nready == 0) continue;
+
+        for (nfds_t i = 0; i < nfds; i++) {
+            short re = pfds[i].revents;
+            if (re == 0) continue;
+
+            if (pfd_tags[i] == 2) {
+                if ((re & (POLLERR | POLLHUP | POLLNVAL)) != 0) {
+                    st->stdout_broken = 1;
+                    mcp_buf_clear(&st->stdout_tx);
+                } else if ((re & POLLOUT) != 0 && st->stdout_tx.len > 0) {
+                    mcp_posix_flush_stdout(st);
+                }
+            } else if (pfd_tags[i] == 3) {
+                if (st->ipc_conn.open && (re & POLLOUT) != 0 && st->ipc_tx.len > 0) {
+                    mcp_posix_flush_ipc_tx(st);
+                }
+                if (st->ipc_conn.open && (re & (POLLIN | POLLHUP | POLLERR)) != 0) {
+                    mcp_posix_read_ipc(st);
+                } else if (st->ipc_conn.open && (re & POLLNVAL) != 0) {
+                    mcp_handle_ipc_disconnect(st);
+                }
+            } else if (pfd_tags[i] == 1) {
+                if (!st->stdin_eof && !st->cancelling_shutdown &&
+                    (re & (POLLIN | POLLHUP | POLLERR)) != 0) {
+                    mcp_posix_read_stdin(st, stdin_nonblock);
+                } else if ((re & POLLNVAL) != 0) {
+                    st->stdin_eof = 1;
+                }
+            }
+        }
+    }
+
+    if (saved_in_fl >= 0) {
+        (void)fcntl(STDIN_FILENO, F_SETFL, saved_in_fl);
+    }
+    if (saved_out_fl >= 0) {
+        (void)fcntl(STDOUT_FILENO, F_SETFL, saved_out_fl);
+    }
+    if (pipe_installed) (void)sigaction(SIGPIPE, &old_pipe, NULL);
+    if (int_installed) (void)sigaction(SIGINT, &old_int, NULL);
+    if (term_installed) (void)sigaction(SIGTERM, &old_term, NULL);
+    g_mcp_stop_sig = 0;
+
+    return 0;
+}
+
+#endif /* _WIN32 */
+
+/* -------------------------------------------------------------------------
+ * Public MCP proxy entrypoint
  * ------------------------------------------------------------------------- */
 
 int frdc_mcp_serve(const frdc_pack_t *pack, const frdc_mcp_opts_t *opts) {
     if (!pack || !opts) return 1;
 
-    mcp_child_t child;
-    memset(&child, 0, sizeof(child));
+    mcp_state_t st;
+    memset(&st, 0, sizeof(st));
+    st.pack = pack;
+    st.opts = opts;
+    st.max_output_bytes = mcp_parse_max_output_bytes();
+    st.cancel_on_eof = mcp_env_is_truthy(getenv("FRDC_MCP_CANCEL_ON_EOF"));
+    frdc_ipc_conn_init(&st.ipc_conn);
+    mcp_buf_init(&st.ipc_tx);
+    mcp_buf_init(&st.ipc_rx);
+#ifndef _WIN32
+    mcp_buf_init(&st.stdin_rx);
+    mcp_buf_init(&st.stdout_tx);
+#endif
 
-    char *line = NULL;
-    size_t line_cap = 0;
-    size_t line_len = 0;
-    uint32_t req_counter = 0;
+#ifdef _WIN32
+    int rc = mcp_run_windows(&st);
+#else
+    int rc = mcp_run_posix(&st);
+#endif
 
-    for (;;) {
-        int r = mcp_read_line(stdin, &line, &line_cap, &line_len);
-        if (r == 0) break;
-        if (r < 0) {
-            mcp_send_error(NULL, -32700, "Parse error: line read failed", NULL, NULL);
-            break;
-        }
+    frdc_ipc_close_persistent(&st.ipc_conn);
+    mcp_child_close(&st.child);
+    mcp_slots_free_all(&st);
+    mcp_buf_free(&st.ipc_tx);
+    mcp_buf_free(&st.ipc_rx);
+#ifndef _WIN32
+    mcp_buf_free(&st.stdin_rx);
+    mcp_buf_free(&st.stdout_tx);
+#endif
 
-        const char *p = line;
-        while (*p == ' ' || *p == '\t') p++;
-        if (*p == '\0') continue;
-
-        size_t trimmed_len = strlen(p);
-        yyjson_doc *doc = yyjson_read(p, trimmed_len, 0);
-        if (!doc) {
-            mcp_send_error(NULL, -32700, "Parse error: invalid JSON", NULL, NULL);
-            continue;
-        }
-
-        yyjson_val *root = yyjson_doc_get_root(doc);
-        if (!root || !yyjson_is_obj(root)) {
-            yyjson_doc_free(doc);
-            mcp_send_error(NULL, -32600, "Invalid Request", NULL, NULL);
-            continue;
-        }
-
-        yyjson_val *id_val = yyjson_obj_get(root, "id");
-        int has_id = (id_val != NULL);
-        yyjson_val *method_val = yyjson_obj_get(root, "method");
-
-        if (!method_val || !yyjson_is_str(method_val)) {
-            if (has_id) {
-                mcp_send_error(id_val, -32600, "Invalid Request: missing method", NULL, NULL);
-            }
-            yyjson_doc_free(doc);
-            continue;
-        }
-
-        const char *method = yyjson_get_str(method_val);
-
-        if (strcmp(method, "initialize") == 0) {
-            yyjson_mut_doc *rdoc = yyjson_mut_doc_new(NULL);
-            if (rdoc) {
-                yyjson_mut_val *res = yyjson_mut_obj(rdoc);
-                yyjson_mut_obj_add_str(
-                    rdoc, res, "protocolVersion",
-                    pack->mcp_protocol_version ? pack->mcp_protocol_version : "2024-11-05");
-
-                yyjson_mut_val *caps = yyjson_mut_obj(rdoc);
-                yyjson_mut_val *tools_cap = yyjson_mut_obj(rdoc);
-                yyjson_mut_obj_add_bool(rdoc, tools_cap, "listChanged", false);
-                yyjson_mut_obj_add_val(rdoc, caps, "tools", tools_cap);
-                yyjson_mut_obj_add_val(rdoc, res, "capabilities", caps);
-
-                yyjson_mut_val *info = yyjson_mut_obj(rdoc);
-                yyjson_mut_obj_add_str(rdoc, info, "name", "friedman-cli");
-                yyjson_mut_obj_add_str(
-                    rdoc, info, "version",
-                    pack->cli_version ? pack->cli_version : "2.0.0");
-                yyjson_mut_obj_add_val(rdoc, res, "serverInfo", info);
-
-                mcp_send_ok_result(id_val, rdoc, res);
-                yyjson_mut_doc_free(rdoc);
-            }
-        } else if (strcmp(method, "notifications/initialized") == 0 ||
-                   strcmp(method, "notifications/cancelled") == 0) {
-            /* Notifications produce no JSON-RPC response */
-        } else if (strcmp(method, "ping") == 0) {
-            yyjson_mut_doc *rdoc = yyjson_mut_doc_new(NULL);
-            if (rdoc) {
-                yyjson_mut_val *res = yyjson_mut_obj(rdoc);
-                mcp_send_ok_result(id_val, rdoc, res);
-                yyjson_mut_doc_free(rdoc);
-            }
-        } else if (strcmp(method, "tools/list") == 0) {
-            mcp_handle_tools_list(pack, opts, id_val);
-        } else if (strcmp(method, "tools/call") == 0) {
-            yyjson_val *params_val = yyjson_obj_get(root, "params");
-            if (!params_val || !yyjson_is_obj(params_val)) {
-                mcp_send_error(id_val, -32602, "Invalid params: expected object", NULL, NULL);
-            } else {
-                yyjson_val *name_val = yyjson_obj_get(params_val, "name");
-                if (!name_val || !yyjson_is_str(name_val) || yyjson_get_len(name_val) == 0) {
-                    mcp_send_error(id_val, -32602, "Invalid params: missing tool name", NULL, NULL);
-                } else {
-                    const char *tname = yyjson_get_str(name_val);
-                    if (strcmp(tname, "frdc_discover") == 0 ||
-                        strcmp(tname, "frdc_schema") == 0) {
-                        yyjson_val *args_val = yyjson_obj_get(params_val, "arguments");
-                        mcp_handle_local_discover(pack, opts, id_val, args_val);
-                    } else {
-                        mcp_forward_compute_call(
-                            opts, &child, &req_counter, root, id_val, p, trimmed_len);
-                    }
-                }
-            }
-        } else if (has_id) {
-            char msg[192];
-            snprintf(msg, sizeof(msg), "Method not found: %s", method);
-            mcp_send_error(id_val, -32601, msg, NULL, NULL);
-        }
-
-        yyjson_doc_free(doc);
-    }
-
-    free(line);
-    mcp_child_close(&child);
-    return 0;
+    return rc;
 }

@@ -6,6 +6,7 @@
 
 const _MCP_PROTOCOL_VERSION = "2024-11-05"
 const _MCP_FLAT_CAP = 64
+const _MCP_DEFAULT_MAX_OUTPUT_BYTES = 65536
 
 function _mcp_tool_def(
     name::String,
@@ -49,6 +50,9 @@ function _mcp_exec_tool()::Dict{String,Any}
             "save_plot" => Dict{String,Any}("type" => "string", "description" => "Optional .svg/.png/.pdf/.html plot export path."),
             "format" => Dict{String,Any}("type" => "string", "enum" => ["json", "ndjson", "csv", "text", "latex", "html"]),
             "seed" => Dict{String,Any}("type" => "integer", "description" => "Deterministic RNG seed."),
+            "max_output_bytes" => Dict{String,Any}("type" => "integer", "description" => "Output byte budget (0 disables auto-spill)."),
+            "unsafe_allow_heavy" => Dict{String,Any}("type" => "boolean", "description" => "Bypass pre-flight memory guardrails."),
+            "agent_id" => Dict{String,Any}("type" => "string", "description" => "Caller agent identifier for spill isolation."),
         );
         required = String["op"],
     )
@@ -112,6 +116,9 @@ function _mcp_pillar_router_tool(pillar::Symbol)::Dict{String,Any}
             "save_plot" => Dict{String,Any}("type" => "string", "description" => "Optional plot output path."),
             "format" => Dict{String,Any}("type" => "string", "enum" => ["json", "ndjson", "csv", "text", "latex", "html"]),
             "seed" => Dict{String,Any}("type" => "integer"),
+            "max_output_bytes" => Dict{String,Any}("type" => "integer"),
+            "unsafe_allow_heavy" => Dict{String,Any}("type" => "boolean"),
+            "agent_id" => Dict{String,Any}("type" => "string"),
         );
         required = String["op"],
     )
@@ -267,33 +274,51 @@ function _mcp_tool_content(text::AbstractString; is_error::Bool = false)::Dict{S
     )
 end
 
+function _resolve_mcp_max_output_bytes(override::Union{Nothing,Int}, args::AbstractDict, env::AbstractDict)::Int
+    arg_mob = get(args, "max_output_bytes", nothing)
+    (arg_mob isa Integer && !(arg_mob isa Bool) && Int(arg_mob) >= 0) && return Int(arg_mob)
+    override !== nothing && return max(0, override)
+    env_raw = strip(get(env, "FRDC_MAX_OUTPUT_BYTES", ""))
+    if !isempty(env_raw)
+        parsed = tryparse(Int, env_raw)
+        parsed !== nothing && parsed >= 0 && return parsed
+    end
+    return _MCP_DEFAULT_MAX_OUTPUT_BYTES
+end
+
+function _mcp_extract_progress_token(msg::AbstractDict)
+    p = get(msg, "params", nothing)
+    m = p isa AbstractDict ? get(p, "_meta", nothing) : nothing
+    return m isa AbstractDict ? get(m, "progressToken", nothing) : nothing
+end
+
 function _execute_mcp_tool_call(
-    tool_name::String,
-    args::Dict{String,Any},
-    pillar_mask::UInt16,
-    ops_filter,
-    cancel_tok::CancellationToken;
-    cwd::Union{Nothing,AbstractString} = nothing,
-    data_root::Union{Nothing,AbstractString} = nothing,
+    tool_name::String, args::Dict{String,Any}, pillar_mask::UInt16, ops_filter, cancel_tok::CancellationToken;
+    cwd::Union{Nothing,AbstractString} = nothing, data_root::Union{Nothing,AbstractString} = nothing,
     env::Union{Nothing,AbstractDict{<:AbstractString,<:AbstractString}} = nothing,
+    agent_id::Union{Nothing,AbstractString} = nothing, max_output_bytes::Union{Nothing,Int} = nothing,
+    unsafe_allow_heavy::Bool = false, progress_cb::Union{Nothing,Function} = nothing,
 )::Dict{String,Any}
     fmt = Symbol(lowercase(String(get(args, "format", "json"))))
     seed_raw = get(args, "seed", 42)
     eff_env = env === nothing ? ENV : env
     eff_cwd = (cwd === nothing || isempty(strip(String(cwd)))) ? pwd() : String(cwd)
-    eff_root = if data_root !== nothing && !isempty(strip(String(data_root)))
-        String(data_root)
+    eff_root = (data_root !== nothing && !isempty(strip(String(data_root)))) ?
+        String(data_root) : get(eff_env, "FRDC_DATA_ROOT", nothing)
+    arg_agent = get(args, "agent_id", nothing)
+    eff_agent = if arg_agent isa AbstractString && !isempty(strip(String(arg_agent)))
+        String(arg_agent)
+    elseif agent_id !== nothing && !isempty(strip(String(agent_id)))
+        String(agent_id)
     else
-        get(eff_env, "FRDC_DATA_ROOT", nothing)
+        _default_agent_id(eff_env)
     end
     ctx = ExecutionContext(
-        seed = seed_raw isa Integer ? seed_raw : 42,
-        cwd = eff_cwd,
-        data_root = eff_root,
-        env = eff_env,
-        cancel = cancel_tok,
-        format = fmt,
-        pillar_mask = pillar_mask,
+        seed = seed_raw isa Integer ? seed_raw : 42, cwd = eff_cwd, data_root = eff_root,
+        env = eff_env, cancel = cancel_tok, format = fmt, pillar_mask = pillar_mask,
+        agent_id = eff_agent, max_output_bytes = _resolve_mcp_max_output_bytes(max_output_bytes, args, eff_env),
+        unsafe_allow_heavy = unsafe_allow_heavy || (get(args, "unsafe_allow_heavy", false) === true),
+        progress_cb = progress_cb,
     )
 
     if tool_name == "frdc_discover" || tool_name == "frdc_schema"
@@ -384,6 +409,10 @@ function _dispatch_mcp_message(
     cwd::Union{Nothing,AbstractString} = nothing,
     data_root::Union{Nothing,AbstractString} = nothing,
     env::Union{Nothing,AbstractDict{<:AbstractString,<:AbstractString}} = nothing,
+    agent_id::Union{Nothing,AbstractString} = nothing,
+    max_output_bytes::Union{Nothing,Int} = nothing,
+    unsafe_allow_heavy::Bool = false,
+    progress_cb::Union{Nothing,Function} = nothing,
 )::Union{Nothing,Dict{String,Any}}
     has_id = haskey(msg, "id")
     req_id = has_id ? msg["id"] : nothing
@@ -425,14 +454,10 @@ function _dispatch_mcp_message(
         targs = targs_raw isa AbstractDict ? _dag_materialize(targs_raw) : Dict{String,Any}()
         try
             res = _execute_mcp_tool_call(
-                String(tname),
-                targs,
-                pillar_mask,
-                ops_filter,
-                cancel_tok;
-                cwd = cwd,
-                data_root = data_root,
-                env = env,
+                String(tname), targs, pillar_mask, ops_filter, cancel_tok;
+                cwd = cwd, data_root = data_root, env = env,
+                agent_id = agent_id, max_output_bytes = max_output_bytes,
+                unsafe_allow_heavy = unsafe_allow_heavy, progress_cb = progress_cb,
             )
             return _mcp_jsonrpc_ok(req_id, res)
         catch ex
@@ -454,6 +479,22 @@ function _write_mcp_line(locked_out::Base.Lockable{T,ReentrantLock}, obj)::Nothi
     return nothing
 end
 
+function _make_mcp_progress_cb(locked_out::Base.Lockable, ptok)::Function
+    return (prog, total, msg) -> begin
+        try
+            _write_mcp_line(locked_out, Dict{String,Any}(
+                "jsonrpc" => "2.0", "method" => "notifications/progress",
+                "params" => Dict{String,Any}(
+                    "progressToken" => ptok, "progress" => prog,
+                    "total" => total, "message" => msg === nothing ? "" : string(msg),
+                ),
+            ))
+        catch
+        end
+        return nothing
+    end
+end
+
 """
     serve_mcp(in_io::IO, out_io::IO; mode=:all, pillar_mask=PILLAR_ALL_MASK, ops_filter=nothing)
 
@@ -468,6 +509,9 @@ function serve_mcp(
     mode::Symbol = :all,
     pillar_mask::UInt16 = PILLAR_ALL_MASK,
     ops_filter = nothing,
+    max_output_bytes::Union{Nothing,Int} = nothing,
+    agent_id::Union{Nothing,AbstractString} = nothing,
+    unsafe_allow_heavy::Bool = false,
 )::Nothing
     tools = build_mcp_tools(; mode = mode, pillar_mask = pillar_mask, ops_filter = ops_filter)
     locked_out = Base.Lockable(out_io, ReentrantLock())
@@ -477,6 +521,10 @@ function serve_mcp(
     sess_cwd = active === nothing ? nothing : active.cwd
     sess_root = active === nothing ? nothing : active.data_root
     sess_env = active === nothing ? nothing : active.env
+    sess_mob = max_output_bytes !== nothing ? max_output_bytes : (active === nothing ? nothing : active.max_output_bytes)
+    sess_unsafe = unsafe_allow_heavy || (active !== nothing && active.unsafe_allow_heavy)
+    sess_pcb = active === nothing ? nothing : active.progress_cb
+    sess_agent = agent_id !== nothing ? String(agent_id) : (active === nothing ? nothing : active.agent_id)
 
     for raw_line in eachline(in_io)
         line = strip(raw_line)
@@ -496,6 +544,13 @@ function serve_mcp(
         end
 
         method = get(msg, "method", nothing)
+        if method == "initialize" && (sess_agent === nothing || sess_agent == "default")
+            ip = get(msg, "params", nothing)
+            ci = ip isa AbstractDict ? get(ip, "clientInfo", nothing) : nothing
+            cn = ci isa AbstractDict ? get(ci, "name", nothing) : nothing
+            (cn isa AbstractString && !isempty(strip(String(cn)))) && (sess_agent = String(cn))
+        end
+
         if method == "notifications/cancelled"
             params_raw = get(msg, "params", Dict{String,Any}())
             if params_raw isa AbstractDict && haskey(params_raw, "requestId")
@@ -516,18 +571,16 @@ function serve_mcp(
                 end
             end
             filter!(!istaskdone, spawned)
+            call_agent = sess_agent
+            ptok = _mcp_extract_progress_token(msg)
+            call_pcb = sess_pcb !== nothing ? sess_pcb : (ptok !== nothing ? _make_mcp_progress_cb(locked_out, ptok) : nothing)
             t = Threads.@spawn begin
                 try
                     resp = _dispatch_mcp_message(
-                        msg,
-                        tools,
-                        mode,
-                        pillar_mask,
-                        ops_filter,
-                        tok;
-                        cwd = sess_cwd,
-                        data_root = sess_root,
-                        env = sess_env,
+                        msg, tools, mode, pillar_mask, ops_filter, tok;
+                        cwd = sess_cwd, data_root = sess_root, env = sess_env,
+                        agent_id = call_agent, max_output_bytes = sess_mob,
+                        unsafe_allow_heavy = sess_unsafe, progress_cb = call_pcb,
                     )
                     resp !== nothing && _write_mcp_line(locked_out, resp)
                 finally
@@ -541,15 +594,10 @@ function serve_mcp(
             push!(spawned, t)
         else
             resp = _dispatch_mcp_message(
-                msg,
-                tools,
-                mode,
-                pillar_mask,
-                ops_filter,
-                CancellationToken();
-                cwd = sess_cwd,
-                data_root = sess_root,
-                env = sess_env,
+                msg, tools, mode, pillar_mask, ops_filter, CancellationToken();
+                cwd = sess_cwd, data_root = sess_root, env = sess_env,
+                agent_id = sess_agent, max_output_bytes = sess_mob,
+                unsafe_allow_heavy = sess_unsafe, progress_cb = sess_pcb,
             )
             resp !== nothing && _write_mcp_line(locked_out, resp)
         end

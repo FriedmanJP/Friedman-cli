@@ -170,7 +170,7 @@ void frdc_ipc_frame_free(frdc_ipc_frame_t *frame) {
     frame->payload_len = 0;
 }
 
-static void ipc_encode_header(
+void frdc_ipc_encode_header(
     uint8_t hdr[FRDIPC_HEADER_SIZE],
     uint8_t msg_type,
     uint16_t flags,
@@ -185,7 +185,7 @@ static void ipc_encode_header(
     frdc_wr_u32_be(hdr + 12, payload_len);
 }
 
-static int ipc_decode_header(
+int frdc_ipc_decode_header(
     const uint8_t hdr[FRDIPC_HEADER_SIZE],
     frdc_ipc_frame_t *out,
     char *err_buf,
@@ -503,6 +503,13 @@ static int posix_connect_unix(const char *sock_path) {
     int fd = socket(AF_UNIX, SOCK_STREAM, 0);
     if (fd < 0) return -1;
 
+    {
+        int fd_flags = fcntl(fd, F_GETFD, 0);
+        if (fd_flags >= 0) {
+            (void)fcntl(fd, F_SETFD, fd_flags | FD_CLOEXEC);
+        }
+    }
+
 #ifdef SO_NOSIGPIPE
     {
         int one = 1;
@@ -552,7 +559,7 @@ static void posix_send_cancel_frame(int fd, uint32_t req_id, int sig) {
     const char *reason = (sig == SIGTERM) ? "sigterm" : "sigint";
     uint32_t rlen = (uint32_t)strlen(reason);
     uint8_t chdr[FRDIPC_HEADER_SIZE];
-    ipc_encode_header(chdr, FRDIPC_MSG_CANCEL_REQ, 0U, req_id, rlen);
+    frdc_ipc_encode_header(chdr, FRDIPC_MSG_CANCEL_REQ, 0U, req_id, rlen);
     if (posix_write_all(fd, chdr, FRDIPC_HEADER_SIZE) == 0 && rlen > 0U) {
         (void)posix_write_all(fd, (const uint8_t *)reason, rlen);
     }
@@ -682,6 +689,71 @@ static int posix_connect_or_autostart(
 
 #endif /* _WIN32 */
 
+void frdc_ipc_conn_init(frdc_ipc_conn_t *conn) {
+    if (!conn) return;
+    conn->open = 0;
+#ifdef _WIN32
+    conn->handle = NULL;
+#else
+    conn->fd = -1;
+#endif
+}
+
+void frdc_ipc_close_persistent(frdc_ipc_conn_t *conn) {
+    if (!conn) return;
+    if (conn->open) {
+#ifdef _WIN32
+        if (conn->handle && (HANDLE)conn->handle != INVALID_HANDLE_VALUE) {
+            CloseHandle((HANDLE)conn->handle);
+        }
+        conn->handle = NULL;
+#else
+        if (conn->fd >= 0) {
+            close(conn->fd);
+        }
+        conn->fd = -1;
+#endif
+        conn->open = 0;
+    }
+}
+
+int frdc_ipc_open_persistent(
+    const char *sock_path,
+    const char *engine_path,
+    int allow_autostart,
+    frdc_ipc_conn_t *out,
+    char *err_buf,
+    size_t err_cap)
+{
+    if (!sock_path || !out) return -1;
+    frdc_ipc_conn_init(out);
+    if (err_buf && err_cap > 0) err_buf[0] = '\0';
+
+#ifdef _WIN32
+    HANDLE h = win_connect_or_autostart(sock_path, engine_path, allow_autostart);
+    if (h == INVALID_HANDLE_VALUE) {
+        if (err_buf && err_cap > 0) {
+            snprintf(err_buf, err_cap, "Unable to connect to daemon pipe '%s'", sock_path);
+        }
+        return -1;
+    }
+    out->handle = (void *)h;
+    out->open = 1;
+    return 0;
+#else
+    int fd = posix_connect_or_autostart(sock_path, engine_path, allow_autostart);
+    if (fd < 0) {
+        if (err_buf && err_cap > 0) {
+            snprintf(err_buf, err_cap, "Unable to connect to daemon socket '%s'", sock_path);
+        }
+        return -1;
+    }
+    out->fd = fd;
+    out->open = 1;
+    return 0;
+#endif
+}
+
 int frdc_ipc_exchange(
     const char *sock_path,
     const char *engine_path,
@@ -707,7 +779,7 @@ int frdc_ipc_exchange(
     }
 
     uint8_t req_hdr[FRDIPC_HEADER_SIZE];
-    ipc_encode_header(req_hdr, msg_type, flags, req_id, payload_len);
+    frdc_ipc_encode_header(req_hdr, msg_type, flags, req_id, payload_len);
 
 #ifdef _WIN32
     HANDLE h = win_connect_or_autostart(sock_path, engine_path, allow_autostart);
@@ -736,7 +808,7 @@ int frdc_ipc_exchange(
         return -1;
     }
 
-    if (ipc_decode_header(rep_hdr, reply_out, err_buf, err_cap) != 0) {
+    if (frdc_ipc_decode_header(rep_hdr, reply_out, err_buf, err_cap) != 0) {
         CloseHandle(h);
         return -1;
     }
@@ -796,7 +868,7 @@ int frdc_ipc_exchange(
         return -1;
     }
 
-    if (ipc_decode_header(rep_hdr, reply_out, err_buf, err_cap) != 0) {
+    if (frdc_ipc_decode_header(rep_hdr, reply_out, err_buf, err_cap) != 0) {
         close(fd);
         return -1;
     }

@@ -21,6 +21,20 @@ function _normalize_data_root(raw::Union{Nothing,AbstractString})::Union{Nothing
     return isempty(s) ? nothing : s
 end
 
+function _sanitize_agent_id(raw::AbstractString)::String
+    cleaned = replace(strip(String(raw)), r"[^A-Za-z0-9_.-]" => "_")
+    cleaned = replace(cleaned, ".." => "_")
+    cleaned = lstrip(cleaned, '.')
+    isempty(cleaned) && return "default"
+    return ncodeunits(cleaned) > 48 ? String(first(cleaned, 48)) : cleaned
+end
+
+function _default_agent_id(env::AbstractDict)::String
+    raw = get(env, "FRDC_AGENT_ID", "")
+    s = strip(String(raw))
+    return isempty(s) ? "default" : _sanitize_agent_id(s)
+end
+
 """
     ExecutionContext
 
@@ -46,6 +60,10 @@ struct ExecutionContext
     pillar_mask::UInt16
     log_level::Logging.LogLevel
     started_ns::UInt64
+    agent_id::String
+    max_output_bytes::Union{Nothing,Int}
+    unsafe_allow_heavy::Bool
+    progress_cb::Union{Nothing,Function}
 end
 
 function ExecutionContext(;
@@ -66,10 +84,15 @@ function ExecutionContext(;
     pillar_mask::UInt16 = UInt16(0x0fff),
     log_level::Logging.LogLevel = Logging.Warn,
     started_ns::UInt64 = time_ns(),
+    agent_id::AbstractString = _default_agent_id(env),
+    max_output_bytes::Union{Nothing,Int} = nothing,
+    unsafe_allow_heavy::Bool = false,
+    progress_cb::Union{Nothing,Function} = nothing,
 )
     seed_u64 = _normalize_seed(seed)
     task_rng = rng === nothing ? Random.Xoshiro(seed_u64) : rng
     env_snap = Dict{String,String}(String(k) => String(v) for (k, v) in env)
+    eff_agent = isempty(strip(String(agent_id))) ? "default" : String(agent_id)
     return ExecutionContext(
         String(request_id),
         stdout_io,
@@ -88,6 +111,10 @@ function ExecutionContext(;
         pillar_mask,
         log_level,
         started_ns,
+        eff_agent,
+        max_output_bytes,
+        unsafe_allow_heavy,
+        progress_cb,
     )
 end
 
@@ -103,8 +130,13 @@ function child_context(
     wire_precision::Union{Nothing,Int} = ctx.wire_precision,
     pillar_mask::UInt16 = ctx.pillar_mask,
     log_level::Logging.LogLevel = ctx.log_level,
+    agent_id::AbstractString = ctx.agent_id,
+    max_output_bytes::Union{Nothing,Int} = ctx.max_output_bytes,
+    unsafe_allow_heavy::Bool = ctx.unsafe_allow_heavy,
+    progress_cb::Union{Nothing,Function} = ctx.progress_cb,
 )::ExecutionContext
     seed_u64 = _normalize_seed(seed)
+    eff_agent = isempty(strip(String(agent_id))) ? "default" : String(agent_id)
     return ExecutionContext(
         String(request_id),
         IOBuffer(),
@@ -123,6 +155,10 @@ function child_context(
         pillar_mask,
         log_level,
         time_ns(),
+        eff_agent,
+        max_output_bytes,
+        unsafe_allow_heavy,
+        progress_cb,
     )
 end
 

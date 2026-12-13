@@ -48,7 +48,7 @@ extern "C" {
  * Offset  Size  Type      Field
  * 0       4     uint32_t  magic       = 0x46524432 ("FRD2")
  * 4       1     uint8_t   version     = 2
- * 5       1     uint8_t   msg_type    (0x01..0x08)
+ * 5       1     uint8_t   msg_type    (0x01..0x08, 0x0E)
  * 6       2     uint16_t  flags
  * 8       4     uint32_t  req_id
  * 12      4     uint32_t  payload_len (<= 64 MiB)
@@ -66,6 +66,7 @@ extern "C" {
 #define FRDIPC_MSG_MCP_CALL     0x06U
 #define FRDIPC_MSG_MCP_RESULT   0x07U
 #define FRDIPC_MSG_SHUTDOWN     0x08U
+#define FRDIPC_MSG_PROGRESS     0x0EU
 
 /* Pillar bitmask constants matching src/registry/spec.jl */
 #define FRDC_PILLAR_CORE         0x0001U
@@ -126,6 +127,15 @@ typedef struct {
     uint8_t  *payload;
     uint32_t  payload_len;
 } frdc_ipc_frame_t;
+
+typedef struct {
+    int   open;
+#ifdef _WIN32
+    void *handle;
+#else
+    int   fd;
+#endif
+} frdc_ipc_conn_t;
 
 typedef struct {
     int         mode;
@@ -200,6 +210,26 @@ int frdc_daemon_enabled(int no_daemon_flag);
 /* FRDIPC v2 daemon client (daemon_client.c) */
 int  frdc_resolve_socket_path(const char *override_sock, char *out, size_t cap);
 void frdc_ipc_frame_free(frdc_ipc_frame_t *frame);
+void frdc_ipc_encode_header(
+    uint8_t hdr[FRDIPC_HEADER_SIZE],
+    uint8_t msg_type,
+    uint16_t flags,
+    uint32_t req_id,
+    uint32_t payload_len);
+int  frdc_ipc_decode_header(
+    const uint8_t hdr[FRDIPC_HEADER_SIZE],
+    frdc_ipc_frame_t *out,
+    char *err_buf,
+    size_t err_cap);
+void frdc_ipc_conn_init(frdc_ipc_conn_t *conn);
+int  frdc_ipc_open_persistent(
+    const char *sock_path,
+    const char *engine_path,
+    int allow_autostart,
+    frdc_ipc_conn_t *out,
+    char *err_buf,
+    size_t err_cap);
+void frdc_ipc_close_persistent(frdc_ipc_conn_t *conn);
 int  frdc_ipc_exchange(
     const char *sock_path,
     const char *engine_path,

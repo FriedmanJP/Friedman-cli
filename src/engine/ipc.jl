@@ -19,6 +19,7 @@ const MSG_CANCEL_REQ = UInt8(0x05)
 const MSG_MCP_CALL = UInt8(0x06)
 const MSG_MCP_RESULT = UInt8(0x07)
 const MSG_SHUTDOWN = UInt8(0x08)
+const MSG_PROGRESS = UInt8(0x0E)
 
 """
     IPCFrame

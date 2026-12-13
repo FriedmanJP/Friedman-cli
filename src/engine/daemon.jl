@@ -228,6 +228,39 @@ end
 
 const _InflightMap = Base.Lockable{Dict{Tuple{UInt64,UInt32},CancellationToken},ReentrantLock}
 
+function _make_progress_cb(locked_io::Base.Lockable, req_id::UInt32, ptok)::Function
+    return (prog, total, msg) -> begin
+        payload = Dict{String,Any}(
+            "progress" => prog,
+            "total" => total,
+            "message" => msg === nothing ? "" : string(msg),
+        )
+        (ptok !== nothing && ptok !== true) && (payload["progressToken"] = ptok)
+        try
+            _write_locked_frame(locked_io, IPCFrame(MSG_PROGRESS, _json_bytes(payload); req_id = req_id))
+        catch
+        end
+        return nothing
+    end
+end
+
+function _extract_ipc_req_opts(req::AbstractDict, locked_io::Base.Lockable, req_id::UInt32; rpc_msg = nothing)
+    agent_raw = get(req, "agent_id", nothing)
+    agent_id = (agent_raw isa AbstractString && !isempty(strip(String(agent_raw)))) ? String(agent_raw) : nothing
+    mob_raw = get(req, "max_output_bytes", nothing)
+    max_ob = (mob_raw isa Integer && !(mob_raw isa Bool) && Int(mob_raw) >= 0) ? Int(mob_raw) : nothing
+    unsafe_heavy = get(req, "unsafe_allow_heavy", false) === true
+    ptok = get(req, "progress_token", nothing)
+    if ptok === nothing && rpc_msg isa AbstractDict
+        p = get(rpc_msg, "params", nothing)
+        m = p isa AbstractDict ? get(p, "_meta", nothing) : nothing
+        m isa AbstractDict && (ptok = get(m, "progressToken", nothing))
+    end
+    has_prog = ptok !== nothing && ptok !== false && !(ptok isa AbstractString && isempty(strip(String(ptok))))
+    pcb = has_prog ? _make_progress_cb(locked_io, req_id, ptok) : nothing
+    return (agent_id, max_ob, unsafe_heavy, pcb)
+end
+
 function _handle_daemon_exec(
     conn_id::UInt64,
     frame::IPCFrame,
@@ -254,6 +287,7 @@ function _handle_daemon_exec(
         stdin_io = stdin_str === nothing ? nothing : IOBuffer(String(stdin_str))
         pillar_raw = get(req, "pillars", nothing)
         pmask = pillar_raw === nothing ? PILLAR_ALL_MASK : parse_pillar_mask(String(pillar_raw))
+        req_agent, req_mob, req_unsafe, req_pcb = _extract_ipc_req_opts(req, locked_io, frame.req_id)
 
         ctx = ExecutionContext(
             request_id = "ipc-" * string(frame.req_id),
@@ -263,6 +297,10 @@ function _handle_daemon_exec(
             env = req_env,
             cancel = tok,
             pillar_mask = pmask,
+            agent_id = req_agent === nothing ? _default_agent_id(req_env) : req_agent,
+            max_output_bytes = req_mob,
+            unsafe_allow_heavy = req_unsafe,
+            progress_cb = req_pcb,
         )
 
         exit_code, output = dispatch(argv; ctx = ctx, stdin_io = stdin_io)
@@ -328,17 +366,15 @@ function _handle_daemon_mcp(
         req_root = (req_root_raw isa AbstractString && !isempty(strip(String(req_root_raw)))) ?
             String(req_root_raw) : nothing
 
+        req_agent, req_mob, req_unsafe, req_pcb = _extract_ipc_req_opts(
+            req, locked_io, frame.req_id; rpc_msg = rpc_msg,
+        )
         tools = _cached_mcp_tools(mode_sym, pmask, ops_f)
         resp_obj = _dispatch_mcp_message(
-            rpc_msg,
-            tools,
-            mode_sym,
-            pmask,
-            ops_f,
-            tok;
-            cwd = req_cwd,
-            data_root = req_root,
-            env = req_env,
+            rpc_msg, tools, mode_sym, pmask, ops_f, tok;
+            cwd = req_cwd, data_root = req_root, env = req_env,
+            agent_id = req_agent, max_output_bytes = req_mob,
+            unsafe_allow_heavy = req_unsafe, progress_cb = req_pcb,
         )
         payload = resp_obj === nothing ? _json_bytes(Dict{String,Any}("ok" => true)) : _json_bytes(resp_obj)
         _write_locked_frame(
@@ -397,6 +433,7 @@ function _serve_daemon_client(
                         "rss_mb" => _current_rss_mb(),
                         "scheduler" => scheduler_stats(),
                         "cache" => cache_stats(GLOBAL_CACHE),
+                        "compute_dedup" => compute_dedup_stats(GLOBAL_COMPUTE_DEDUP),
                     )
                     _write_locked_frame(
                         locked_io,
@@ -600,6 +637,7 @@ function serve_daemon(;
                 rss = _current_rss_mb()
                 if rss >= Float64(soft_rss_mb)
                     cache_evict_to!(GLOBAL_CACHE, 64 * 1024 * 1024)
+                    compute_dedup_clear!(GLOBAL_COMPUTE_DEDUP)
                     GC.gc(false)
                     if _current_rss_mb() >= Float64(hard_rss_mb)
                         GC.gc(true)

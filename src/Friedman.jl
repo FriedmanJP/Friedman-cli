@@ -35,9 +35,11 @@ public ExecutionContext, child_context, ACTIVE_CTX, current_ctx, with_execution_
 public SchedulerState, GLOBAL_SCHEDULER, with_compute_slot, scheduler_stats
 public CacheEntry, CacheState, ContentAddressableCache, GLOBAL_CACHE
 public cache_get_or_load, cache_put!, cache_get, cache_stats, cache_clear!, cache_evict_to!
+public worker_memory_budget_mb, max_op_memory_mb, estimate_op_memory_mb, check_preflight_guardrails!
+public ComputeDedupCache, GLOBAL_COMPUTE_DEDUP, compute_dedup_key, with_compute_dedup, compute_dedup_stats, compute_dedup_clear!
 public parse_dag_spec, validate_dag, execute_dag
 public FRDIPC_MAGIC, FRDIPC_VERSION, MSG_PING, MSG_PONG, MSG_EXEC_REQ, MSG_EXEC_DONE
-public MSG_CANCEL_REQ, MSG_MCP_CALL, MSG_MCP_RESULT, MSG_SHUTDOWN
+public MSG_CANCEL_REQ, MSG_MCP_CALL, MSG_MCP_RESULT, MSG_SHUTDOWN, MSG_PROGRESS
 public IPCFrame, write_frame, read_frame
 public daemon_socket_path, serve_daemon, daemon_ping, daemon_request, daemon_stop
 public build_mcp_tools, serve_mcp
@@ -46,12 +48,12 @@ public ParamSpec, OpSpec, op_json_schema, coerce_and_validate_params
 public register_op!, get_op, get_op_by_path, list_ops, search_ops, clear_registry!
 public HandleRef, parse_handle_ref, resolve_confined_path
 public manifest_to_dict, diff_manifests, export_julia_script
-public save_handle, load_handle, inspect_handle, list_handle_keys
+public save_handle, load_handle, inspect_handle, list_handle_keys, save_bundle_batch!
 public read_csv_columns, write_csv_columns
 public load_timeseries_input, load_panel_input, load_crosssection_input, load_matrix_input, load_vector_input
 public extract_tables, list_views
 public TablePayload, ArtifactPayload, Envelope, slice_columns, ok_envelope, error_envelope, write_json_value
-public render_report, render_output
+public render_report, render_output, apply_output_budget_spill
 public export_plot, describe_plot_target
 public GlobalOpts, ParsedCommand, parse_cli_args, build_schema_response
 public HandlerResult, execute_op, dispatch
@@ -74,13 +76,19 @@ include("io/csv_reader.jl")
 include("output/views.jl")
 include("output/envelope.jl")
 include("output/render.jl")
+include("output/spill.jl")
 
 # 4. Pure JLD2 v2 storage, reproducibility & container loaders
 include("storage/ref.jl")
 include("storage/repro.jl")
 include("storage/file_locks.jl")
 include("storage/jld2_store.jl")
+include("storage/bundle_batch.jl")
 include("io/containers.jl")
+
+# 4b. Dynamic pre-flight guardrails & semantic compute singleflight
+include("engine/guardrails.jl")
+include("engine/compute_dedup.jl")
 
 # 5. Headless plotting adapter
 include("plotting/plot_adapter.jl")

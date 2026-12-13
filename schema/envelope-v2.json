@@ -233,7 +233,7 @@
       "properties": {
         "kind": {
           "type": "string",
-          "enum": ["data", "model", "result", "bundle", "plot", "report", "export"]
+          "enum": ["data", "model", "result", "bundle", "plot", "report", "export", "spill"]
         },
         "format": {
           "type": "string",
