@@ -75,10 +75,10 @@ function _dm_build_cancel_dag(data_file::String)::Dict{String,Any}
             "op" => "estimate.multivariate.bvar",
             "params" => Dict{String,Any}(
                 "data" => data_file,
-                "lags" => 2,
-                "n_draws" => 400,
-                "burnin" => 150,
-                "prior" => "diffuse",
+                "lags" => 3,
+                "sampler" => "gibbs",
+                "n_draws" => 6000 + k,
+                "burnin" => 1000,
             ),
         )
         k > 1 && (node["depends_on"] = String["wave_$(k - 1)"])

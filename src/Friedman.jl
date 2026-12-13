@@ -38,10 +38,15 @@ public cache_get_or_load, cache_put!, cache_get, cache_stats, cache_clear!, cach
 public worker_memory_budget_mb, max_op_memory_mb, estimate_op_memory_mb, check_preflight_guardrails!
 public ComputeDedupCache, GLOBAL_COMPUTE_DEDUP, compute_dedup_key, with_compute_dedup, compute_dedup_stats, compute_dedup_clear!
 public parse_dag_spec, validate_dag, execute_dag
-public FRDIPC_MAGIC, FRDIPC_VERSION, MSG_PING, MSG_PONG, MSG_EXEC_REQ, MSG_EXEC_DONE
-public MSG_CANCEL_REQ, MSG_MCP_CALL, MSG_MCP_RESULT, MSG_SHUTDOWN, MSG_PROGRESS
+public FRDIPC_MAGIC, FRDIPC_VERSION, FRDIPC_HEADER_SIZE, FRDIPC_VERSION_3, FRDIPC_HEADER_V3_SIZE
+public MSG_PING, MSG_PONG, MSG_EXEC_REQ, MSG_EXEC_DONE, MSG_CANCEL_REQ, MSG_MCP_CALL, MSG_MCP_RESULT, MSG_SHUTDOWN
+public MSG_HELLO, MSG_HELLO_ACK, MSG_JOB_ACCEPTED, MSG_JOB_QUERY, MSG_JOB_STATE, MSG_PROGRESS, MSG_REJECTED
+public MSG_WORKER_HELLO, MSG_WORKER_HEARTBEAT, MSG_WORKER_CONTROL
+public FLAG_ASYNC_ALLOWED, FLAG_DETACHED, FLAG_STREAM_PROGRESS, FLAG_LANE_MASK, FLAG_PRIO_MASK
+public FLAG_NO_COALESCE, FLAG_INTERNAL_WORKER, FLAG_SOLO_PARALLEL
 public IPCFrame, write_frame, read_frame
 public daemon_socket_path, serve_daemon, daemon_ping, daemon_request, daemon_stop
+public serve_worker
 public build_mcp_tools, serve_mcp
 public PILLAR_ORDER, PILLAR_BITS, PILLAR_ALL_MASK, parse_pillar_mask, mask_to_pillars, pillar_enabled
 public ParamSpec, OpSpec, op_json_schema, coerce_and_validate_params
@@ -99,10 +104,11 @@ include("cli/parser.jl")
 include("cli/schema.jl")
 include("cli/dispatch.jl")
 
-# 7. DAG executor, FRDIPC v2 binary framing, resident daemon & concurrent MCP
+# 7. DAG executor, FRDIPC v2/v3 binary framing, resident daemon, pooled worker & concurrent MCP
 include("engine/dag.jl")
 include("engine/ipc.jl")
 include("engine/daemon.jl")
+include("engine/worker.jl")
 include("engine/mcp.jl")
 
 # 8. Structural Macro v2 zero-eval DSL sandbox, Presets & declarative builders
@@ -172,6 +178,20 @@ function __init__()
 end
 
 function (@main)(args::Vector{String})::Cint
+    if !isempty(args) && args[1] == "__worker"
+        pipe_override = _parse_worker_pipe_arg(args)
+        try
+            return Cint(serve_worker(; pipe_path = pipe_override))
+        catch ex
+            err = map_exception(ex)
+            try
+                write(stderr, err.message, '\n')
+                flush(stderr)
+            catch
+            end
+            return Cint(err.exit_code)
+        end
+    end
     code, out = dispatch(args; stdin_io = stdin)
     if !isempty(out)
         try

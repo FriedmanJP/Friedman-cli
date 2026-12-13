@@ -90,10 +90,13 @@ function _c99_compile_wrapper(
     exe_path::String,
 )
     wrapper_dir = joinpath(repo_root, "packaging", "thin_wrapper")
+    sys_src = Sys.iswindows() ? "sys_win32.c" : (Sys.isapple() ? "sys_macos.c" : "sys_linux.c")
     sources = String[
         joinpath(wrapper_dir, "frdc_thin.c"),
         joinpath(wrapper_dir, "daemon_client.c"),
         joinpath(wrapper_dir, "mcp_proxy.c"),
+        joinpath(wrapper_dir, "overwatch_core.c"),
+        joinpath(wrapper_dir, sys_src),
         joinpath(wrapper_dir, "yyjson.c"),
     ]
     flags = String["-std=c99", "-O2", "-Wall", "-Wextra", "-Werror", "-I$(wrapper_dir)"]

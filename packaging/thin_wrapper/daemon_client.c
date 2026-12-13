@@ -49,6 +49,8 @@
 
 #include "frdc_thin.h"
 
+static int g_overwatch_disabled = 0;
+
 static int ipc_env_is_truthy(const char *val) {
     if (!val) return 0;
     while (*val == ' ' || *val == '\t' || *val == '\r' || *val == '\n') val++;
@@ -62,6 +64,32 @@ static int ipc_env_is_truthy(const char *val) {
     }
     low[i] = '\0';
     return (strcmp(low, "true") == 0 || strcmp(low, "yes") == 0 || strcmp(low, "on") == 0);
+}
+
+static int ipc_env_is_falsy(const char *val) {
+    if (!val) return 0;
+    while (*val == ' ' || *val == '\t' || *val == '\r' || *val == '\n') val++;
+    if (*val == '\0') return 0;
+    if (strcmp(val, "0") == 0) return 1;
+    char low[16];
+    size_t i = 0;
+    while (val[i] != '\0' && i + 1 < sizeof(low)) {
+        low[i] = (char)tolower((unsigned char)val[i]);
+        i++;
+    }
+    low[i] = '\0';
+    return (strcmp(low, "false") == 0 || strcmp(low, "off") == 0 || strcmp(low, "no") == 0);
+}
+
+void frdc_set_overwatch_disabled(int disabled) {
+    g_overwatch_disabled = disabled ? 1 : 0;
+}
+
+int frdc_overwatch_enabled(void) {
+    if (g_overwatch_disabled) return 0;
+    const char *env = getenv("FRDC_OVERWATCH");
+    if (!env || env[0] == '\0') return 1;
+    return ipc_env_is_falsy(env) ? 0 : 1;
 }
 
 static int ipc_autostart_blocked_by_env(void) {
@@ -211,9 +239,67 @@ int frdc_ipc_decode_header(
         }
         return -1;
     }
+    out->version = (uint8_t)FRDIPC_VERSION;
     out->msg_type = hdr[5];
     out->flags = frdc_rd_u16_be(hdr + 6);
     out->req_id = frdc_rd_u32_be(hdr + 8);
+    out->stream_id = (uint64_t)out->req_id;
+    out->deadline_ms = 0U;
+    out->payload_len = plen;
+    out->payload = NULL;
+    return 0;
+}
+
+void frdc_ipc_encode_header_v3(
+    uint8_t hdr[FRDIPC_HEADER_V3_SIZE],
+    uint8_t msg_type,
+    uint16_t flags,
+    uint64_t stream_id,
+    uint32_t deadline_ms,
+    uint32_t payload_len)
+{
+    frdc_wr_u32_be(hdr + 0, FRDIPC_MAGIC);
+    hdr[4] = (uint8_t)FRDIPC_VERSION_3;
+    hdr[5] = msg_type;
+    frdc_wr_u16_be(hdr + 6, flags);
+    frdc_wr_u64_be(hdr + 8, stream_id);
+    frdc_wr_u32_be(hdr + 16, deadline_ms);
+    frdc_wr_u32_be(hdr + 20, payload_len);
+}
+
+int frdc_ipc_decode_header_v3(
+    const uint8_t hdr[FRDIPC_HEADER_V3_SIZE],
+    frdc_ipc_frame_t *out,
+    char *err_buf,
+    size_t err_cap)
+{
+    uint32_t magic = frdc_rd_u32_be(hdr + 0);
+    if (magic != FRDIPC_MAGIC) {
+        if (err_buf && err_cap > 0) {
+            snprintf(err_buf, err_cap, "Invalid FRDIPC magic 0x%08x", (unsigned int)magic);
+        }
+        return -1;
+    }
+    if (hdr[4] != (uint8_t)FRDIPC_VERSION_3) {
+        if (err_buf && err_cap > 0) {
+            snprintf(err_buf, err_cap, "Unsupported FRDIPC version %u", (unsigned int)hdr[4]);
+        }
+        return -1;
+    }
+    uint32_t plen = frdc_rd_u32_be(hdr + 20);
+    if (plen > FRDIPC_MAX_PAYLOAD) {
+        if (err_buf && err_cap > 0) {
+            snprintf(err_buf, err_cap, "FRDIPC payload length %u exceeds limit", (unsigned int)plen);
+        }
+        return -1;
+    }
+    uint64_t sid = frdc_rd_u64_be(hdr + 8);
+    out->version = (uint8_t)FRDIPC_VERSION_3;
+    out->msg_type = hdr[5];
+    out->flags = frdc_rd_u16_be(hdr + 6);
+    out->stream_id = sid;
+    out->req_id = (uint32_t)(sid & 0xFFFFFFFFULL);
+    out->deadline_ms = frdc_rd_u32_be(hdr + 16);
     out->payload_len = plen;
     out->payload = NULL;
     return 0;
@@ -431,9 +517,16 @@ static HANDLE win_connect_or_autostart(
         return h;
     }
 
-    char cmd_utf8[FRDC_PATH_MAX * 2];
-    int cn;
-    if (win_ends_with_cmd(engine_path)) {
+    char cmd_utf8[FRDC_PATH_MAX * 3];
+    char self_exe[FRDC_PATH_MAX];
+    int cn = -1;
+    if (frdc_overwatch_enabled() &&
+        frdc_get_self_exe_path(self_exe, sizeof(self_exe)) == 0 &&
+        self_exe[0] != '\0') {
+        cn = snprintf(cmd_utf8, sizeof(cmd_utf8),
+                      "\"%s\" __overwatch --socket \"%s\" --engine \"%s\"",
+                      self_exe, sock_path, engine_path);
+    } else if (win_ends_with_cmd(engine_path)) {
         cn = snprintf(cmd_utf8, sizeof(cmd_utf8),
                       "cmd.exe /c \"\"%s\" daemon start --socket \"%s\"\"",
                       engine_path, sock_path);
@@ -445,8 +538,8 @@ static HANDLE win_connect_or_autostart(
 
     HANDLE child_proc = NULL;
     if (cn > 0 && (size_t)cn < sizeof(cmd_utf8)) {
-        wchar_t wcmd[FRDC_PATH_MAX * 2];
-        if (win_utf8_to_wide(cmd_utf8, wcmd, (int)(FRDC_PATH_MAX * 2)) == 0) {
+        wchar_t *wcmd = (wchar_t *)malloc((size_t)(FRDC_PATH_MAX * 3) * sizeof(wchar_t));
+        if (wcmd && win_utf8_to_wide(cmd_utf8, wcmd, (int)(FRDC_PATH_MAX * 3)) == 0) {
             STARTUPINFOW si;
             PROCESS_INFORMATION pi;
             memset(&si, 0, sizeof(si));
@@ -460,6 +553,7 @@ static HANDLE win_connect_or_autostart(
                 child_proc = pi.hProcess;
             }
         }
+        free(wcmd);
     }
 
     if (child_proc) {
@@ -636,6 +730,16 @@ static int posix_connect_or_autostart(
         return fd;
     }
 
+    char self_exe[FRDC_PATH_MAX];
+    int use_overwatch = 0;
+    self_exe[0] = '\0';
+    if (frdc_overwatch_enabled() &&
+        frdc_get_self_exe_path(self_exe, sizeof(self_exe)) == 0 &&
+        self_exe[0] != '\0' &&
+        access(self_exe, X_OK) == 0) {
+        use_overwatch = 1;
+    }
+
     /* Classic double-fork so long-lived parents (e.g. mcp_proxy) never reap zombies */
     pid_t mid = fork();
     if (mid == 0) {
@@ -655,8 +759,14 @@ static int posix_connect_or_autostart(
             (void)dup2(devnull, STDERR_FILENO);
             if (devnull > STDERR_FILENO) close(devnull);
         }
-        execl(engine_path, engine_path, "daemon", "start",
-              "--socket", sock_path, (char *)NULL);
+        if (use_overwatch) {
+            execl(self_exe, self_exe, "__overwatch",
+                  "--socket", sock_path,
+                  "--engine", engine_path, (char *)NULL);
+        } else {
+            execl(engine_path, engine_path, "daemon", "start",
+                  "--socket", sock_path, (char *)NULL);
+        }
         _exit(127);
     }
 
@@ -754,6 +864,171 @@ int frdc_ipc_open_persistent(
 #endif
 }
 
+#ifdef _WIN32
+static int win_read_ipc_frame(
+    HANDLE h,
+    frdc_ipc_frame_t *out,
+    char *err_buf,
+    size_t err_cap)
+{
+    memset(out, 0, sizeof(*out));
+    uint8_t hdr[FRDIPC_HEADER_V3_SIZE];
+    if (win_pipe_read_exact(h, hdr, FRDIPC_HEADER_SIZE) != 0) {
+        if (err_buf && err_cap > 0) {
+            snprintf(err_buf, err_cap, "Failed to read FRDIPC response header");
+        }
+        return -1;
+    }
+
+    uint32_t magic = frdc_rd_u32_be(hdr + 0);
+    if (magic != FRDIPC_MAGIC) {
+        if (err_buf && err_cap > 0) {
+            snprintf(err_buf, err_cap, "Invalid FRDIPC magic 0x%08x", (unsigned int)magic);
+        }
+        return -1;
+    }
+
+    if (hdr[4] == (uint8_t)FRDIPC_VERSION) {
+        if (frdc_ipc_decode_header(hdr, out, err_buf, err_cap) != 0) {
+            return -1;
+        }
+    } else if (hdr[4] == (uint8_t)FRDIPC_VERSION_3) {
+        if (win_pipe_read_exact(h, hdr + FRDIPC_HEADER_SIZE,
+                                FRDIPC_HEADER_V3_SIZE - FRDIPC_HEADER_SIZE) != 0) {
+            if (err_buf && err_cap > 0) {
+                snprintf(err_buf, err_cap, "Truncated FRDIPC v3 response header");
+            }
+            return -1;
+        }
+        if (frdc_ipc_decode_header_v3(hdr, out, err_buf, err_cap) != 0) {
+            return -1;
+        }
+    } else {
+        if (err_buf && err_cap > 0) {
+            snprintf(err_buf, err_cap, "Unsupported FRDIPC version %u", (unsigned int)hdr[4]);
+        }
+        return -1;
+    }
+
+    if (out->payload_len > 0U) {
+        out->payload = (uint8_t *)malloc((size_t)out->payload_len + 1U);
+        if (!out->payload) {
+            return -1;
+        }
+        if (win_pipe_read_exact(h, out->payload, out->payload_len) != 0) {
+            frdc_ipc_frame_free(out);
+            if (err_buf && err_cap > 0) {
+                snprintf(err_buf, err_cap, "Truncated FRDIPC response payload");
+            }
+            return -1;
+        }
+        out->payload[out->payload_len] = '\0';
+    }
+    return 0;
+}
+#else
+static int posix_read_ipc_frame(
+    int fd,
+    frdc_ipc_frame_t *out,
+    char *err_buf,
+    size_t err_cap)
+{
+    memset(out, 0, sizeof(*out));
+    uint8_t hdr[FRDIPC_HEADER_V3_SIZE];
+    int hr = posix_read_exact(fd, hdr, FRDIPC_HEADER_SIZE);
+    if (hr == -2) {
+        if (err_buf && err_cap > 0) {
+            snprintf(err_buf, err_cap, "FRDIPC request cancelled by signal");
+        }
+        return -2;
+    }
+    if (hr != 0) {
+        if (err_buf && err_cap > 0) {
+            snprintf(err_buf, err_cap, "Failed to read FRDIPC response header");
+        }
+        return -1;
+    }
+
+    uint32_t magic = frdc_rd_u32_be(hdr + 0);
+    if (magic != FRDIPC_MAGIC) {
+        if (err_buf && err_cap > 0) {
+            snprintf(err_buf, err_cap, "Invalid FRDIPC magic 0x%08x", (unsigned int)magic);
+        }
+        return -1;
+    }
+
+    if (hdr[4] == (uint8_t)FRDIPC_VERSION) {
+        if (frdc_ipc_decode_header(hdr, out, err_buf, err_cap) != 0) {
+            return -1;
+        }
+    } else if (hdr[4] == (uint8_t)FRDIPC_VERSION_3) {
+        int tr = posix_read_exact(fd, hdr + FRDIPC_HEADER_SIZE,
+                                  FRDIPC_HEADER_V3_SIZE - FRDIPC_HEADER_SIZE);
+        if (tr == -2) {
+            if (err_buf && err_cap > 0) {
+                snprintf(err_buf, err_cap, "FRDIPC request cancelled by signal");
+            }
+            return -2;
+        }
+        if (tr != 0) {
+            if (err_buf && err_cap > 0) {
+                snprintf(err_buf, err_cap, "Truncated FRDIPC v3 response header");
+            }
+            return -1;
+        }
+        if (frdc_ipc_decode_header_v3(hdr, out, err_buf, err_cap) != 0) {
+            return -1;
+        }
+    } else {
+        if (err_buf && err_cap > 0) {
+            snprintf(err_buf, err_cap, "Unsupported FRDIPC version %u", (unsigned int)hdr[4]);
+        }
+        return -1;
+    }
+
+    if (out->payload_len > 0U) {
+        out->payload = (uint8_t *)malloc((size_t)out->payload_len + 1U);
+        if (!out->payload) {
+            return -1;
+        }
+        int pr = posix_read_exact(fd, out->payload, out->payload_len);
+        if (pr == -2) {
+            frdc_ipc_frame_free(out);
+            if (err_buf && err_cap > 0) {
+                snprintf(err_buf, err_cap, "FRDIPC request cancelled by signal");
+            }
+            return -2;
+        }
+        if (pr != 0) {
+            frdc_ipc_frame_free(out);
+            if (err_buf && err_cap > 0) {
+                snprintf(err_buf, err_cap, "Truncated FRDIPC response payload");
+            }
+            return -1;
+        }
+        out->payload[out->payload_len] = '\0';
+    }
+    return 0;
+}
+#endif
+
+int frdc_ipc_read_frame(
+    const frdc_ipc_conn_t *conn,
+    frdc_ipc_frame_t *out,
+    char *err_buf,
+    size_t err_cap)
+{
+    if (!conn || !conn->open || !out) return -1;
+    if (err_buf && err_cap > 0) err_buf[0] = '\0';
+#ifdef _WIN32
+    if (!conn->handle || (HANDLE)conn->handle == INVALID_HANDLE_VALUE) return -1;
+    return win_read_ipc_frame((HANDLE)conn->handle, out, err_buf, err_cap);
+#else
+    if (conn->fd < 0) return -1;
+    return posix_read_ipc_frame(conn->fd, out, err_buf, err_cap);
+#endif
+}
+
 int frdc_ipc_exchange(
     const char *sock_path,
     const char *engine_path,
@@ -781,6 +1056,8 @@ int frdc_ipc_exchange(
     uint8_t req_hdr[FRDIPC_HEADER_SIZE];
     frdc_ipc_encode_header(req_hdr, msg_type, flags, req_id, payload_len);
 
+    int skip_progress = (msg_type == FRDIPC_MSG_EXEC_REQ || msg_type == FRDIPC_MSG_MCP_CALL);
+
 #ifdef _WIN32
     HANDLE h = win_connect_or_autostart(sock_path, engine_path, allow_autostart);
     if (h == INVALID_HANDLE_VALUE) {
@@ -799,35 +1076,17 @@ int frdc_ipc_exchange(
         return -1;
     }
 
-    uint8_t rep_hdr[FRDIPC_HEADER_SIZE];
-    if (win_pipe_read_exact(h, rep_hdr, FRDIPC_HEADER_SIZE) != 0) {
-        CloseHandle(h);
-        if (err_buf && err_cap > 0) {
-            snprintf(err_buf, err_cap, "Failed to read FRDIPC response header");
-        }
-        return -1;
-    }
-
-    if (frdc_ipc_decode_header(rep_hdr, reply_out, err_buf, err_cap) != 0) {
-        CloseHandle(h);
-        return -1;
-    }
-
-    if (reply_out->payload_len > 0) {
-        reply_out->payload = (uint8_t *)malloc((size_t)reply_out->payload_len + 1U);
-        if (!reply_out->payload) {
+    for (;;) {
+        int rr = win_read_ipc_frame(h, reply_out, err_buf, err_cap);
+        if (rr != 0) {
             CloseHandle(h);
-            return -1;
+            return rr;
         }
-        if (win_pipe_read_exact(h, reply_out->payload, reply_out->payload_len) != 0) {
+        if (skip_progress && reply_out->msg_type == FRDIPC_MSG_PROGRESS) {
             frdc_ipc_frame_free(reply_out);
-            CloseHandle(h);
-            if (err_buf && err_cap > 0) {
-                snprintf(err_buf, err_cap, "Truncated FRDIPC response payload");
-            }
-            return -1;
+            continue;
         }
-        reply_out->payload[reply_out->payload_len] = '\0';
+        break;
     }
 
     CloseHandle(h);
@@ -850,54 +1109,22 @@ int frdc_ipc_exchange(
         return -1;
     }
 
-    uint8_t rep_hdr[FRDIPC_HEADER_SIZE];
-    int hr = posix_read_exact(fd, rep_hdr, FRDIPC_HEADER_SIZE);
-    if (hr == -2) {
-        posix_send_cancel_frame(fd, req_id, (int)g_cancel_sig);
-        close(fd);
-        if (err_buf && err_cap > 0) {
-            snprintf(err_buf, err_cap, "FRDIPC request cancelled by signal");
-        }
-        return -2;
-    }
-    if (hr != 0) {
-        close(fd);
-        if (err_buf && err_cap > 0) {
-            snprintf(err_buf, err_cap, "Failed to read FRDIPC response header");
-        }
-        return -1;
-    }
-
-    if (frdc_ipc_decode_header(rep_hdr, reply_out, err_buf, err_cap) != 0) {
-        close(fd);
-        return -1;
-    }
-
-    if (reply_out->payload_len > 0) {
-        reply_out->payload = (uint8_t *)malloc((size_t)reply_out->payload_len + 1U);
-        if (!reply_out->payload) {
-            close(fd);
-            return -1;
-        }
-        int pr = posix_read_exact(fd, reply_out->payload, reply_out->payload_len);
-        if (pr == -2) {
+    for (;;) {
+        int rr = posix_read_ipc_frame(fd, reply_out, err_buf, err_cap);
+        if (rr == -2) {
             posix_send_cancel_frame(fd, req_id, (int)g_cancel_sig);
-            frdc_ipc_frame_free(reply_out);
             close(fd);
-            if (err_buf && err_cap > 0) {
-                snprintf(err_buf, err_cap, "FRDIPC request cancelled by signal");
-            }
             return -2;
         }
-        if (pr != 0) {
-            frdc_ipc_frame_free(reply_out);
+        if (rr != 0) {
             close(fd);
-            if (err_buf && err_cap > 0) {
-                snprintf(err_buf, err_cap, "Truncated FRDIPC response payload");
-            }
-            return -1;
+            return rr;
         }
-        reply_out->payload[reply_out->payload_len] = '\0';
+        if (skip_progress && reply_out->msg_type == FRDIPC_MSG_PROGRESS) {
+            frdc_ipc_frame_free(reply_out);
+            continue;
+        }
+        break;
     }
 
     close(fd);
@@ -1065,6 +1292,96 @@ int frdc_daemon_exec(
 
     if (rc != 0) {
         return -1;
+    }
+
+    /* Backpressure / admission rejection: emit structured error envelope and
+     * return 0 (handled) so callers NEVER fall back to cold engine launch. */
+    if (reply.msg_type == FRDIPC_MSG_REJECTED) {
+        int rej_exit = 6;
+        int emitted = 0;
+        if (reply.payload && reply.payload_len > 0U) {
+            yyjson_doc *jdoc = yyjson_read((const char *)reply.payload, (size_t)reply.payload_len, 0);
+            yyjson_val *jroot = jdoc ? yyjson_doc_get_root(jdoc) : NULL;
+            if (jroot && yyjson_is_obj(jroot)) {
+                yyjson_val *v_ec = yyjson_obj_get(jroot, "exit_code");
+                yyjson_val *v_err_obj = yyjson_obj_get(jroot, "error");
+                if (v_ec && yyjson_is_int(v_ec)) {
+                    rej_exit = yyjson_get_int(v_ec);
+                } else if (v_err_obj && yyjson_is_obj(v_err_obj)) {
+                    yyjson_val *v_eec = yyjson_obj_get(v_err_obj, "exit_code");
+                    if (v_eec && yyjson_is_int(v_eec)) {
+                        rej_exit = yyjson_get_int(v_eec);
+                    }
+                }
+                if (rej_exit <= 0) rej_exit = 6;
+
+                yyjson_val *v_sv = yyjson_obj_get(jroot, "schema_version");
+                yyjson_val *v_st = yyjson_obj_get(jroot, "status");
+                yyjson_val *v_out_str = yyjson_obj_get(jroot, "output");
+                if (v_sv && v_st) {
+                    (void)fwrite(reply.payload, 1, (size_t)reply.payload_len, stdout);
+                    if (reply.payload[reply.payload_len - 1U] != '\n') (void)fputc('\n', stdout);
+                    (void)fflush(stdout);
+                    emitted = 1;
+                } else if (v_out_str && yyjson_is_str(v_out_str) && yyjson_get_len(v_out_str) > 0U) {
+                    const char *os = yyjson_get_str(v_out_str);
+                    size_t olen = yyjson_get_len(v_out_str);
+                    (void)fwrite(os, 1, olen, stdout);
+                    if (os[olen - 1U] != '\n') (void)fputc('\n', stdout);
+                    (void)fflush(stdout);
+                    emitted = 1;
+                } else {
+                    yyjson_val *src = (v_err_obj && yyjson_is_obj(v_err_obj)) ? v_err_obj : jroot;
+                    yyjson_val *v_code = yyjson_obj_get(src, "code");
+                    yyjson_val *v_msg = yyjson_obj_get(src, "message");
+                    yyjson_val *v_op = yyjson_obj_get(jroot, "op");
+                    yyjson_val *v_ret = yyjson_obj_get(src, "retryable");
+                    yyjson_val *v_hint = yyjson_obj_get(src, "fix_hint");
+                    yyjson_val *v_retry_ms = yyjson_obj_get(src, "retry_after_ms");
+
+                    const char *code_s = (v_code && yyjson_is_str(v_code))
+                        ? yyjson_get_str(v_code)
+                        : "env/queue-full";
+                    const char *msg_s = (v_msg && yyjson_is_str(v_msg))
+                        ? yyjson_get_str(v_msg)
+                        : "Request rejected by Overwatch broker under load or memory pressure.";
+                    const char *op_s = (v_op && yyjson_is_str(v_op))
+                        ? yyjson_get_str(v_op)
+                        : "";
+                    int retryable = (v_ret && yyjson_is_bool(v_ret))
+                        ? (yyjson_get_bool(v_ret) ? 1 : 0)
+                        : 1;
+                    char hint_buf[256];
+                    const char *hint_s = NULL;
+                    if (v_hint && yyjson_is_str(v_hint)) {
+                        hint_s = yyjson_get_str(v_hint);
+                    } else if (v_retry_ms && yyjson_is_int(v_retry_ms)) {
+                        snprintf(hint_buf, sizeof(hint_buf),
+                                 "Retry after %llu ms or reduce concurrent requests.",
+                                 (unsigned long long)yyjson_get_uint(v_retry_ms));
+                        hint_s = hint_buf;
+                    } else {
+                        hint_s = "Retry after backoff or inspect pool status via 'frdc daemon status'.";
+                    }
+                    frdc_emit_error_envelope(
+                        NULL, op_s, code_s, rej_exit, retryable,
+                        msg_s, NULL, NULL, NULL, hint_s, 0.0);
+                    emitted = 1;
+                }
+            }
+            if (jdoc) yyjson_doc_free(jdoc);
+        }
+        if (!emitted) {
+            frdc_emit_error_envelope(
+                NULL, "", "env/queue-full", rej_exit, 1,
+                "Request rejected by Overwatch broker.",
+                NULL, NULL, NULL,
+                "Retry after backoff or inspect pool status via 'frdc daemon status'.",
+                0.0);
+        }
+        frdc_ipc_frame_free(&reply);
+        if (exit_code_out) *exit_code_out = rej_exit;
+        return 0;
     }
 
     if (reply.msg_type != FRDIPC_MSG_EXEC_DONE || !reply.payload) {

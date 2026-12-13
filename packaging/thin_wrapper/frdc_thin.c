@@ -43,6 +43,7 @@
 #endif
 
 #include "frdc_thin.h"
+#include "frdc_overwatch.h"
 
 #if defined(__clang__)
 #  pragma clang diagnostic push
@@ -110,6 +111,11 @@ uint32_t frdc_rd_u32_be(const uint8_t *p) {
            ((uint32_t)p[3]);
 }
 
+uint64_t frdc_rd_u64_be(const uint8_t *p) {
+    return (((uint64_t)frdc_rd_u32_be(p)) << 32) |
+           ((uint64_t)frdc_rd_u32_be(p + 4));
+}
+
 void frdc_wr_u16_be(uint8_t *p, uint16_t v) {
     p[0] = (uint8_t)((v >> 8) & 0xFFU);
     p[1] = (uint8_t)(v & 0xFFU);
@@ -120,6 +126,11 @@ void frdc_wr_u32_be(uint8_t *p, uint32_t v) {
     p[1] = (uint8_t)((v >> 16) & 0xFFU);
     p[2] = (uint8_t)((v >> 8) & 0xFFU);
     p[3] = (uint8_t)(v & 0xFFU);
+}
+
+void frdc_wr_u64_be(uint8_t *p, uint64_t v) {
+    frdc_wr_u32_be(p, (uint32_t)((v >> 32) & 0xFFFFFFFFULL));
+    frdc_wr_u32_be(p + 4, (uint32_t)(v & 0xFFFFFFFFULL));
 }
 
 uint32_t frdc_rd_u32_le(const uint8_t *p) {
@@ -1334,7 +1345,7 @@ static void emit_help_json(const frdc_pack_t *pack) {
  * Platform executable path, sibling engine resolution, and direct exec
  * ------------------------------------------------------------------------- */
 
-int frdc_get_exe_dir(char *out, size_t cap) {
+int frdc_get_self_exe_path(char *out, size_t cap) {
     if (!out || cap < 16U) return -1;
     out[0] = '\0';
 
@@ -1344,11 +1355,6 @@ int frdc_get_exe_dir(char *out, size_t cap) {
     if (wlen == 0 || wlen >= (DWORD)FRDC_PATH_MAX) return -1;
     int n = WideCharToMultiByte(CP_UTF8, 0, wbuf, -1, out, (int)cap, NULL, NULL);
     if (n <= 0) return -1;
-    char *sep = strrchr(out, '\\');
-    char *sep2 = strrchr(out, '/');
-    if (sep2 && (!sep || sep2 > sep)) sep = sep2;
-    if (!sep) return -1;
-    *sep = '\0';
     return 0;
 #elif defined(__APPLE__)
     char raw[FRDC_PATH_MAX];
@@ -1359,13 +1365,6 @@ int frdc_get_exe_dir(char *out, size_t cap) {
     size_t len = strlen(src);
     if (len >= cap) return -1;
     memcpy(out, src, len + 1U);
-    char *sep = strrchr(out, '/');
-    if (!sep) return -1;
-    if (sep == out) {
-        out[1] = '\0';
-    } else {
-        *sep = '\0';
-    }
     return 0;
 #else
     char raw[FRDC_PATH_MAX];
@@ -1374,6 +1373,20 @@ int frdc_get_exe_dir(char *out, size_t cap) {
     raw[len] = '\0';
     if ((size_t)len >= cap) return -1;
     memcpy(out, raw, (size_t)len + 1U);
+    return 0;
+#endif
+}
+
+int frdc_get_exe_dir(char *out, size_t cap) {
+    if (frdc_get_self_exe_path(out, cap) != 0) return -1;
+#ifdef _WIN32
+    char *sep = strrchr(out, '\\');
+    char *sep2 = strrchr(out, '/');
+    if (sep2 && (!sep || sep2 > sep)) sep = sep2;
+    if (!sep) return -1;
+    *sep = '\0';
+    return 0;
+#else
     char *sep = strrchr(out, '/');
     if (!sep) return -1;
     if (sep == out) {
@@ -1578,6 +1591,7 @@ int frdc_exec_engine_direct(const char *engine_path, int argc, char **argv) {
 static int is_known_bool_flag(const char *flag) {
     if (!flag) return 0;
     if (strcmp(flag, "--no-daemon") == 0 ||
+        strcmp(flag, "--no-overwatch") == 0 ||
         strcmp(flag, "--help") == 0 ||
         strcmp(flag, "--version") == 0 ||
         strcmp(flag, "--warranty") == 0 ||
@@ -2366,15 +2380,28 @@ static int frdc_run_main(int argc, char **argv) {
         }
     }
 
+    /* 0. Internal Overwatch broker supervisor entry point */
+    if (argc >= 2 && argv[1] && strcmp(argv[1], "__overwatch") == 0) {
+        int rc = frdc_overwatch_main(pack_ok ? &pack : NULL, engine_path, argc, argv);
+        frdc_pack_free(&pack);
+        return rc;
+    }
+
     /* 1. Immediate single-letter short flag rejection (excluding negative numbers and flag values) */
     int prev_takes_val = 0;
     int saw_no_daemon = 0;
+    int saw_no_overwatch = 0;
+    int had_no_overwatch_arg = 0;
     int saw_version = 0;
     int saw_help = 0;
     int saw_warranty_or_cond = 0;
     int format_text = 0;
     int format_other = 0;
     int first_cmd_idx = -1;
+
+    char **filtered_argv = NULL;
+    int eff_argc = argc;
+    char **eff_argv = argv;
 
     for (int i = 1; i < argc; i++) {
         const char *tok = argv[i];
@@ -2409,6 +2436,14 @@ static int frdc_run_main(int argc, char **argv) {
                 } else {
                     saw_no_daemon = 1;
                 }
+            } else if (strcmp(flag, "--no-overwatch") == 0) {
+                had_no_overwatch_arg = 1;
+                if (inline_val) {
+                    int bv = 1;
+                    if (parse_bool_str_local(inline_val, &bv) == 0) saw_no_overwatch = bv;
+                } else {
+                    saw_no_overwatch = 1;
+                }
             } else if (strcmp(flag, "--version") == 0) {
                 saw_version = 1;
             } else if (strcmp(flag, "--help") == 0) {
@@ -2435,20 +2470,70 @@ static int frdc_run_main(int argc, char **argv) {
         }
     }
 
+    if (saw_no_overwatch) {
+        frdc_set_overwatch_disabled(1);
+#ifdef _WIN32
+        (void)_putenv_s("FRDC_OVERWATCH", "0");
+#else
+        (void)setenv("FRDC_OVERWATCH", "0", 1);
+#endif
+    }
+
+    /* Strip --no-overwatch tokens so downstream C99 and Julia parsers never reject them */
+    if (had_no_overwatch_arg) {
+        filtered_argv = (char **)calloc((size_t)argc + 1U, sizeof(char *));
+        if (filtered_argv) {
+            int dst = 0;
+            filtered_argv[dst++] = argv[0];
+            int f_prev_val = 0;
+            first_cmd_idx = -1;
+            for (int i = 1; i < argc; i++) {
+                const char *tok = argv[i];
+                if (!tok) continue;
+                if (f_prev_val) {
+                    f_prev_val = 0;
+                    filtered_argv[dst++] = argv[i];
+                    continue;
+                }
+                if (strncmp(tok, "--", 2) == 0) {
+                    char flag[64];
+                    const char *inline_val = split_flag_val(tok, flag, sizeof(flag));
+                    if (strcmp(flag, "--no-overwatch") == 0) {
+                        continue;
+                    }
+                    if (!inline_val && !is_known_bool_flag(flag)) {
+                        f_prev_val = 1;
+                    }
+                    filtered_argv[dst++] = argv[i];
+                } else {
+                    if (first_cmd_idx < 0) first_cmd_idx = dst;
+                    filtered_argv[dst++] = argv[i];
+                }
+            }
+            filtered_argv[dst] = NULL;
+            eff_argc = dst;
+            eff_argv = filtered_argv;
+        }
+    }
+
     /* 2. Empty args -> agent-first JSON help */
-    if (argc <= 1) {
+    if (eff_argc <= 1) {
         if (pack_ok) {
             emit_help_json(&pack);
             frdc_pack_free(&pack);
+            free(filtered_argv);
             return 0;
         }
-        return frdc_exec_engine_direct(engine_path, argc, argv);
+        int rc = frdc_exec_engine_direct(engine_path, eff_argc, eff_argv);
+        free(filtered_argv);
+        return rc;
     }
 
     /* 3. Fast-path --version */
     if (saw_version && !saw_warranty_or_cond && pack_ok && !format_other) {
         emit_version_envelope(&pack, format_text, frdc_monotonic_ms() - t0);
         frdc_pack_free(&pack);
+        free(filtered_argv);
         return 0;
     }
 
@@ -2458,9 +2543,9 @@ static int frdc_run_main(int argc, char **argv) {
             /* Match up to 3 contiguous non-flag tokens against registered op IDs */
             const char *ctoks[3];
             int ntoks = 0;
-            for (int i = first_cmd_idx; i < argc && ntoks < 3; i++) {
-                if (strncmp(argv[i], "--", 2) == 0) break;
-                ctoks[ntoks++] = argv[i];
+            for (int i = first_cmd_idx; i < eff_argc && ntoks < 3; i++) {
+                if (strncmp(eff_argv[i], "--", 2) == 0) break;
+                ctoks[ntoks++] = eff_argv[i];
             }
             for (int k = ntoks; k >= 1; k--) {
                 char cand[256];
@@ -2483,56 +2568,62 @@ static int frdc_run_main(int argc, char **argv) {
                         yyjson_mut_doc_free(doc);
                     }
                     frdc_pack_free(&pack);
+                    free(filtered_argv);
                     return 0;
                 }
             }
         }
         emit_help_json(&pack);
         frdc_pack_free(&pack);
+        free(filtered_argv);
         return 0;
     }
 
     /* 5. Fast-path `schema`, `serve --mcp`, and `daemon status`/`daemon stop` */
     if (first_cmd_idx >= 0 && !saw_warranty_or_cond && !saw_version && !saw_help) {
-        const char *cmd = argv[first_cmd_idx];
+        const char *cmd = eff_argv[first_cmd_idx];
         if (pack_ok && strcmp(cmd, "schema") == 0 && !format_text && !format_other) {
-            int rc = handle_schema_cli(&pack, argc, argv, first_cmd_idx, t0);
+            int rc = handle_schema_cli(&pack, eff_argc, eff_argv, first_cmd_idx, t0);
             if (rc >= 0) {
                 frdc_pack_free(&pack);
+                free(filtered_argv);
                 return rc;
             }
         } else if (pack_ok && strcmp(cmd, "serve") == 0) {
-            int rc = handle_serve_cli(&pack, engine_path, argc, argv, first_cmd_idx, saw_no_daemon, t0);
+            int rc = handle_serve_cli(&pack, engine_path, eff_argc, eff_argv, first_cmd_idx, saw_no_daemon, t0);
             if (rc >= 0) {
                 frdc_pack_free(&pack);
+                free(filtered_argv);
                 return rc;
             }
         } else if (!format_text && !format_other) {
             if (strcmp(cmd, "daemon.status") == 0 ||
-                (strcmp(cmd, "daemon") == 0 && first_cmd_idx + 1 < argc &&
-                 argv[first_cmd_idx + 1] && strcmp(argv[first_cmd_idx + 1], "status") == 0)) {
-                int rc = frdc_daemon_status_cli(pack_ok ? &pack : NULL, argc, argv, first_cmd_idx, t0);
+                (strcmp(cmd, "daemon") == 0 && first_cmd_idx + 1 < eff_argc &&
+                 eff_argv[first_cmd_idx + 1] && strcmp(eff_argv[first_cmd_idx + 1], "status") == 0)) {
+                int rc = frdc_daemon_status_cli(pack_ok ? &pack : NULL, eff_argc, eff_argv, first_cmd_idx, t0);
                 if (rc >= 0) {
                     frdc_pack_free(&pack);
+                    free(filtered_argv);
                     return rc;
                 }
             } else if (strcmp(cmd, "daemon.stop") == 0 ||
-                       (strcmp(cmd, "daemon") == 0 && first_cmd_idx + 1 < argc &&
-                        argv[first_cmd_idx + 1] && strcmp(argv[first_cmd_idx + 1], "stop") == 0)) {
-                int rc = frdc_daemon_stop_cli(pack_ok ? &pack : NULL, argc, argv, first_cmd_idx, t0);
+                       (strcmp(cmd, "daemon") == 0 && first_cmd_idx + 1 < eff_argc &&
+                        eff_argv[first_cmd_idx + 1] && strcmp(eff_argv[first_cmd_idx + 1], "stop") == 0)) {
+                int rc = frdc_daemon_stop_cli(pack_ok ? &pack : NULL, eff_argc, eff_argv, first_cmd_idx, t0);
                 if (rc >= 0) {
                     frdc_pack_free(&pack);
+                    free(filtered_argv);
                     return rc;
                 }
             }
         }
     }
 
-    /* 6. Compute / DAG / stateful commands: route via FRDIPC v2 daemon (default ON)
+    /* 6. Compute / DAG / stateful commands: route via FRDIPC daemon/overwatch (default ON)
      *    unless --no-daemon, FRDC_DAEMON=0, or `daemon` lifecycle subcommand. */
     int is_daemon_mgmt = 0;
     if (first_cmd_idx >= 0) {
-        const char *cmd = argv[first_cmd_idx];
+        const char *cmd = eff_argv[first_cmd_idx];
         if (strcmp(cmd, "daemon") == 0 || strncmp(cmd, "daemon.", 7) == 0) {
             is_daemon_mgmt = 1;
         }
@@ -2542,12 +2633,17 @@ static int frdc_run_main(int argc, char **argv) {
 
     if (!is_daemon_mgmt && frdc_daemon_enabled(saw_no_daemon)) {
         int daemon_exit = 0;
-        if (frdc_daemon_exec(engine_path, argc, argv, &daemon_exit) == 0) {
+        if (frdc_daemon_exec(engine_path, eff_argc, eff_argv, &daemon_exit) == 0) {
+            free(filtered_argv);
             return daemon_exit;
         }
     }
 
-    return frdc_exec_engine_direct(engine_path, argc, argv);
+    {
+        int rc = frdc_exec_engine_direct(engine_path, eff_argc, eff_argv);
+        free(filtered_argv);
+        return rc;
+    }
 }
 
 #if defined(_WIN32) && (defined(UNICODE) || defined(_UNICODE))

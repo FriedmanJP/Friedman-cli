@@ -63,7 +63,7 @@ function _eh_chain_dag(
                 "data" => data_file,
                 "lags" => 3,
                 "sampler" => "gibbs",
-                "n_draws" => n_draws,
+                "n_draws" => n_draws + k,
                 "burnin" => burnin,
             ),
         )

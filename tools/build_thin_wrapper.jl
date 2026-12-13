@@ -23,6 +23,7 @@ const _WRAPPER_SOURCES = (
     "frdc_thin.c",
     "daemon_client.c",
     "mcp_proxy.c",
+    "overwatch_core.c",
     "yyjson.c",
 )
 
@@ -128,8 +129,9 @@ function build_thin_wrapper(;
             error("Pack generator failed to create valid FRDCACHE v3 at $(cache_path)")
     end
 
+    sys_src = Sys.iswindows() ? "sys_win32.c" : (Sys.isapple() ? "sys_macos.c" : "sys_linux.c")
     srcs = String[]
-    for name in _WRAPPER_SOURCES
+    for name in (_WRAPPER_SOURCES..., sys_src)
         p = joinpath(_WRAPPER_DIR, name)
         isfile(p) || error("Missing C99 thin-wrapper source file: $(p)")
         push!(srcs, p)
