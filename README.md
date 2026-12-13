@@ -5,7 +5,7 @@
 [![codecov](https://codecov.io/gh/FriedmanJP/Friedman-cli/graph/badge.svg)](https://app.codecov.io/gh/FriedmanJP/Friedman-cli)
 [![License: GPL v3](https://img.shields.io/badge/License-GPLv3-blue.svg)](https://www.gnu.org/licenses/gpl-3.0)
 
-`frdc` (**v2.0.0**) is an agent-native econometric runtime for [MacroEconometricModels.jl](https://github.com/FriedmanJP/MacroEconometricModels.jl) (`=2.0.1`, Julia `1.13+`). It exposes **384 canonical operations** across **11 econometric pillars plus control** through a pure-C99 thin frontend (`bin/frdc`), a concurrent resident engine (`frdc-engine`), single-shot parallel JSON DAG pipelines (`frdc run`), and a composable pillar-scoped MCP server (`frdc serve --mcp`).
+`frdc` (**v2.0.0**) is an agent-native econometric runtime for [MacroEconometricModels.jl](https://github.com/FriedmanJP/MacroEconometricModels.jl) (`=2.1.0`, Julia `1.13+`). It exposes **393 canonical operations** across **11 econometric pillars plus control** through a pure-C99 thin frontend (`bin/frdc`), a concurrent resident engine (`frdc-engine`), single-shot parallel JSON DAG pipelines (`frdc run`), and a composable pillar-scoped MCP server (`frdc serve --mcp`).
 
 Full documentation lives at [api.friedman.jp/Friedman-cli/stable/](https://api.friedman.jp/Friedman-cli/stable/).
 
@@ -17,7 +17,7 @@ Full documentation lives at [api.friedman.jp/Friedman-cli/stable/](https://api.f
 - **Concurrent Resident Engine (`FRDIPC v2`)**: Compute commands and MCP `tools/call` requests multiplex over a 16-byte big-endian binary protocol (`FRDIPC v2`) on POSIX Unix domain sockets (`flock` autostart) and Win32 Overlapped Named Pipes. Request isolation uses `Base.ScopedValues` (`ExecutionContext`), `:interactive`/`:default` thread pools (`_IN_PARALLEL_REGION`), and a `Base.Lockable` SHA-256 singleflight handle cache.
 - **Single-Shot Parallel DAGs (`frdc run`)**: Execute multi-step econometric workflows in one warm call with Kahn topological wave fan-out, zero-copy `ObjectArena` (`$step` references), deterministic per-node `Xoshiro` seeding, and `fail_fast` or `continue_independent` error policies.
 - **Composable MCP (`frdc serve --mcp`)**: Combine `--mode all|minimal|flat` with 12-bit `--pillars` bitmask scoping (`16` tools by default across all pillars, `4` tools in `minimal`, or hard-capped `<= 64` flat leaf tools) and `< 2 ms` C99 schema discovery.
-- **Zero-`eval` Structural Macro DSL & Presets**: Author DSGE, HANK, OLG, continuous-time, and rational-inattention models either in pure JSON across **15 canonical Presets** and **7 shared blocks**, or in `.jl` DSL (`@model`, `@block`, `@agent`, `@observe`, `@priors`) executed by a 3-stage capability-bound AST interpreter with zero world-age churn.
+- **Zero-`eval` Structural Macro DSL & Presets**: Author DSGE, Epstein–Zin macro-finance, sticky/dispersed information, GE rational inattention, DMP/SAM labor-market, sovereign-default, HANK, OLG, and continuous-time models either in pure JSON across **33 canonical Presets** and **15 reusable blocks** (**48** catalog entries), or in `.jl` DSL (`@model`, `@block`, `@agent`, `@observe`, `@priors`) executed by a 3-stage capability-bound AST interpreter with zero world-age churn.
 - **Pure JLD2 v2 Storage & Direct Output**: 100% native JLD2 v2 handles (`file.jld2`, `workspace.jld2#key`, `$step`) with SHA-256 verification and `ReproManifest`, direct `MacroEconometricModels.report()` (`text`, `latex`, `html`), `Tables.jl` columnar JSON with lossless `"NaN"`/`"Inf"`/`"-Inf"` vs `null`, and headless `.svg`/`.png`/`.pdf`/`.html` plotting.
 - **Minimal Dependency Footprint**: Exactly **4 non-stdlib `[deps]`** (`MacroEconometricModels`, `JLD2`, `JSON3`, `Tables`), licensed under **`GPL-3.0-only`**.
 
@@ -110,8 +110,8 @@ Wave 1 loads `:denmark` into the in-memory `ObjectArena`; Wave 2 fits `VAR(2)` a
 Inspect schemas progressively at any time:
 
 ```bash
-frdc schema                                  # Depth 0: 11 pillars + control (384 ops)
-frdc schema --pillar structural              # Depth 1: all 25 structural operations
+frdc schema                                  # Depth 0: 11 pillars + control (393 ops)
+frdc schema --pillar structural              # Depth 1: all 34 structural operations
 frdc schema --op estimate.multivariate.var   # Depth 2: full Draft 2020-12 JSON Schema
 frdc schema --search huggett                 # Ranked BM25 keyword search
 ```
@@ -135,10 +135,10 @@ frdc schema --search huggett                 # Ranked BM25 keyword search
 
 | Configuration | Exposed Tools | Intended Use |
 |---|---:|---|
-| `--mode all --pillars all` *(default)* | `16` | `5` control tools + `11` pillar routers across all 384 ops |
+| `--mode all --pillars all` *(default)* | `16` | `5` control tools + `11` pillar routers across all 393 ops |
 | `--mode all --pillars multivariate,structural` | `5` | `3` control tools + `frdc_multivariate` + `frdc_structural` |
 | `--mode minimal` | `4` | Minimal context footprint (`frdc_discover`, `frdc_exec`, `frdc_run_dag`, `frdc_handle`) |
-| `--mode flat --pillars structural` | `28` | Direct leaf tools (`frdc_structural_*`), hard-capped at `<= 64` tools |
+| `--mode flat --pillars structural` | `37` | `3` control + `34` direct leaf tools (`frdc_structural_*`), hard-capped at `<= 64` tools |
 
 ---
 
@@ -160,10 +160,10 @@ With default `--format json`, stdout emits strictly one **Envelope v2** JSON obj
 
 ## Documentation & Governance
 
-- [Overview & 11-Pillar Map](docs/src/index.md) — Complete 384-operation pillar breakdown and quick reference
+- [Overview & 11-Pillar Map](docs/src/index.md) — Complete 393-operation pillar breakdown and quick reference
 - [Agent Contract](docs/src/AGENT_CONTRACT.md) — Canonical grammar, Envelope v2, exit codes, RFC 6902 patches, JLD2 v2 handles, `report()`, and headless `plot`
 - [DAG Pipelines & MCP](docs/src/dag-and-mcp.md) — Parallel `frdc run` JSON DAGs and composable `frdc serve --mcp`
-- [Structural Macro & DSL](docs/src/structural-dsl.md) — 15 Presets, 7 shared blocks, 14 solvers, 8 estimators, RI, OPP, and the zero-`eval` AST DSL sandbox
+- [Structural Macro & DSL](docs/src/structural-dsl.md) — 33 Presets, 15 reusable blocks, 16 solvers, 10 estimators, 4 nonlinear filters, Epstein–Zin, Sticky/Dispersed/GE-RI, DMP/SAM, sovereign default, OPP, and the zero-`eval` AST DSL sandbox
 - [Runtime Architecture](docs/src/internals/architecture.md) — C99 `FRDCACHE v3`, `FRDIPC v2`, `ExecutionContext`, thread scheduler, SHA-256 singleflight cache, and standalone packaging
 - [Constitutional Engineering Rules](docs/clirule.md) — Laws C1–C6 enforced by CI
 - [Envelope v2 Schema](schema/envelope-v2.json) | [DAG v2 Schema](schema/dag-v2.json) | [Changelog](CHANGELOG.md)

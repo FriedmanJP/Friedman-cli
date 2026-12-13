@@ -20,7 +20,8 @@
 #   - LICENSE, SOURCE_OFFER.txt, share/licenses/*: GPL-3.0-only SBOM & notices
 #
 # Also stages flat release attachments in build/ and executes a relocated
-# EMPTY_DEPOT offline smoke test verifying bundled datasets and .svg/.png/.pdf/.html plotting.
+# EMPTY_DEPOT offline smoke test verifying bundled datasets, references.toml
+# citations, and .svg/.png/.pdf/.html plotting.
 
 using Pkg
 using TOML
@@ -322,6 +323,125 @@ function _run_captured(
     )
 end
 
+const _JSON_ESC_MAP = Dict{UInt8,UInt8}(0x22 => 0x22, 0x5c => 0x5c, 0x2f => 0x2f, 0x62 => 0x08, 0x66 => 0x0c, 0x6e => 0x0a, 0x72 => 0x0d, 0x74 => 0x09)
+
+function _json_skip_ws(b::Base.CodeUnits{UInt8,String}, i::Int)::Int
+    while i <= length(b) && (b[i] == 0x20 || b[i] == 0x09 || b[i] == 0x0a || b[i] == 0x0d); i += 1; end
+    return i
+end
+
+function _json_scan_digits(b::Base.CodeUnits{UInt8,String}, i::Int)::Int
+    while i <= length(b) && 0x30 <= b[i] <= 0x39; i += 1; end
+    return i
+end
+
+function _json_hex4(b::Base.CodeUnits{UInt8,String}, i::Int)::UInt32
+    i + 3 <= length(b) || error("Truncated \\u escape in JSON at offset $(i)")
+    s = String(b[i:(i + 3)])
+    all(isxdigit, s) || error("Invalid hex in JSON \\u escape: $(s)")
+    return parse(UInt32, s; base = 16)
+end
+
+function _json_parse_string(b::Base.CodeUnits{UInt8,String}, i::Int)::Tuple{String,Int}
+    n = length(b); (i <= n && b[i] == 0x22) || error("Expected '\"' in JSON at offset $(i)")
+    i += 1; io = IOBuffer()
+    while i <= n
+        c = b[i]
+        c == 0x22 && return (String(take!(io)), i + 1)
+        c < 0x20 && error("Unescaped control byte in JSON string at offset $(i)")
+        if c == 0x5c
+            i += 1; i <= n || error("Unterminated JSON string escape")
+            esc = b[i]
+            if haskey(_JSON_ESC_MAP, esc)
+                write(io, _JSON_ESC_MAP[esc]); i += 1
+            elseif esc == 0x75
+                cp = _json_hex4(b, i + 1); i += 5
+                if 0xd800 <= cp <= 0xdbff
+                    (i + 5 <= n && b[i] == 0x5c && b[i + 1] == 0x75) || error("Missing JSON low surrogate")
+                    lo = _json_hex4(b, i + 2); (0xdc00 <= lo <= 0xdfff) || error("Invalid JSON low surrogate")
+                    cp = 0x10000 + ((cp - 0xd800) << 10) + (lo - 0xdc00); i += 6
+                elseif 0xdc00 <= cp <= 0xdfff
+                    error("Unpaired JSON low surrogate")
+                end
+                write(io, Char(cp))
+            else
+                error("Invalid JSON escape byte at offset $(i)")
+            end
+        else
+            write(io, c); i += 1
+        end
+    end
+    error("Unterminated JSON string")
+end
+
+function _json_parse_number(b::Base.CodeUnits{UInt8,String}, i::Int)::Tuple{Any,Int}
+    n = length(b); s0 = i
+    (i <= n && b[i] == 0x2d) && (i += 1)
+    (i <= n && 0x30 <= b[i] <= 0x39) || error("Invalid JSON number at offset $(s0)")
+    i = b[i] == 0x30 ? i + 1 : _json_scan_digits(b, i)
+    is_flt = (i <= n && b[i] == 0x2e)
+    if is_flt
+        i += 1; (i <= n && 0x30 <= b[i] <= 0x39) || error("Invalid JSON fraction")
+        i = _json_scan_digits(b, i)
+    end
+    if i <= n && (b[i] == 0x65 || b[i] == 0x45)
+        is_flt = true; i += 1
+        (i <= n && (b[i] == 0x2b || b[i] == 0x2d)) && (i += 1)
+        (i <= n && 0x30 <= b[i] <= 0x39) || error("Invalid JSON exponent")
+        i = _json_scan_digits(b, i)
+    end
+    s = String(b[s0:(i - 1)])
+    iv = is_flt ? nothing : tryparse(Int64, s)
+    return (iv === nothing ? parse(Float64, s) : iv, i)
+end
+
+function _json_parse_value(b::Base.CodeUnits{UInt8,String}, i::Int)::Tuple{Any,Int}
+    n = length(b); i = _json_skip_ws(b, i)
+    i <= n || error("Unexpected end of JSON input")
+    c = b[i]
+    if c == 0x7b
+        i = _json_skip_ws(b, i + 1); obj = Dict{String,Any}()
+        (i <= n && b[i] == 0x7d) && return (obj, i + 1)
+        while true
+            k, i = _json_parse_string(b, _json_skip_ws(b, i)); i = _json_skip_ws(b, i)
+            (i <= n && b[i] == 0x3a) || error("Expected ':' in JSON object")
+            v, i = _json_parse_value(b, i + 1); obj[k] = v; i = _json_skip_ws(b, i)
+            i <= n || error("Unterminated JSON object")
+            b[i] == 0x7d && return (obj, i + 1)
+            b[i] == 0x2c || error("Expected ',' or '}' in JSON object")
+            i += 1
+        end
+    elseif c == 0x5b
+        i = _json_skip_ws(b, i + 1); arr = Any[]
+        (i <= n && b[i] == 0x5d) && return (arr, i + 1)
+        while true
+            v, i = _json_parse_value(b, i); push!(arr, v); i = _json_skip_ws(b, i)
+            i <= n || error("Unterminated JSON array")
+            b[i] == 0x5d && return (arr, i + 1)
+            b[i] == 0x2c || error("Expected ',' or ']' in JSON array")
+            i += 1
+        end
+    elseif c == 0x22
+        return _json_parse_string(b, i)
+    elseif c == 0x74 && i + 3 <= n && String(b[i:(i + 3)]) == "true"
+        return (true, i + 4)
+    elseif c == 0x66 && i + 4 <= n && String(b[i:(i + 4)]) == "false"
+        return (false, i + 5)
+    elseif c == 0x6e && i + 3 <= n && String(b[i:(i + 3)]) == "null"
+        return (nothing, i + 4)
+    elseif c == 0x2d || (0x30 <= c <= 0x39)
+        return _json_parse_number(b, i)
+    end
+    error("Unexpected JSON token at offset $(i)")
+end
+
+function _parse_smoke_json(src::AbstractString)
+    b = codeunits(String(src))
+    val, next_i = _json_parse_value(b, 1)
+    _json_skip_ws(b, next_i) > length(b) || error("Trailing content after JSON value")
+    return val
+end
+
 function _verify_relocated_offline_smoke(app_dir::String, expected_version::String)::Nothing
     println("Running relocated EMPTY_DEPOT offline smoke test...")
     exe_ext = Sys.iswindows() ? ".exe" : ""
@@ -447,6 +567,25 @@ function _verify_relocated_offline_smoke(app_dir::String, expected_version::Stri
             end
             println("  [OK] plot .$(ext) ($(filesize(out_file)) B)")
         end
+
+        # 8. report refs --key johansen (relocated references.toml via MEMS_DATA_DIR)
+        rr = _run_captured(
+            frdc_exe,
+            ["--log-level", "error", "report", "refs", "--key", "johansen"];
+            env_pairs = env_pairs,
+        )
+        rr.exit_code == 0 || error("Smoke report refs --key johansen failed (rc=$(rr.exit_code)): $(rr.stderr)\n$(rr.stdout)")
+        !isempty(strip(rr.stdout)) || error("Smoke report refs --key johansen produced empty output")
+        rr_json = _parse_smoke_json(rr.stdout)
+        rr_json isa Dict{String,Any} || error("Smoke report refs --key johansen did not emit a JSON object")
+        get(rr_json, "status", nothing) == "ok" ||
+            error("Smoke report refs --key johansen missing ok status: $(rr.stdout)")
+        get(rr_json, "op", nothing) == "report.refs" ||
+            error("Smoke report refs --key johansen unexpected op: $(get(rr_json, "op", nothing))")
+        rr_reports = get(rr_json, "reports", nothing)
+        rr_text = rr_reports isa Dict{String,Any} ? string(get(rr_reports, "text", "")) : ""
+        !isempty(strip(rr_text)) || error("Smoke report refs --key johansen returned empty citation text")
+        println("  [OK] report refs --key johansen ($(ncodeunits(rr_text)) B)")
 
         isempty(readdir(empty_depot)) || error("Smoke test wrote unexpectedly to EMPTY_DEPOT: $(readdir(empty_depot))")
         println("Relocated EMPTY_DEPOT offline smoke test PASSED!")

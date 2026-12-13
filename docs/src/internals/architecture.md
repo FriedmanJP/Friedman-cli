@@ -28,7 +28,7 @@
 
 ## [`FRDCACHE v3` Binary Catalog Format](@id frdcache-v3)
 
-`tools/gen_fastpath_pack.jl` serializes the live `Friedman` operation registry (all 384 operations, 12 pillar entries, Draft 2020-12 JSON Schemas, and pre-built MCP control + pillar tool definitions) into a deterministic canonical JSON document (`~964 KiB`), compresses it with RFC-1950 zlib (level 6 via Julia's bundled `Zlib_jll` -> **`~100 KiB`**, **`9.6×`** ratio), and writes `share/frdc/cli_cache.bin` with a fixed **48-byte little-endian header**:
+`tools/gen_fastpath_pack.jl` serializes the live `Friedman` operation registry (all 393 operations, 12 pillar entries, Draft 2020-12 JSON Schemas, and pre-built MCP control + pillar tool definitions) into a deterministic canonical JSON document, compresses it with RFC-1950 zlib (level 6 via Julia's bundled `Zlib_jll` at `~9.6×` compression -> **`~100 KiB`**), and writes `share/frdc/cli_cache.bin` with a fixed **48-byte little-endian header**:
 
 | Byte Offset | Size | Type | Field | Description |
 |---:|---:|---|---|---|
@@ -39,7 +39,7 @@
 | `20` | `4` | `uint32_t` | `raw_len` | Uncompressed UTF-8 JSON byte length (`<= 64 MiB`) |
 | `24` | `4` | `uint32_t` | `comp_len` | Stored payload byte length immediately following byte `47` |
 | `28` | `8` | `uint64_t` | `source_stamp` | `0` for reproducible release packs; mtime stamp for development builds |
-| `36` | `4` | `uint32_t` | `op_count` | Number of operations in JSON `"ops"` (`384`) |
+| `36` | `4` | `uint32_t` | `op_count` | Number of operations in JSON `"ops"` (`393`) |
 | `40` | `4` | `uint32_t` | `pillar_count` | Number of pillars in JSON `"pillars"` (`12`) |
 | `44` | `4` | `uint32_t` | `reserved` | Must be `0` |
 
@@ -135,6 +135,6 @@ Standalone bundles are compiled with `build_release.jl` (`PackageCompiler.create
 Before calling `jl_init()`, `frdc-engine` executes four deterministic startup steps in C99:
 
 1. **Container- & P-Core-Aware Threading**: Computes `auto` thread budget `min(physical/P-cores, cgroup v1/v2 quota, 4)` (honoring `--threads`, `FRDC_THREADS`, or `JULIA_NUM_THREADS`), sets `JULIA_NUM_THREADS=<T>,2`, and pins `OPENBLAS_NUM_THREADS=1`.
-2. **Relocated `MEMS_DATA_DIR` & `MEMS_ASSETS_DIR`**: When `<root>/share/mems/data` and `<root>/share/mems/assets` exist inside the bundle (and are not overridden by the caller), exports `MEMS_DATA_DIR` and `MEMS_ASSETS_DIR` so relocated offline installs with an empty `JULIA_DEPOT_PATH` load all 13 bundled datasets and render headless `.svg`/`.png`/`.pdf`/`.html` plots using bundled `resvg_jll`, `svg2pdf_jll`, and `DejaVuSans` fonts.
+2. **Relocated `MEMS_DATA_DIR` & `MEMS_ASSETS_DIR`**: When `<root>/share/mems/data` and `<root>/share/mems/assets` exist inside the bundle (and are not overridden by the caller), exports `MEMS_DATA_DIR` and `MEMS_ASSETS_DIR` so relocated offline installs with an empty `JULIA_DEPOT_PATH` load all 13 bundled datasets, `critical_values.toml`, and `references.toml` citations, and render headless `.svg`/`.png`/`.pdf`/`.html` plots using bundled `resvg_jll`, `svg2pdf_jll`, and `DejaVuSans` fonts.
 3. **Local-FS-Guarded Object Cache**: Derives a deterministic stamp from `cli_cache.bin`'s CRC-32 + sysimage file size (`objcache-j<maj>_<min>-<crc>-<sz>`), creates a per-user cache directory (`LOCALAPPDATA`, `XDG_CACHE_HOME`, or `FRDC_CACHE_DIR`), proves local filesystem storage (`statfs` / `GetDriveTypeW`, rejecting NFS/SMB/CIFS/FUSE/UNC) and write+unlink permission, prunes stale stamps, and enables `JULIA_OBJCACHE=1`. Fails open silently to `JULIA_OBJCACHE=0` with zero stderr on read-only installs (such as MSIX `WindowsApps`), network filesystems, or when `FRDC_OBJCACHE=0` / `JULIA_OBJCACHE=0` is set.
-4. **GPL-3.0-only Compliance Verification**: `build_release.jl` enforces `LocalPreferences.toml` (`[FFTW] provider = "fftw"`), audits bundled artifacts against the GPL-incompatible JLL denylist, stages `LICENSE`, `SOURCE_OFFER.txt`, `THIRD_PARTY_LICENSES.md`, `sbom-licenses.json`, and `DATA_LICENSES.md`, and executes a relocated `EMPTY_DEPOT` offline smoke check across `--version`, `schema`, `serve --mcp`, dataset loading, estimation, IRF, and all four plot formats.
+4. **GPL-3.0-only Compliance Verification**: `build_release.jl` enforces `LocalPreferences.toml` (`[FFTW] provider = "fftw"`), audits bundled artifacts against the GPL-incompatible JLL denylist, stages `LICENSE`, `SOURCE_OFFER.txt`, `THIRD_PARTY_LICENSES.md`, `sbom-licenses.json`, and `DATA_LICENSES.md`, and executes a relocated `EMPTY_DEPOT` offline smoke check across `--version`, `schema`, `serve --mcp`, dataset loading, estimation, IRF, bibliographic `report refs`, and all four plot formats.

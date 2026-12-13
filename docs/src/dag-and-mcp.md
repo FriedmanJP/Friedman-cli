@@ -34,7 +34,7 @@ Each entry in `nodes` declares:
 | `depends_on` | No (`[]`) | Explicit ordering edges in addition to implicit `"$step"` parameter references |
 | `persist` | No (`null`) | Explicit checkpoint path (`file.jld2` or `workspace.jld2#key`); never writes temp files implicitly |
 | `report` | No (`null`) | `true`, `"text"\|"latex"\|"html"`, or `{backend, conf_level, repro, max_rows}` |
-| `plot` | No (`null`) | Output path string or `{out, theme, var, shock, vars, view, width, height, dpi, title}` |
+| `plot` | No (`null`) | Output path string or `{out, theme, var, shock, vars, var_labels, view, width, height, dpi, title}` |
 | `emit` | No (`true`) | `false` to omit intermediate tables, or `{view, select, horizons, shocks, vars, max_rows, detail, table_layout}` |
 
 ### Execution Guarantees
@@ -114,7 +114,7 @@ Tool exposure is controlled independently by topology (`--mode`) and domain visi
 | `all` | `structural` | **`4`** | `3` control (`frdc_discover`, `frdc_run_dag`, `frdc_handle`) + `frdc_structural` |
 | `all` | `multivariate,structural` | **`5`** | `3` control + `frdc_multivariate` + `frdc_structural` |
 | `minimal` | `all` or subset | **`4`** | `frdc_discover`, `frdc_exec`, `frdc_run_dag`, `frdc_handle` (domain calls still enforced by `pillar_mask`) |
-| `flat` | scoped subset / `--ops` | **`<= 64`** | `3` control (`frdc_discover`, `frdc_run_dag`, `frdc_handle`) + direct `frdc_<op_id>` leaf tools (dots/hyphens replaced with `_`). Exceeding `64` tools returns JSON-RPC `-32602` (`usage/mcp-flat-cap`) |
+| `flat` | scoped subset / `--ops` | **`<= 64`** | `3` control (`frdc_discover`, `frdc_run_dag`, `frdc_handle`) + direct `frdc_<op_id>` leaf tools (dots/hyphens replaced with `_`; e.g. `--pillars structural` exposes `37 = 3 + 34` tools). Exceeding `64` tools returns JSON-RPC `-32602` (`usage/mcp-flat-cap`) |
 
 The `--ops` filter (used with `--mode flat`) accepts comma-separated exact IDs, dot prefixes (`estimate.multivariate`), or trailing wildcards (`structural.*`). Any attempt to invoke an operation outside the active 12-bit `--pillars` mask fails deterministically with `usage/pillar-denied` (exit `2`) in both `frdc_exec` / pillar routers and nested `frdc_run_dag` nodes.
 
@@ -154,7 +154,7 @@ Focused 5-tool structural + empirical macro agent:
 }
 ```
 
-Direct flat leaf tools for structural macro (`28` tools, well under the `64`-tool cap):
+Direct flat leaf tools for structural macro (`37` tools = `3` control + `34` structural leaf tools, well under the `64`-tool cap):
 
 ```json
 {

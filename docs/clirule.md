@@ -8,10 +8,10 @@
 
 *Enforced by `test/lint/test_upstream_parity_lint.jl`.*
 
-1. **Exact Version Pin**: `Project.toml` pins `MacroEconometricModels = "=2.0.1"` under `[compat]` and imports the upstream module through the single internal alias `const MEM = MacroEconometricModels`.
+1. **Exact Version Pin**: `Project.toml` pins `MacroEconometricModels = "=2.1.0"` under `[compat]` and imports the upstream module through the single internal alias `const MEM = MacroEconometricModels`.
 2. **Live Symbol & Keyword Parity**: Every registered `OpSpec` declaring `upstream_fn` and `upstream_kwargs` (or `ParamSpec.upstream_kwarg`) must resolve to an exported or `public` symbol in `MacroEconometricModels`, and every declared keyword must appear in that symbol's live `Base.kwarg_decl`.
 3. **Complete Exception Bijection**: All eight concrete subtypes of `MacroEconometricModels.MacroModelError` (`DataValidationError`, `SerializationError`, `SpecificationError`, `ConvergenceError`, `IdentificationError`, `SingularSystemError`, `DSGESolveError`, `StochasticSingularityError`) must map explicitly in `Friedman.map_exception` to deterministic exit codes (`3`, `4`, or `5`) with non-empty `fix_hint` guidance.
-4. **Zero Retired Upstream Symbols**: Source files under `src/` must never invoke retired upstream wrappers or retired keyword spellings while preserving valid constructor keywords (such as `SMC` `n_smc`, `SMC2` `n_smc`/`n_particles`, and `DSGEVAR` `n_particles`).
+4. **Zero Retired Upstream Symbols**: Source files under `src/` must never invoke retired upstream wrappers or retired keyword spellings while preserving valid constructor keywords (such as `HMC`/`NUTS` `burnin`, `SMC` `n_smc`, `SMC2` `n_smc`/`n_particles`, and `DSGEVAR` `n_particles`).
 
 ---
 
@@ -36,7 +36,7 @@
    - No global `Random.seed!`; every stochastic routine consumes `ctx.rng`.
    - No runtime `ENV` mutation (`ENV[...] =`, `delete!(ENV, ...)`, `withenv`).
    - No `Threads.threadid()` indexing or `Main.` coupling.
-   - No `@eval`, `Core.eval`, `Base.eval`, or `Base.invokelatest` (structural DSL specifications run inside the zero-`eval` 3-stage AST sandbox in `src/structural/dsl_sandbox.jl`).
+   - No `@eval`, `Core.eval`, `Base.eval`, or `Base.invokelatest` (structural DSL specifications run inside the zero-`eval` 3-stage AST sandbox in `src/structural/dsl_sandbox.jl` and `src/structural/dsl_allowlist.jl`).
    - No bare `error(...)` or `@assert`; all operational faults throw typed `FrdcError`.
    - No unlocked mutable module globals (`Ref`, `IdDict`, `Set`, `Channel`, `ReentrantLock`, or mutated `Dict`); shared state must be protected by `Base.Lockable` or initialized once via `Base.OncePerProcess`.
    - `BLAS.set_num_threads` is permitted strictly in `src/engine/scheduler.jl` (pinned to `1` once per process and coordinated with `MacroEconometricModels._IN_PARALLEL_REGION`).

@@ -79,7 +79,7 @@ Under default `--format json`, stdout emits **strictly one RFC-8259 JSON object*
   "op": "estimate.multivariate.var",
   "meta": {
     "cli_version": "2.0.0",
-    "mems_version": "2.0.1",
+    "mems_version": "2.1.0",
     "julia_version": "1.13.0",
     "request_id": "req-1",
     "elapsed_ms": 14.2,
@@ -92,7 +92,7 @@ Under default `--format json`, stdout emits **strictly one RFC-8259 JSON object*
       "rng_type": "Xoshiro",
       "n_threads": 4,
       "blas_threads": 1,
-      "package_version": "2.0.1"
+      "package_version": "2.1.0"
     }
   },
   "tables": [
@@ -210,7 +210,7 @@ Automatic patches are emitted across:
 - **Unknown parameters** (`usage/unknown-param`): Levenshtein nearest-neighbor `remove` + `add`.
 - **Missing required parameters** (`usage/missing-required`): `add` with type-appropriate placeholder.
 - **Type mismatches** (`usage/invalid-type`): `replace` with typed placeholder.
-- **Invalid enum choices & pillar names** (`usage/invalid-choice`, `usage/invalid-pillar`, `usage/unknown-preset`, `usage/unknown-solver`, `usage/unknown-estimator`): `replace` with Levenshtein nearest valid choice.
+- **Invalid enum choices & catalog names** (`usage/invalid-choice`, `usage/invalid-pillar`, `usage/unknown-preset`, `usage/unknown-solver`, `usage/unknown-estimator`, `usage/unknown-filter`): `replace` with Levenshtein nearest valid choice (plus targeted estimator option repairs such as `n_warmup` -> `burnin` for `hmc`/`nuts`, `n_particles` -> `n_smc` for `smc`, and `n_smc` -> `n_particles` for `dsge-var`).
 - **`--params` vs CLI flag conflict** (`usage/conflicting-options`): `remove` on `/params/<key>`.
 - **Non-convergence** (`model/convergence`): `replace` on `/max_iter` with `2 * max_iter`.
 
@@ -241,7 +241,7 @@ Automatic patches are emitted across:
 ### Workspace Path Confinement & Serialization Exclusions
 
 - **Path Confinement (`FRDC_DATA_ROOT`)**: When `FRDC_DATA_ROOT` is set, every file read/write resolves through `realpath` on the deepest existing ancestor; escaping via `..` or symlinks fails with `usage/path-denied` (exit `2`).
-- **Non-Serializable Types**: Transient or closure-bearing types (`CompiledEconomy`, `LeontiefModel`, `GhoshModel`, `PlotOutput`, `PartitionedLikelihood`) fail cleanly with `data/not-serializable` (exit `3`) and an actionable `fix_hint` identifying the serializable parent object (e.g. persist `Economy` or `IOData`, or export `PlotOutput` via `plot`).
+- **Non-Serializable Types**: Transient, closure-bearing, or pure-config types (`CompiledEconomy`, `LeontiefModel`, `GhoshModel`, `PlotOutput`, `PartitionedLikelihood`, declarative solver/estimator/filter structs such as `StickyInfo`, `DispersedInfo`, `HMC`, `NUTS`, nonlinear filters, and sub-block primitives such as `TwoStateEmployment` or sovereign cost/lender structs) fail cleanly with `data/not-serializable` (exit `3`) and an actionable `fix_hint` identifying the serializable parent object (e.g. persist `Economy`, `EndogenousPricingBlock`, or `IOData`, pass solver/estimator/filter options declaratively, or export `PlotOutput` via `plot`).
 
 ---
 
@@ -261,5 +261,6 @@ frdc --format text report refs --handle workspace.jld2#var2 --format bibtex
 
 - **`plot`**: Strictly headless rendering through `MacroEconometricModels.plot_result` and atomic `MacroEconometricModels.save_plot` to `.svg`, `.png`, `.pdf`, or `.html`.
   - Use `--describe` to inspect plottability, accepted keyword arguments, formats, themes (`default`, `dark`), and available `views` without writing files.
+  - Use `--var-labels` to supply explicit variable labels (e.g. for `KalmanSmootherResult` state plots; auto-defaults when omitted, and also accepted inside `--batch` entries and DAG `plot` objects).
   - Use `--out <path>` for a single figure, `--batch '[...]'` to render multiple views/formats from one handle load, or global `--save-plot <path>` on any plottable command.
-  - Every rendered plot returns a self-describing `ArtifactPayload` containing `kind = "plot"`, `format`, `path`, `mime_type`, `bytes`, `sha256`, PNG/SVG pixel `dimensions_px`, and structured figure panel metadata (`title`, `subtitle`, `n_panels`, `panels`).
+  - Every rendered plot returns a self-describing `ArtifactPayload` containing `kind = "plot"`, `format`, `path`, `mime_type`, `bytes`, `sha256`, PNG/SVG pixel `dimensions_px`, and structured figure panel metadata (`title`, `subtitle`, `n_panels`, `panels`, plus `var_labels` when applicable).
