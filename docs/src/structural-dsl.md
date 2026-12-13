@@ -192,6 +192,29 @@ Moment-specified priors (`NormalMS`, `BetaMS`, `GammaMS`, `InvGamma1MS`, `InvGam
     - `tpf` (`TemperedParticleFilter`: `n_particles`, `r_star`, `n_mh_steps`, `c_init`, `target_acc`, `max_stages`; requires explicit positive `--measurement-error`)
 - **`structural.smoother`**: Runs the Durbin–Koopman Rauch–Tung–Striebel state and shock smoother on `DSGESolution`, `EstimationProblem`, `Economy`, or `DSGEStateSpace` handles (`--data`, `--observables`, `--measurement-error`, `--theta`, `--solver`). Returned `KalmanSmootherResult` handles render headlessly with `plot` using automatic or explicit `--var-labels`.
 
+### `CompiledEconomy` IR Cache, Homotopy Sweeps, `--scout`, Checkpoints & Optional Distributed Burst
+
+- **`CompiledEconomy` IR Cache (`GLOBAL_COMPILED_CACHE`)**: A `Base.Lockable` 64-entry LRU cache keyed by the structural IR topology SHA-256 (equation/variable/parameter/shock signature + `MEMS_VERSION`, invariant to parameter values). Both `structural.build` (DSL sandbox) and `frdc sweep` reuse compiled `TapeKernel`/`PackedKernel` objects across parameter grids without re-running `compile_economy`.
+- **Homotopy DSGE Sweeps (`frdc sweep`)**: Evaluates parameter grids (`cartesian`, `zip`, or `sobol`) against `--preset`, `--dsl`, or `--handle` while traversing `cartesian` grids in boustrophedon snake order (`--homotopy true`) so each point warm-starts from its neighbor's steady state and commits all point handles atomically in one `save_bundle_batch!` pass (`--save-bundle`).
+- **Scout Mode & Checkpointing (`structural.estimate`)**:
+  - `--scout true`: Runs a fast bounded pilot (`n_draws <= 40`, `burnin <= 10`, `n_particles <= 64`, `n_smc <= 40`), emits progress notifications, and returns compact diagnostics (finite log-likelihood, elapsed time, and recommended production parameters) before committing to full MCMC/SMC runs.
+  - `--checkpoint-to <path>` / `--resume-from <path>`: Atomically saves and resumes confined JLD2 estimation checkpoints so interrupted Bayesian runs restart warm from prior posterior/initial points.
+- **Optional Overwatch-Budgeted `Distributed` L3 Burst (`--parallel`, `--dist-workers`)**:
+  - Supported on `structural.estimate`, `structural.sovereign-moments`, and `structural.asset-pricing` via `--parallel auto|threads|distributed` (default `auto`) and `--dist-workers N`.
+  - `Distributed` is **excluded from `Project.toml` `[deps]`** and stays completely unloaded under `auto` and `threads` (zero cold-start or small-host RAM penalty).
+  - Under `--parallel distributed`, `check_distributed_budget` enforces host CPU and RAM caps (requiring `>= 32 GiB` host RAM or sufficient `FRDC_WORKER_MEM_BUDGET_MB`, otherwise throwing `usage/resource-limit-exceeded` with exit `2` unless `--unsafe-allow-heavy` is set), dynamically loads `Distributed`, and checks for `MacroEconometricModelsDistributedExt` — emitting `env/distributed-unsupported` (exit `6`) on MEMs `2.1.0` and executing across `frdc-engine __dist-worker` processes when MEMs `2.1.1+` is installed.
+
+```bash
+# 1. Fast scout pilot + checkpoint before production estimation
+frdc structural estimate --economy ez_prob.jld2 --estimator rwmh \
+  --scout true --checkpoint-to workspace.jld2#scout_ckpt
+
+# 2. Homotopy DSGE parameter sweep reusing CompiledEconomy IR
+frdc sweep --preset caldara_ez_rbc \
+  --grid '{"beta":[0.985,0.99,0.992,0.995]}' \
+  --homotopy true --save-bundle ez_sweep.jld2
+```
+
 ---
 
 ## [Policy Counterfactuals & Optimal Policy Perturbations](@id structural-policy)

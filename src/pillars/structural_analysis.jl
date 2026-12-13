@@ -7,6 +7,7 @@
 const _SA_SSS_METHODS = ["pruned", "fixed_point"]
 const _SA_LIK_METHODS = ["kalman-gradient", "inversion", "qkf", "ckf", "tpf", "whittle"]
 const _SA_LIN_SOLVERS = ("klein", "gensys", "blanchard_kahn", "bk", "sparse_klein")
+const _SA_PARALLEL_MODES = ["auto", "threads", "distributed"]
 
 function _sa_p(name::Symbol, type::Symbol = :string; required::Bool = false, default = nothing, choices = nothing, desc::String = "", uk::Union{Nothing,Symbol} = nothing)::ParamSpec
     return ParamSpec(name; type = type, required = required, default = default, choices = choices, description = desc, upstream_kwarg = uk)
@@ -205,6 +206,7 @@ function _handle_structural_stochastic_steady_state(params::Dict{Symbol,Any}, ct
 end
 
 function _handle_structural_asset_pricing(params::Dict{Symbol,Any}, ctx::ExecutionContext)
+    resolve_parallel_mode(params[:parallel], params[:dist_workers], ctx)
     obj = load_handle(params[:handle]; ctx = ctx)
     params[:annualization] >= 1 || _sa_err("usage/invalid-type", "Parameter '--annualization' must be >= 1.", "annualization"; got = string(params[:annualization]))
     params[:n_gh] >= 1 || _sa_err("usage/invalid-type", "Parameter '--n-gh' must be >= 1.", "n_gh"; got = string(params[:n_gh]))
@@ -436,6 +438,7 @@ function _handle_structural_smoother(params::Dict{Symbol,Any}, ctx::ExecutionCon
 end
 
 function _handle_structural_sovereign_moments(params::Dict{Symbol,Any}, ctx::ExecutionContext)
+    resolve_parallel_mode(params[:parallel], params[:dist_workers], ctx)
     obj = load_handle(params[:handle]; ctx = ctx)
     obj isa MEM.SovereignDefaultSolution || _sa_err(
         "spec/wrong-handle-type",
@@ -527,6 +530,8 @@ function register_structural_analysis_ops!()::Nothing
             _sa_p(:burnin, :int; default = 500, desc = "Initial simulation burn-in periods to discard.", uk = :burnin),
             _sa_p(:order, :int; default = 3, desc = "Perturbation order used when --handle is an Economy.", uk = :order),
             _sa_p(:steady_state, :handle; desc = "Optional precomputed steady-state handle when --handle is an Economy.", uk = :ss),
+            _sa_p(:parallel, :symbol; default = :auto, choices = _SA_PARALLEL_MODES, desc = "Parallel execution backend (auto, threads, distributed)."),
+            _sa_p(:dist_workers, :int; default = 0, desc = "Distributed worker count when --parallel distributed (0 = auto)."),
         ], :asset_pricing_moments,
         [:sdf, :risk_free, :equity_return, :consumption_growth, :dividend_growth, :inflation,
          :leverage, :maturities, :annualization, :n_gh, :n_periods, :burnin, :order, :ss, :rng],
@@ -586,6 +591,8 @@ function register_structural_analysis_ops!()::Nothing
             _sa_p(:t_sim, :int; default = 20_000, desc = "Post-burn-in simulated periods per path (forwarded as T_sim).", uk = :T_sim),
             _sa_p(:burnin, :int; default = 1_000, desc = "Burn-in periods discarded per simulation path.", uk = :burnin),
             _sa_p(:n_paths, :int; default = 4, desc = "Number of independent simulation paths.", uk = :n_paths),
+            _sa_p(:parallel, :symbol; default = :auto, choices = _SA_PARALLEL_MODES, desc = "Parallel execution backend (auto, threads, distributed)."),
+            _sa_p(:dist_workers, :int; default = 0, desc = "Distributed worker count when --parallel distributed (0 = auto)."),
         ], :sovereign_moments, [:T_sim, :burnin, :n_paths, :rng, :seed],
         ["structural", "sovereign", "moments", "default"])
 

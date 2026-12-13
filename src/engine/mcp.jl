@@ -83,7 +83,7 @@ function _mcp_handle_tool()::Dict{String,Any}
         Dict{String,Any}(
             "action" => Dict{String,Any}(
                 "type" => "string",
-                "enum" => ["info", "keys", "show", "manifest", "diff-manifests", "reproduce", "export-script"],
+                "enum" => ["info", "keys", "show", "manifest", "diff-manifests", "reproduce", "export-script", "compare"],
             ),
             "params" => Dict{String,Any}("type" => "object", "description" => "Action parameters (e.g. handle path)."),
         );
@@ -101,6 +101,62 @@ function _mcp_schema_tool()::Dict{String,Any}
             "search" => Dict{String,Any}("type" => "string"),
             "pillars" => Dict{String,Any}("type" => "string"),
         ),
+    )
+end
+
+function _mcp_job_tool()::Dict{String,Any}
+    return _mcp_tool_def(
+        "frdc_job",
+        "Submit, inspect, wait on, retrieve results from, cancel, or list detached Overwatch async jobs.",
+        Dict{String,Any}(
+            "action" => Dict{String,Any}(
+                "type" => "string",
+                "enum" => ["submit", "status", "wait", "result", "cancel", "list"],
+                "description" => "Async job lifecycle action.",
+            ),
+            "job_id" => Dict{String,Any}("type" => "string", "description" => "Target job ID."),
+            "job_ids" => Dict{String,Any}("type" => "array", "items" => Dict{String,Any}("type" => "string")),
+            "op" => Dict{String,Any}("type" => "string", "description" => "Canonical operation ID for submit."),
+            "params" => Dict{String,Any}("type" => "object", "description" => "Operation or action parameters."),
+            "argv" => Dict{String,Any}("type" => "array", "items" => Dict{String,Any}("type" => "string")),
+            "mode" => Dict{String,Any}("type" => "string", "enum" => ["all", "any"]),
+            "timeout_ms" => Dict{String,Any}("type" => "integer"),
+            "emit_result" => Dict{String,Any}("type" => "boolean"),
+            "status" => Dict{String,Any}("type" => "string"),
+            "agent_id" => Dict{String,Any}("type" => "string"),
+            "limit" => Dict{String,Any}("type" => "integer"),
+            "reason" => Dict{String,Any}("type" => "string"),
+            "socket" => Dict{String,Any}("type" => "string"),
+        );
+        required = String["action"],
+    )
+end
+
+function _mcp_sweep_tool()::Dict{String,Any}
+    return _mcp_tool_def(
+        "frdc_sweep",
+        "Run a multi-point parameter sweep (Cartesian, zip, or Sobol) with homotopy warm-starting, compiled IR caching, and atomic bundle export.",
+        Dict{String,Any}(
+            "preset" => Dict{String,Any}("type" => "string"),
+            "dsl" => Dict{String,Any}("type" => "string"),
+            "handle" => Dict{String,Any}("type" => "string"),
+            "op" => Dict{String,Any}("type" => "string"),
+            "base_params" => Dict{String,Any}("type" => "object"),
+            "grid" => Dict{String,Any}("type" => "object", "description" => "Parameter grid values or {min,max,steps} specs."),
+            "grid_mode" => Dict{String,Any}("type" => "string", "enum" => ["cartesian", "zip", "sobol"]),
+            "metrics" => Dict{String,Any}("type" => "array", "items" => Dict{String,Any}("type" => "string")),
+            "solve_order" => Dict{String,Any}("type" => "integer"),
+            "homotopy" => Dict{String,Any}("type" => "boolean"),
+            "save_bundle" => Dict{String,Any}("type" => "string"),
+            "shard" => Dict{String,Any}("type" => "string", "enum" => ["auto", "local", "broker"]),
+            "max_points" => Dict{String,Any}("type" => "integer"),
+            "seed" => Dict{String,Any}("type" => "integer"),
+            "format" => Dict{String,Any}("type" => "string", "enum" => ["json", "ndjson", "csv", "text", "latex", "html"]),
+            "max_output_bytes" => Dict{String,Any}("type" => "integer"),
+            "unsafe_allow_heavy" => Dict{String,Any}("type" => "boolean"),
+            "agent_id" => Dict{String,Any}("type" => "string"),
+        );
+        required = String["grid"],
     )
 end
 
@@ -157,13 +213,14 @@ end
 
 Construct the MCP `tools/list` catalog according to composable `--mode` and
 `--pillars` scoping:
-- `:all` with all 11 pillars enabled: 16 tools (5 control + 11 pillar routers).
-- `:all` with a scoped subset of pillars (e.g. `--pillars structural`): 3 control tools
-  (`frdc_discover`, `frdc_run_dag`, `frdc_handle`) + 1 router per enabled pillar (4 tools
-  for a single pillar).
-- `:minimal`: 4 tools (`frdc_discover`, `frdc_exec`, `frdc_run_dag`, `frdc_handle`).
-- `:flat`: direct leaf tools filtered by `pillar_mask` and `ops_filter`, enforcing a hard
-  cap of `<= 64` tools (`FrdcError("usage/mcp-flat-cap", ...)` if exceeded).
+- `:all` with all 11 pillars enabled: 18 tools (7 control + 11 pillar routers).
+- `:all` with a scoped subset of pillars (e.g. `--pillars structural`): 5 core control tools
+  (`frdc_discover`, `frdc_run_dag`, `frdc_handle`, `frdc_job`, `frdc_sweep`) + 1 router per
+  enabled pillar (6 tools for a single pillar).
+- `:minimal`: 6 tools (`frdc_discover`, `frdc_exec`, `frdc_run_dag`, `frdc_handle`,
+  `frdc_job`, `frdc_sweep`).
+- `:flat`: 5 core control tools + direct leaf tools filtered by `pillar_mask` and `ops_filter`,
+  enforcing a hard cap of `<= 64` tools (`FrdcError("usage/mcp-flat-cap", ...)` if exceeded).
 """
 function build_mcp_tools(;
     mode::Symbol = :all,
@@ -190,6 +247,8 @@ function build_mcp_tools(;
             _mcp_exec_tool(),
             _mcp_run_dag_tool(),
             _mcp_handle_tool(),
+            _mcp_job_tool(),
+            _mcp_sweep_tool(),
         ]
     elseif mode == :all
         enabled = mask_to_pillars(pillar_mask)
@@ -200,10 +259,14 @@ function build_mcp_tools(;
             push!(tools, _mcp_run_dag_tool())
             push!(tools, _mcp_handle_tool())
             push!(tools, _mcp_schema_tool())
+            push!(tools, _mcp_job_tool())
+            push!(tools, _mcp_sweep_tool())
         else
             push!(tools, _mcp_discover_tool())
             push!(tools, _mcp_run_dag_tool())
             push!(tools, _mcp_handle_tool())
+            push!(tools, _mcp_job_tool())
+            push!(tools, _mcp_sweep_tool())
         end
         for p in enabled
             push!(tools, _mcp_pillar_router_tool(p))
@@ -215,6 +278,8 @@ function build_mcp_tools(;
             _mcp_discover_tool(),
             _mcp_run_dag_tool(),
             _mcp_handle_tool(),
+            _mcp_job_tool(),
+            _mcp_sweep_tool(),
         ]
         seen = Set{String}(String[t["name"] for t in tools])
         cand_ops = ops === nothing ? list_ops(; pillar_mask = pillar_mask) : OpSpec[o for o in ops]
@@ -346,6 +411,35 @@ function _execute_mcp_tool_call(
         op_id = startswith(act, "handle.") ? act : ("handle." * act)
         raw_p = get(args, "params", Dict{String,Any}())
         envelope = execute_op(op_id, raw_p isa AbstractDict ? raw_p : Dict{String,Any}(), ctx)
+        return _mcp_tool_content(render_output(envelope, ctx); is_error = (envelope.status == "error"))
+    elseif tool_name == "frdc_job"
+        act = lowercase(strip(String(get(args, "action", ""))))
+        op_id = startswith(act, "job.") ? act : ("job." * act)
+        job_p = Dict{String,Any}()
+        if act != "submit" && get(args, "params", nothing) isa AbstractDict
+            for (k, v) in pairs(args["params"])
+                job_p[string(k)] = v
+            end
+        end
+        for (k, v) in pairs(args)
+            ks = string(k)
+            (ks in ("action", "format", "seed", "max_output_bytes", "unsafe_allow_heavy")) && continue
+            (act != "submit" && ks == "params") && continue
+            job_p[ks] = v
+        end
+        envelope = execute_op(op_id, job_p, ctx)
+        return _mcp_tool_content(render_output(envelope, ctx); is_error = (envelope.status == "error"))
+    elseif tool_name == "frdc_sweep"
+        sweep_p = Dict{String,Any}()
+        for (k, v) in pairs(args)
+            ks = string(k)
+            (ks in ("format", "seed", "max_output_bytes", "unsafe_allow_heavy", "agent_id", "save", "save_plot")) && continue
+            sweep_p[ks] = v
+        end
+        envelope = execute_op(
+            "sweep", sweep_p, ctx;
+            save = get(args, "save", nothing), save_plot = get(args, "save_plot", nothing),
+        )
         return _mcp_tool_content(render_output(envelope, ctx); is_error = (envelope.status == "error"))
     end
 

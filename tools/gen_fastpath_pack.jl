@@ -199,7 +199,15 @@ function _build_catalog()::Dict{String,Any}
         mode = :all,
         pillar_mask = Friedman.PILLAR_ALL_MASK,
     )
-    expected_control = ("frdc_discover", "frdc_exec", "frdc_run_dag", "frdc_handle", "frdc_schema")
+    expected_control = (
+        "frdc_discover",
+        "frdc_exec",
+        "frdc_run_dag",
+        "frdc_handle",
+        "frdc_schema",
+        "frdc_job",
+        "frdc_sweep",
+    )
     expected_pillars = Tuple("frdc_" * string(p) for p in Friedman.PILLAR_ORDER)
 
     control_set = Set{String}(expected_control)

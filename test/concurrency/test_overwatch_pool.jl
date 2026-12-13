@@ -103,15 +103,15 @@ function _ow_extract_worker_pids(ping::AbstractDict; ready_only::Bool = false)::
         p > 0 || continue
         if ready_only
             rss = Float64(get(w, "rss_mb", 0.0))
-            st = lowercase(string(get(w, "state", "ready")))
-            (rss > 10.0 && st != "dead" && st != "empty") || continue
+            st = lowercase(string(get(w, "state", "")))
+            (rss > 10.0 && st == "ready") || continue
         end
         push!(pids, p)
     end
     return pids
 end
 
-function _ow_wait_pool_ready(sock_path::AbstractString; timeout_s::Float64 = 45.0)::Union{Nothing,Dict{String,Any}}
+function _ow_wait_pool_ready(sock_path::AbstractString; timeout_s::Float64 = 90.0)::Union{Nothing,Dict{String,Any}}
     deadline = time() + timeout_s
     while time() < deadline
         p = try Friedman.daemon_ping(sock_path) catch; nothing end
@@ -418,7 +418,7 @@ end
                     @test hello_res.frame.msg_type === Friedman.MSG_HELLO_ACK
                     @test hello_res.body["ok"] === true && hello_res.body["overwatch"] === true && Int64(hello_res.body["pack_crc32"]) != 0
 
-                    ready_ping = _ow_wait_pool_ready(sock_path; timeout_s = 45.0)
+                    ready_ping = _ow_wait_pool_ready(sock_path; timeout_s = 90.0)
                     @test ready_ping !== nothing
                     @test ready_ping["overwatch"] === true && !isempty(_ow_extract_worker_pids(ready_ping; ready_only = true))
                     tracked_pids = _ow_extract_worker_pids(ready_ping)

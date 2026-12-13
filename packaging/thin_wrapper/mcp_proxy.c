@@ -579,6 +579,8 @@ static void mcp_handle_tools_list(mcp_state_t *st, yyjson_val *id_val) {
         mcp_add_control_tool(doc, tools_arr, pack, "frdc_exec");
         mcp_add_control_tool(doc, tools_arr, pack, "frdc_run_dag");
         mcp_add_control_tool(doc, tools_arr, pack, "frdc_handle");
+        mcp_add_control_tool(doc, tools_arr, pack, "frdc_job");
+        mcp_add_control_tool(doc, tools_arr, pack, "frdc_sweep");
     } else if (opts->mode == FRDC_MCP_MODE_ALL) {
         int all_domain = ((opts->pillar_mask & FRDC_PILLAR_DOMAIN_MASK) == FRDC_PILLAR_DOMAIN_MASK);
         if (all_domain) {
@@ -587,10 +589,14 @@ static void mcp_handle_tools_list(mcp_state_t *st, yyjson_val *id_val) {
             mcp_add_control_tool(doc, tools_arr, pack, "frdc_run_dag");
             mcp_add_control_tool(doc, tools_arr, pack, "frdc_handle");
             mcp_add_control_tool(doc, tools_arr, pack, "frdc_schema");
+            mcp_add_control_tool(doc, tools_arr, pack, "frdc_job");
+            mcp_add_control_tool(doc, tools_arr, pack, "frdc_sweep");
         } else {
             mcp_add_control_tool(doc, tools_arr, pack, "frdc_discover");
             mcp_add_control_tool(doc, tools_arr, pack, "frdc_run_dag");
             mcp_add_control_tool(doc, tools_arr, pack, "frdc_handle");
+            mcp_add_control_tool(doc, tools_arr, pack, "frdc_job");
+            mcp_add_control_tool(doc, tools_arr, pack, "frdc_sweep");
         }
 
         for (size_t i = 0; i < FRDC_DOMAIN_PILLAR_COUNT; i++) {
@@ -607,16 +613,20 @@ static void mcp_handle_tools_list(mcp_state_t *st, yyjson_val *id_val) {
             }
         }
     } else {
-        /* FRDC_MCP_MODE_FLAT: 3 control tools + filtered leaf ops, hard cap <= 64 */
+        /* FRDC_MCP_MODE_FLAT: 5 control tools + filtered leaf ops, hard cap <= 64 */
         mcp_add_control_tool(doc, tools_arr, pack, "frdc_discover");
         mcp_add_control_tool(doc, tools_arr, pack, "frdc_run_dag");
         mcp_add_control_tool(doc, tools_arr, pack, "frdc_handle");
+        mcp_add_control_tool(doc, tools_arr, pack, "frdc_job");
+        mcp_add_control_tool(doc, tools_arr, pack, "frdc_sweep");
 
         char seen_names[FRDC_MCP_FLAT_CAP][128];
         size_t seen_count = 0;
         snprintf(seen_names[seen_count++], sizeof(seen_names[0]), "frdc_discover");
         snprintf(seen_names[seen_count++], sizeof(seen_names[0]), "frdc_run_dag");
         snprintf(seen_names[seen_count++], sizeof(seen_names[0]), "frdc_handle");
+        snprintf(seen_names[seen_count++], sizeof(seen_names[0]), "frdc_job");
+        snprintf(seen_names[seen_count++], sizeof(seen_names[0]), "frdc_sweep");
 
         size_t idx = 0;
         size_t max = 0;
@@ -1385,6 +1395,47 @@ static void mcp_dispatch_ipc_frame(
         return;
     }
 
+    if (hdr->msg_type == FRDIPC_MSG_REJECTED) {
+        mcp_slot_t *slot = mcp_slot_find_by_req_id(st, hdr->req_id);
+        if (!slot) return;
+        bool should_emit = slot->has_id && !st->stdout_broken && !st->cancelling_shutdown;
+        if (should_emit) {
+            const char *code_s = "env/queue-full";
+            const char *msg_s = "Request rejected by Overwatch broker.";
+            const char *hint_s = "Retry after backoff or adjust resource budgets.";
+            yyjson_doc *rdoc = (payload && hdr->payload_len > 0U)
+                ? yyjson_read((const char *)payload, (size_t)hdr->payload_len, 0) : NULL;
+            yyjson_val *rroot = rdoc ? yyjson_doc_get_root(rdoc) : NULL;
+            if (rroot && yyjson_is_obj(rroot)) {
+                yyjson_val *vc = yyjson_obj_get(rroot, "code");
+                yyjson_val *vm = yyjson_obj_get(rroot, "message");
+                yyjson_val *vh = yyjson_obj_get(rroot, "fix_hint");
+                if (vc && yyjson_is_str(vc)) code_s = yyjson_get_str(vc);
+                if (vm && yyjson_is_str(vm)) msg_s = yyjson_get_str(vm);
+                if (vh && yyjson_is_str(vh)) hint_s = yyjson_get_str(vh);
+            }
+            mcp_emit_slot_error(st, slot, -32000, msg_s, code_s, hint_s);
+            if (rdoc) yyjson_doc_free(rdoc);
+        }
+        mcp_slot_release(st, slot);
+        return;
+    }
+
+    if (hdr->msg_type == FRDIPC_MSG_JOB_ACCEPTED) {
+        mcp_slot_t *slot = mcp_slot_find_by_req_id(st, hdr->req_id);
+        if (!slot) return;
+        bool should_emit = slot->has_id && !st->stdout_broken && !st->cancelling_shutdown;
+        if (should_emit && payload && hdr->payload_len > 0U) {
+            yyjson_doc *id_doc = (slot->jsonrpc_id && slot->jsonrpc_id[0] != '\0')
+                ? yyjson_read(slot->jsonrpc_id, strlen(slot->jsonrpc_id), 0) : NULL;
+            yyjson_val *id_val = id_doc ? yyjson_doc_get_root(id_doc) : NULL;
+            mcp_emit_tool_text(st, id_val, (const char *)payload, (size_t)hdr->payload_len, false);
+            if (id_doc) yyjson_doc_free(id_doc);
+        }
+        mcp_slot_release(st, slot);
+        return;
+    }
+
     /* FRDIPC_MSG_PONG (e.g. CANCEL_REQ acknowledgement) and other frames are ignored */
 }
 
@@ -1394,15 +1445,24 @@ static int mcp_process_ipc_rx(mcp_state_t *st) {
         frdc_ipc_frame_t hdr;
         memset(&hdr, 0, sizeof(hdr));
         char err_buf[128];
-        if (frdc_ipc_decode_header(raw_hdr, &hdr, err_buf, sizeof(err_buf)) != 0) {
+        size_t hdr_size = (size_t)FRDIPC_HEADER_SIZE;
+        if (raw_hdr[4] == (uint8_t)FRDIPC_VERSION_3) {
+            if (st->ipc_rx.len < FRDIPC_HEADER_V3_SIZE) {
+                break;
+            }
+            hdr_size = (size_t)FRDIPC_HEADER_V3_SIZE;
+            if (frdc_ipc_decode_header_v3(raw_hdr, &hdr, err_buf, sizeof(err_buf)) != 0) {
+                return -1;
+            }
+        } else if (frdc_ipc_decode_header(raw_hdr, &hdr, err_buf, sizeof(err_buf)) != 0) {
             return -1;
         }
-        size_t total = (size_t)FRDIPC_HEADER_SIZE + (size_t)hdr.payload_len;
+        size_t total = hdr_size + (size_t)hdr.payload_len;
         if (st->ipc_rx.len < total) {
             break;
         }
         const uint8_t *payload = (hdr.payload_len > 0)
-            ? (raw_hdr + FRDIPC_HEADER_SIZE)
+            ? (raw_hdr + hdr_size)
             : NULL;
         mcp_dispatch_ipc_frame(st, &hdr, payload);
         mcp_buf_consume(&st->ipc_rx, total);
@@ -1476,6 +1536,14 @@ static void mcp_forward_compute_call(
         const char *data_root = getenv("FRDC_DATA_ROOT");
         if (data_root && data_root[0] != '\0') {
             yyjson_mut_obj_add_str(wdoc, wroot, "data_root", data_root);
+        }
+        if (st->has_sock_path && st->sock_path[0] != '\0') {
+            yyjson_mut_val *env_obj = yyjson_mut_obj(wdoc);
+            yyjson_mut_obj_add_str(wdoc, env_obj, "FRDC_SOCKET", st->sock_path);
+            if (data_root && data_root[0] != '\0') {
+                yyjson_mut_obj_add_str(wdoc, env_obj, "FRDC_DATA_ROOT", data_root);
+            }
+            yyjson_mut_obj_add_val(wdoc, wroot, "env", env_obj);
         }
 
         char agent_buf[64];

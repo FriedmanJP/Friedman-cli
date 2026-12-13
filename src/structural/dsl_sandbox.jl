@@ -218,6 +218,26 @@ function _dsl_eval_call(ex::Expr, scope::_DslScope, state::_DslEvalState)
         end
     end
     _dsl_check_alloc_bounds(fn, pos)
+    if fn === MEM.compile && isempty(kws) && length(pos) == 1 && (pos[1] isa MEM.Economy || pos[1] isa MEM.EconomyIR)
+        return compiled_cache_get_or_compile(pos[1])
+    elseif fn === MEM.Economy
+        c_idx = findlast(p -> p.first === :compile_now, kws)
+        if c_idx !== nothing && kws[c_idx].second === true
+            kws_noc = Pair{Symbol,Any}[(p.first === :compile_now ? (:compile_now => false) : p) for p in kws]
+            econ = fn(pos...; kws_noc...)
+            if econ isa MEM.Economy
+                ce = compiled_cache_get_or_compile(econ.ir)
+                return MEM.Economy(econ.name, econ.blocks, econ.ir, ce)
+            end
+            return econ
+        end
+    elseif fn === MEM.update_params && length(pos) >= 1 && pos[1] isa MEM.Economy
+        if length(pos) == 2 && pos[2] isa AbstractDict && isempty(kws)
+            return _update_economy_params_cached(pos[1], Dict{Symbol,Float64}(Symbol(k) => Float64(v) for (k, v) in pairs(pos[2])))
+        elseif length(pos) == 1 && !isempty(kws)
+            return _update_economy_params_cached(pos[1], Dict{Symbol,Float64}(k => Float64(v) for (k, v) in kws))
+        end
+    end
     return isempty(kws) ? fn(pos...) : fn(pos...; kws...)
 end
 

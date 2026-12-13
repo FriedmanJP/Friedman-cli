@@ -399,7 +399,7 @@ end
     end
 
     @testset "2. Live serve_mcp: topologies, frdc_discover search, out-of-order multiplexing & pillar denial" begin
-        @testset "2a. --mode all --pillars all (16 tools), frdc_discover & 12-way out-of-order multiplexing" begin
+        @testset "2a. --mode all --pillars all (18 tools), frdc_discover & 12-way out-of-order multiplexing" begin
             _dm_run_mcp_session(; mode = :all, pillar_mask = Friedman.PILLAR_ALL_MASK) do in_pipe, out_pipe
                 hs = _dm_mcp_handshake!(in_pipe, out_pipe)
                 @test hs.init["jsonrpc"] == "2.0"
@@ -413,10 +413,11 @@ end
 
                 @test hs.list["id"] == 3
                 tools = hs.list["result"]["tools"]
-                @test length(tools) == 16
+                @test length(tools) == 18
                 tool_names = Set(String[String(t["name"]) for t in tools])
                 for req_t in (
                     "frdc_discover", "frdc_exec", "frdc_run_dag", "frdc_handle", "frdc_schema",
+                    "frdc_job", "frdc_sweep",
                     "frdc_core", "frdc_math", "frdc_data", "frdc_timeseries", "frdc_multivariate",
                     "frdc_regression", "frdc_teststat", "frdc_structural", "frdc_io",
                     "frdc_reporting", "frdc_plotting",
@@ -499,16 +500,16 @@ end
             end
         end
 
-        @testset "2b. --mode all --pillars structural (exact 4 tools) & least-privilege pillar denial" begin
+        @testset "2b. --mode all --pillars structural (exact 6 tools) & least-privilege pillar denial" begin
             _dm_run_mcp_session(; mode = :all, pillar_mask = Friedman.parse_pillar_mask("structural")) do in_pipe, out_pipe
                 hs = _dm_mcp_handshake!(in_pipe, out_pipe)
                 @test hs.init["result"]["protocolVersion"] == "2024-11-05"
                 @test isempty(hs.ping["result"])
 
                 tools = hs.list["result"]["tools"]
-                @test length(tools) == 4
+                @test length(tools) == 6
                 @test Set(String[String(t["name"]) for t in tools]) ==
-                      Set(["frdc_discover", "frdc_run_dag", "frdc_handle", "frdc_structural"])
+                      Set(["frdc_discover", "frdc_run_dag", "frdc_handle", "frdc_job", "frdc_sweep", "frdc_structural"])
 
                 # Attempt 1: disabled pillar router frdc_io
                 io_args = Dict{String,Any}("op" => "io.leontief", "params" => Dict{String,Any}("handle" => ":wiot"))
@@ -549,25 +550,25 @@ end
             end
         end
 
-        @testset "2c. --mode all --pillars data,multivariate,teststat,plotting (exact 7 tools)" begin
+        @testset "2c. --mode all --pillars data,multivariate,teststat,plotting (exact 9 tools)" begin
             _dm_run_mcp_session(; mode = :all, pillar_mask = Friedman.parse_pillar_mask("data,multivariate,teststat,plotting")) do in_pipe, out_pipe
                 hs = _dm_mcp_handshake!(in_pipe, out_pipe)
                 tools = hs.list["result"]["tools"]
-                @test length(tools) == 7
+                @test length(tools) == 9
                 @test Set(String[String(t["name"]) for t in tools]) == Set([
-                    "frdc_discover", "frdc_run_dag", "frdc_handle",
+                    "frdc_discover", "frdc_run_dag", "frdc_handle", "frdc_job", "frdc_sweep",
                     "frdc_data", "frdc_multivariate", "frdc_teststat", "frdc_plotting",
                 ])
             end
         end
 
-        @testset "2d. --mode minimal (exact 4 tools)" begin
+        @testset "2d. --mode minimal (exact 6 tools)" begin
             _dm_run_mcp_session(; mode = :minimal, pillar_mask = Friedman.PILLAR_ALL_MASK) do in_pipe, out_pipe
                 hs = _dm_mcp_handshake!(in_pipe, out_pipe)
                 tools = hs.list["result"]["tools"]
-                @test length(tools) == 4
+                @test length(tools) == 6
                 @test Set(String[String(t["name"]) for t in tools]) ==
-                      Set(["frdc_discover", "frdc_exec", "frdc_run_dag", "frdc_handle"])
+                      Set(["frdc_discover", "frdc_exec", "frdc_run_dag", "frdc_handle", "frdc_job", "frdc_sweep"])
             end
         end
 
@@ -580,6 +581,8 @@ end
                 @test "frdc_discover" in tnames
                 @test "frdc_run_dag" in tnames
                 @test "frdc_handle" in tnames
+                @test "frdc_job" in tnames
+                @test "frdc_sweep" in tnames
                 @test "frdc_io_leontief" in tnames
                 @test "frdc_io_ghosh" in tnames
                 for t in tools

@@ -5,6 +5,7 @@
 # Licensed under GPL-3.0-only. See LICENSE for details.
 
 using Test
+using TOML
 
 const _MAX_FILE_LOC = 800
 
@@ -109,11 +110,57 @@ function _is_symbol_mutated(sym::Symbol, all_code::String)::Bool
     return occursin(rx_set, all_code) || occursin(rx_fn, all_code)
 end
 
-function _lint_src_concurrency_hygiene(
-    rel::String,
-    raw::String;
-    all_src_code::String = _strip_code(raw),
-)::Vector{String}
+function _unwrap_single_block(ex)
+    while ex isa Expr && ex.head === :block
+        exprs = Any[a for a in ex.args if !(a isa LineNumberNode)]
+        length(exprs) == 1 || break
+        ex = exprs[1]
+    end
+    return ex
+end
+
+function _is_sys_iswindows(ex)::Bool
+    e = _unwrap_single_block(ex)
+    e isa Expr && e.head === :call && length(e.args) == 1 || return false
+    c = e.args[1]
+    return c isa Expr && c.head === :. && length(c.args) == 2 && c.args[1] === :Sys && c.args[2] == QuoteNode(:iswindows)
+end
+
+_cond_implies_windows(ex)::Bool = (e = _unwrap_single_block(ex); _is_sys_iswindows(e) || (e isa Expr && e.head === :&& && length(e.args) == 2 && (_cond_implies_windows(e.args[1]) || _cond_implies_windows(e.args[2]))))
+_cond_implies_not_windows(ex)::Bool = (e = _unwrap_single_block(ex); e isa Expr && e.head === :call && length(e.args) == 2 && e.args[1] === :! && _is_sys_iswindows(e.args[2]))
+
+function _lint_stdcall_guard!(hits::Vector{String}, rel::String, ast)::Nothing
+    function _walk(ex, in_win::Bool, in_static::Bool)
+        ex isa Expr || return
+        if ex.head === :macrocall && !isempty(ex.args) && ex.args[1] === Symbol("@static")
+            for a in ex.args[2:end]; a isa LineNumberNode || _walk(a, in_win, true); end
+            return
+        elseif in_static && ex.head in (:if, :elseif) && length(ex.args) >= 2
+            cond, then_b = ex.args[1], ex.args[2]
+            _walk(cond, in_win, false)
+            is_win, is_not_win = _cond_implies_windows(cond), _cond_implies_not_windows(cond)
+            _walk(then_b, is_win ? true : in_win, false)
+            if length(ex.args) >= 3
+                alt = ex.args[3]
+                is_elif = alt isa Expr && alt.head === :elseif
+                _walk(alt, (!is_elif && is_not_win) ? true : in_win, is_elif)
+            end
+            return
+        elseif in_static && ex.head === :&& && length(ex.args) == 2 && _cond_implies_windows(ex.args[1])
+            _walk(ex.args[1], in_win, false); _walk(ex.args[2], true, false); return
+        elseif !in_win && ((ex.head === :call && !isempty(ex.args) && ex.args[1] === :ccall) || (ex.head === :macrocall && !isempty(ex.args) && ex.args[1] === Symbol("@ccall")))
+            any(a -> a === :stdcall, ex.args[2:end]) && push!(hits, "$(rel) [CH-11]: unguarded stdcall ccall outside @static if Sys.iswindows()")
+        end
+        for a in ex.args; _walk(a, in_win, false); end
+    end
+    _walk(ast, false, false)
+    return nothing
+end
+
+_lint_no_distributed_dep(proj::AbstractDict)::Vector{String} =
+    (deps = get(proj, "deps", nothing); (deps isa AbstractDict && haskey(deps, "Distributed")) ? String["Project.toml [CH-12]: [deps] must not contain \"Distributed\""] : String[])
+
+function _lint_src_concurrency_hygiene(rel::String, raw::String; all_src_code::String = _strip_code(raw))::Vector{String}
     hits = String[]
     code = _strip_code(raw)
 
@@ -134,18 +181,11 @@ function _lint_src_concurrency_hygiene(
     )
 
     for (rule_id, rx, desc) in token_rules
-        if occursin(rx, code)
-            push!(hits, "$(rel) [$(rule_id)]: $(desc)")
-        end
+        occursin(rx, code) && push!(hits, "$(rel) [$(rule_id)]: $(desc)")
     end
-
     if rel != "src/engine/scheduler.jl"
-        if occursin(r"\bBLAS\.set_num_threads\b", code)
-            push!(hits, "$(rel) [CH-05]: BLAS.set_num_threads permitted only in src/engine/scheduler.jl")
-        end
-        if occursin(r"\bFFTW\.set_num_threads\b", code)
-            push!(hits, "$(rel) [CH-05]: FFTW.set_num_threads forbidden outside scheduler")
-        end
+        occursin(r"\bBLAS\.set_num_threads\b", code) && push!(hits, "$(rel) [CH-05]: BLAS.set_num_threads permitted only in src/engine/scheduler.jl")
+        occursin(r"\bFFTW\.set_num_threads\b", code) && push!(hits, "$(rel) [CH-05]: FFTW.set_num_threads forbidden outside scheduler")
     end
 
     # AST check for unlocked module-level Ref/Dict/Set/Channel globals
@@ -184,6 +224,7 @@ function _lint_src_concurrency_hygiene(
         end
     end
     _walk_top(ast)
+    _lint_stdcall_guard!(hits, rel, ast)
 
     return hits
 end
@@ -260,7 +301,12 @@ end
         @test isempty(oversize)
     end
 
-    @testset "3.4 Negative-injection self-tests" begin
+    @testset "3.4 Project.toml [deps] must not contain Distributed" begin
+        proj = TOML.parsefile(joinpath(root, "Project.toml"))
+        @test isempty(_lint_no_distributed_dep(proj))
+    end
+
+    @testset "3.5 Negative-injection self-tests" begin
         bad_snippets = (
             ("src/fake.jl", "redirect_stdout(devnull) do; end\n"),
             ("src/fake.jl", "redirect_stderr(devnull) do; end\n"),
@@ -275,10 +321,17 @@ end
             ("src/fake.jl", "BLAS.set_num_threads(1)\n"),
             ("src/fake.jl", "const BAD_REF = Ref(0)\n"),
             ("src/fake.jl", "const BAD_DICT = Dict{String,Any}()\n"),
+            ("src/fake.jl", "ccall((:Foo, \"kernel32\"), stdcall, Cint, ())\n"),
+            ("src/fake.jl", "if Sys.iswindows()\n    ccall((:Foo, \"kernel32\"), stdcall, Cint, ())\nend\n"),
+            ("src/fake.jl", "@static if Sys.iswindows()\n    nothing\nelse\n    ccall((:Foo, \"kernel32\"), stdcall, Cint, ())\nend\n"),
         )
         for (rel, snippet) in bad_snippets
             @test !isempty(_lint_src_concurrency_hygiene(rel, snippet))
         end
+
+        ok_win_stdcall = "@static if Sys.islinux()\n    nothing\nelseif Sys.iswindows()\n    ccall((:Foo, \"kernel32\"), stdcall, Cint, ())\nend\n"
+        @test isempty(_lint_src_concurrency_hygiene("src/fake.jl", ok_win_stdcall))
+        @test !isempty(_lint_no_distributed_dep(Dict{String,Any}("deps" => Dict{String,Any}("Distributed" => "8ba89e20-285c-5b6f-9357-94700520ee1b"))))
 
         # Verify immutable literal const Dict is permitted when unmutated, but rejected if mutated
         lit_dict = "const _OK_MAP = Dict{Symbol,Int}(:a => 1, :b => 2)\n"

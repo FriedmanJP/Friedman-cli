@@ -37,6 +37,8 @@ public CacheEntry, CacheState, ContentAddressableCache, GLOBAL_CACHE
 public cache_get_or_load, cache_put!, cache_get, cache_stats, cache_clear!, cache_evict_to!
 public worker_memory_budget_mb, max_op_memory_mb, estimate_op_memory_mb, check_preflight_guardrails!
 public ComputeDedupCache, GLOBAL_COMPUTE_DEDUP, compute_dedup_key, with_compute_dedup, compute_dedup_stats, compute_dedup_clear!
+public CompiledEconomyCache, GLOBAL_COMPILED_CACHE, compiled_cache_key, compiled_cache_get_or_compile, compiled_cache_stats, compiled_cache_clear!
+public resolve_parallel_mode, check_distributed_budget, distributed_loaded, serve_dist_worker, with_distributed_burst
 public parse_dag_spec, validate_dag, execute_dag
 public FRDIPC_MAGIC, FRDIPC_VERSION, FRDIPC_HEADER_SIZE, FRDIPC_VERSION_3, FRDIPC_HEADER_V3_SIZE
 public MSG_PING, MSG_PONG, MSG_EXEC_REQ, MSG_EXEC_DONE, MSG_CANCEL_REQ, MSG_MCP_CALL, MSG_MCP_RESULT, MSG_SHUTDOWN
@@ -91,9 +93,10 @@ include("storage/jld2_store.jl")
 include("storage/bundle_batch.jl")
 include("io/containers.jl")
 
-# 4b. Dynamic pre-flight guardrails & semantic compute singleflight
+# 4b. Dynamic pre-flight guardrails, semantic compute singleflight & optional Distributed burst mode
 include("engine/guardrails.jl")
 include("engine/compute_dedup.jl")
+include("engine/distributed_burst.jl")
 
 # 5. Headless plotting adapter
 include("plotting/plot_adapter.jl")
@@ -111,8 +114,9 @@ include("engine/daemon.jl")
 include("engine/worker.jl")
 include("engine/mcp.jl")
 
-# 8. Structural Macro v2 zero-eval DSL sandbox, Presets & declarative builders
+# 8. Structural Macro v2 zero-eval DSL sandbox, CompiledEconomy IR cache, Presets & declarative builders
 include("structural/dsl_allowlist.jl")
+include("structural/compiled_cache.jl")
 include("structural/dsl_sandbox.jl")
 include("structural/presets.jl")
 include("structural/builders.jl")
@@ -120,6 +124,8 @@ include("structural/builders_solve_est.jl")
 
 # 9. Econometric, structural, reporting & plotting pillars
 include("pillars/core_handle.jl")
+include("pillars/handle_compare.jl")
+include("pillars/jobs.jl")
 include("pillars/math.jl")
 include("pillars/data.jl")
 include("pillars/data_simulate.jl")
@@ -141,9 +147,12 @@ include("pillars/structural_analysis.jl")
 include("pillars/io.jl")
 include("pillars/reporting.jl")
 include("pillars/plotting.jl")
+include("pillars/sweep.jl")
 
 function _register_all_ops!()::Nothing
     register_core_ops!()
+    register_handle_compare_ops!()
+    register_job_ops!()
     register_math_ops!()
     register_data_ops!()
     register_data_simulate_ops!()
@@ -165,6 +174,7 @@ function _register_all_ops!()::Nothing
     register_io_ops!()
     register_reporting_ops!()
     register_plotting_ops!()
+    register_sweep_ops!()
     return nothing
 end
 
@@ -182,6 +192,18 @@ function (@main)(args::Vector{String})::Cint
         pipe_override = _parse_worker_pipe_arg(args)
         try
             return Cint(serve_worker(; pipe_path = pipe_override))
+        catch ex
+            err = map_exception(ex)
+            try
+                write(stderr, err.message, '\n')
+                flush(stderr)
+            catch
+            end
+            return Cint(err.exit_code)
+        end
+    elseif !isempty(args) && args[1] == "__dist-worker"
+        try
+            return Cint(serve_dist_worker())
         catch ex
             err = map_exception(ex)
             try

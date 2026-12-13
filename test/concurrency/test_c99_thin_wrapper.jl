@@ -96,6 +96,7 @@ function _c99_compile_wrapper(
         joinpath(wrapper_dir, "daemon_client.c"),
         joinpath(wrapper_dir, "mcp_proxy.c"),
         joinpath(wrapper_dir, "overwatch_core.c"),
+        joinpath(wrapper_dir, "overwatch_jobs.c"),
         joinpath(wrapper_dir, sys_src),
         joinpath(wrapper_dir, "yyjson.c"),
     ]
@@ -354,7 +355,7 @@ end
                         args = String["serve", "--mcp", "--mode", "all"],
                         search = "bvar",
                         expected_op = "estimate.multivariate.bvar",
-                        exact_count = 16,
+                        exact_count = 18,
                         expected_names = nothing,
                     ),
                     (
@@ -362,16 +363,16 @@ end
                         args = String["serve", "--mcp", "--mode", "all", "--pillars", "structural"],
                         search = "hank",
                         expected_op = "structural.preset",
-                        exact_count = 4,
-                        expected_names = Set(["frdc_discover", "frdc_run_dag", "frdc_handle", "frdc_structural"]),
+                        exact_count = 6,
+                        expected_names = Set(["frdc_discover", "frdc_run_dag", "frdc_handle", "frdc_job", "frdc_sweep", "frdc_structural"]),
                     ),
                     (
                         label = "minimal",
                         args = String["serve", "--mcp", "--mode", "minimal"],
                         search = "bvar",
                         expected_op = "estimate.multivariate.bvar",
-                        exact_count = 4,
-                        expected_names = Set(["frdc_discover", "frdc_exec", "frdc_run_dag", "frdc_handle"]),
+                        exact_count = 6,
+                        expected_names = Set(["frdc_discover", "frdc_exec", "frdc_run_dag", "frdc_handle", "frdc_job", "frdc_sweep"]),
                     ),
                     (
                         label = "flat-io",

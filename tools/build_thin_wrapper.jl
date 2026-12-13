@@ -24,6 +24,7 @@ const _WRAPPER_SOURCES = (
     "daemon_client.c",
     "mcp_proxy.c",
     "overwatch_core.c",
+    "overwatch_jobs.c",
     "yyjson.c",
 )
 

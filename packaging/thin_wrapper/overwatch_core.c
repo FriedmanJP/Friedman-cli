@@ -41,6 +41,7 @@
 #endif
 
 #include "frdc_overwatch.h"
+#include "overwatch_jobs.h"
 
 /* -------------------------------------------------------------------------
  * Broker constants, bounds, and tag encoding
@@ -168,6 +169,7 @@ typedef struct ow_job {
     uint64_t       enqueued_ms;
     uint64_t       started_ms;
     char           op_id[96];
+    char           async_job_id[OW_JOB_ID_MAX];
     char          *mcp_rpc_id_json;
     uint8_t       *payload;
     uint32_t       payload_len;
@@ -186,6 +188,7 @@ typedef struct {
     int       queued_total;
     int       active_count;
     int       deficit[3];
+    uint64_t  cumulative_wall_ms;
 } ow_agent_t;
 
 typedef struct {
@@ -306,6 +309,7 @@ typedef struct {
     ow_completed_rec_t  completed_ring[OW_COMPLETED_RING_CAP];
     size_t              completed_ring_pos;
     ow_op_entry_t       op_table[OW_OP_TABLE_CAP];
+    ow_job_mgr_t        jobs;
 } ow_broker_t;
 
 /* -------------------------------------------------------------------------
@@ -755,6 +759,10 @@ typedef struct {
     int       drr_cost;
     int       has_affinity;
     uint64_t  affinity_hash;
+    int       has_budget_wall_ms;
+    uint64_t  budget_wall_ms;
+    int       has_budget_ram_mb;
+    uint64_t  budget_ram_mb;
     char      op_id[96];
     char      agent_id[64];
     char     *mcp_rpc_id_json;
@@ -786,6 +794,22 @@ static void ow_classify_request(
                 ow_trim_copy(yyjson_get_str(v_ag), out->agent_id, sizeof(out->agent_id));
                 if (out->agent_id[0] == '\0') snprintf(out->agent_id, sizeof(out->agent_id), "default");
             }
+            yyjson_val *v_bw = yyjson_obj_get(root, "budget_wall_ms");
+            if (v_bw && yyjson_is_int(v_bw)) {
+                int64_t bv = yyjson_get_sint(v_bw);
+                if (bv >= 0) {
+                    out->has_budget_wall_ms = 1;
+                    out->budget_wall_ms = (uint64_t)bv;
+                }
+            }
+            yyjson_val *v_br = yyjson_obj_get(root, "budget_ram_mb");
+            if (v_br && yyjson_is_int(v_br)) {
+                int64_t bv = yyjson_get_sint(v_br);
+                if (bv >= 0) {
+                    out->has_budget_ram_mb = 1;
+                    out->budget_ram_mb = (uint64_t)bv;
+                }
+            }
 
             if (msg_type == FRDIPC_MSG_EXEC_REQ) {
                 yyjson_val *v_argv = yyjson_obj_get(root, "argv");
@@ -808,6 +832,18 @@ static void ow_classify_request(
                                 ow_trim_copy(tok, out->agent_id, sizeof(out->agent_id));
                                 if (out->agent_id[0] == '\0') {
                                     snprintf(out->agent_id, sizeof(out->agent_id), "default");
+                                }
+                            } else if (strcmp(prev_flag, "--budget-wall-ms") == 0) {
+                                int64_t iv = 0;
+                                if (ow_parse_i64_str(tok, &iv) && iv >= 0) {
+                                    out->has_budget_wall_ms = 1;
+                                    out->budget_wall_ms = (uint64_t)iv;
+                                }
+                            } else if (strcmp(prev_flag, "--budget-ram-mb") == 0) {
+                                int64_t iv = 0;
+                                if (ow_parse_i64_str(tok, &iv) && iv >= 0) {
+                                    out->has_budget_ram_mb = 1;
+                                    out->budget_ram_mb = (uint64_t)iv;
                                 }
                             } else if (strcmp(prev_flag, "--n-draws") == 0 ||
                                        strcmp(prev_flag, "--draws") == 0) {
@@ -859,6 +895,18 @@ static void ow_classify_request(
                                     if (out->agent_id[0] == '\0') {
                                         snprintf(out->agent_id, sizeof(out->agent_id), "default");
                                     }
+                                } else if (strcmp(fbuf, "--budget-wall-ms") == 0) {
+                                    int64_t iv = 0;
+                                    if (ow_parse_i64_str(val, &iv) && iv >= 0) {
+                                        out->has_budget_wall_ms = 1;
+                                        out->budget_wall_ms = (uint64_t)iv;
+                                    }
+                                } else if (strcmp(fbuf, "--budget-ram-mb") == 0) {
+                                    int64_t iv = 0;
+                                    if (ow_parse_i64_str(val, &iv) && iv >= 0) {
+                                        out->has_budget_ram_mb = 1;
+                                        out->budget_ram_mb = (uint64_t)iv;
+                                    }
                                 } else if (strcmp(fbuf, "--n-draws") == 0 ||
                                            strcmp(fbuf, "--draws") == 0) {
                                     int64_t iv = 0;
@@ -888,6 +936,8 @@ static void ow_classify_request(
                             } else if (strncmp(fbuf, "--no-", 5) != 0 &&
                                        strcmp(fbuf, "--help") != 0 &&
                                        strcmp(fbuf, "--version") != 0 &&
+                                       strcmp(fbuf, "--async") != 0 &&
+                                       strcmp(fbuf, "--async-fallback") != 0 &&
                                        strcmp(fbuf, "--unsafe-allow-heavy") != 0) {
                                 expect_val = 1;
                                 prev_flag = tok;
@@ -951,6 +1001,16 @@ static void ow_classify_request(
                         if (v_op && yyjson_is_str(v_op)) {
                             snprintf(out->op_id, sizeof(out->op_id), "%s", yyjson_get_str(v_op));
                         }
+                        yyjson_val *v_abw = yyjson_obj_get(args, "budget_wall_ms");
+                        if (v_abw && yyjson_is_int(v_abw) && yyjson_get_sint(v_abw) >= 0) {
+                            out->has_budget_wall_ms = 1;
+                            out->budget_wall_ms = (uint64_t)yyjson_get_sint(v_abw);
+                        }
+                        yyjson_val *v_abr = yyjson_obj_get(args, "budget_ram_mb");
+                        if (v_abr && yyjson_is_int(v_abr) && yyjson_get_sint(v_abr) >= 0) {
+                            out->has_budget_ram_mb = 1;
+                            out->budget_ram_mb = (uint64_t)yyjson_get_sint(v_abr);
+                        }
                         ow_inspect_params_obj(args, &escalate_l3, &out->has_affinity, &out->affinity_hash);
                         yyjson_val *inner_p = yyjson_obj_get(args, "params");
                         if (inner_p && yyjson_is_obj(inner_p)) {
@@ -963,6 +1023,12 @@ static void ow_classify_request(
                             snprintf(out->op_id, sizeof(out->op_id), "run");
                         } else if (strcmp(tname, "frdc_handle") == 0) {
                             snprintf(out->op_id, sizeof(out->op_id), "handle.inspect");
+                        } else if (strcmp(tname, "frdc_job") == 0) {
+                            snprintf(out->op_id, sizeof(out->op_id), "job.status");
+                            out->lane = OW_LANE_L1;
+                        } else if (strcmp(tname, "frdc_sweep") == 0) {
+                            snprintf(out->op_id, sizeof(out->op_id), "sweep");
+                            out->lane = OW_LANE_L3;
                         } else if (strncmp(tname, "frdc_", 5) == 0) {
                             char cand[96];
                             size_t w = 0U;
@@ -1540,7 +1606,8 @@ static void ow_send_rejected(
     const char *code,
     const char *message,
     const char *fix_hint,
-    int retry_after_ms)
+    int retry_after_ms,
+    int retryable)
 {
     yyjson_mut_doc *doc = yyjson_mut_doc_new(NULL);
     if (!doc) return;
@@ -1549,7 +1616,7 @@ static void ow_send_rejected(
 
     yyjson_mut_obj_add_str(doc, root, "code", code ? code : "env/queue-full");
     yyjson_mut_obj_add_int(doc, root, "exit_code", 6);
-    yyjson_mut_obj_add_bool(doc, root, "retryable", true);
+    yyjson_mut_obj_add_bool(doc, root, "retryable", retryable != 0);
     yyjson_mut_obj_add_int(doc, root, "retry_after_ms", retry_after_ms);
     yyjson_mut_obj_add_str(doc, root, "message", message ? message : "Request rejected.");
     yyjson_mut_obj_add_str(doc, root, "op", op_id ? op_id : "");
@@ -1559,6 +1626,219 @@ static void ow_send_rejected(
 
     ow_client_send_json(ow, c, wire_version, FRDIPC_MSG_REJECTED, 0U, stream_id, doc);
     yyjson_mut_doc_free(doc);
+}
+
+static void ow_broker_job_send_cb(
+    void *broker_ctx,
+    int client_idx,
+    uint32_t client_gen,
+    uint8_t wire_version,
+    uint8_t msg_type,
+    uint64_t stream_id,
+    yyjson_mut_doc *doc)
+{
+    ow_broker_t *ow = (ow_broker_t *)broker_ctx;
+    if (!ow || client_idx < 0 || client_idx >= OW_MAX_CLIENTS) return;
+    ow_client_t *c = &ow->clients[client_idx];
+    if (!c->active || c->broken || c->gen != client_gen) return;
+    ow_client_send_json(ow, c, wire_version, msg_type, 0U, stream_id, doc);
+}
+
+static int ow_check_agent_budget(
+    const ow_broker_t *ow,
+    int agent_idx,
+    const ow_class_info_t *cls,
+    uint64_t now,
+    const char **msg_out)
+{
+    if (!ow || !cls) return 1;
+    if (cls->has_budget_wall_ms) {
+        uint64_t used_wall = ow->agents[agent_idx].cumulative_wall_ms;
+        for (const ow_job_t *j = ow->inflight_head; j != NULL; j = j->all_next) {
+            if (j->agent_idx == agent_idx && j->started_ms > 0ULL && now >= j->started_ms) {
+                used_wall += (now - j->started_ms);
+            }
+        }
+        if (cls->budget_wall_ms == 0ULL || used_wall >= cls->budget_wall_ms) {
+            if (msg_out) *msg_out = "Agent cumulative wall-time budget exceeded.";
+            return 0;
+        }
+    }
+    if (cls->has_budget_ram_mb) {
+        uint64_t total_rss = 0ULL;
+        for (int i = 0; i < FRDC_OW_MAX_WORKERS; i++) {
+            const ow_worker_t *w = &ow->workers[i];
+            if (w->state == OW_WORKER_STARTING || w->state == OW_WORKER_READY ||
+                w->state == OW_WORKER_DRAINING) {
+                total_rss += w->rss_mb;
+            }
+        }
+        if (cls->budget_ram_mb == 0ULL || total_rss > cls->budget_ram_mb) {
+            if (msg_out) *msg_out = "Agent memory budget exceeded.";
+            return 0;
+        }
+    }
+    return 1;
+}
+
+static void ow_complete_async_job_from_reply(
+    ow_broker_t *ow,
+    const ow_job_t *job,
+    uint8_t reply_msg_type,
+    const uint8_t *payload,
+    uint32_t payload_len)
+{
+    if (!ow || !job || job->async_job_id[0] == '\0') return;
+
+    int exit_code = 0;
+    ow_ajob_state_t term_st = OW_AJOB_SUCCEEDED;
+    char err_code[64];
+    char err_msg[256];
+    err_code[0] = '\0';
+    err_msg[0] = '\0';
+
+    const char *res_txt = (payload && payload_len > 0U) ? (const char *)payload : NULL;
+    size_t res_len = (size_t)payload_len;
+    yyjson_doc *pdoc = NULL;
+    yyjson_doc *odoc = NULL;
+
+    if (payload && payload_len > 0U) {
+        pdoc = yyjson_read((const char *)payload, (size_t)payload_len, 0);
+        yyjson_val *root = pdoc ? yyjson_doc_get_root(pdoc) : NULL;
+        if (root && yyjson_is_obj(root)) {
+            if (reply_msg_type == FRDIPC_MSG_EXEC_DONE) {
+                yyjson_val *vec = yyjson_obj_get(root, "exit_code");
+                if (vec && yyjson_is_int(vec)) exit_code = yyjson_get_int(vec);
+                yyjson_val *vout = yyjson_obj_get(root, "output");
+                if (vout && yyjson_is_str(vout) && yyjson_get_len(vout) > 0U) {
+                    res_txt = yyjson_get_str(vout);
+                    res_len = yyjson_get_len(vout);
+                }
+                yyjson_val *verr = yyjson_obj_get(root, "stderr");
+                if (verr && yyjson_is_str(verr) && yyjson_get_len(verr) > 0U) {
+                    snprintf(err_msg, sizeof(err_msg), "%s", yyjson_get_str(verr));
+                }
+                if (exit_code != 0) {
+                    term_st = OW_AJOB_FAILED;
+                    if (res_txt && res_len > 2U) {
+                        odoc = yyjson_read(res_txt, res_len, 0);
+                        yyjson_val *oroot = odoc ? yyjson_doc_get_root(odoc) : NULL;
+                        yyjson_val *eobj = (oroot && yyjson_is_obj(oroot))
+                            ? yyjson_obj_get(oroot, "error") : NULL;
+                        if (eobj && yyjson_is_obj(eobj)) {
+                            yyjson_val *ec = yyjson_obj_get(eobj, "code");
+                            yyjson_val *em = yyjson_obj_get(eobj, "message");
+                            if (ec && yyjson_is_str(ec)) {
+                                snprintf(err_code, sizeof(err_code), "%s", yyjson_get_str(ec));
+                            }
+                            if (em && yyjson_is_str(em)) {
+                                snprintf(err_msg, sizeof(err_msg), "%s", yyjson_get_str(em));
+                            }
+                        }
+                    }
+                    if (err_code[0] == '\0') {
+                        snprintf(err_code, sizeof(err_code), "env/job-failed");
+                    }
+                }
+            } else if (reply_msg_type == FRDIPC_MSG_MCP_RESULT) {
+                yyjson_val *eobj = yyjson_obj_get(root, "error");
+                yyjson_val *robj = yyjson_obj_get(root, "result");
+                yyjson_val *is_e = (robj && yyjson_is_obj(robj))
+                    ? yyjson_obj_get(robj, "isError") : NULL;
+                if ((eobj && yyjson_is_obj(eobj)) ||
+                    (is_e && yyjson_is_bool(is_e) && yyjson_get_bool(is_e))) {
+                    term_st = OW_AJOB_FAILED;
+                    exit_code = 1;
+                    snprintf(err_code, sizeof(err_code), "env/job-failed");
+                }
+            }
+        }
+    }
+
+    ow_jobs_mark_terminal(
+        &ow->jobs, job->async_job_id, term_st, exit_code,
+        err_code, err_msg, res_txt, res_len);
+
+    if (odoc) yyjson_doc_free(odoc);
+    if (pdoc) yyjson_doc_free(pdoc);
+}
+
+static void ow_promote_one_job(ow_broker_t *ow, ow_job_t *j, int is_running) {
+    if (!ow || !j || j->detached || j->cancelled) return;
+    ow_async_job_t *aj = ow_jobs_create(
+        &ow->jobs,
+        ow->agents[j->agent_idx].id,
+        (int)j->lane + 1,
+        j->op_id,
+        ow->total_queued,
+        is_running,
+        j->dispatch_id);
+    if (!aj) return;
+
+    snprintf(j->async_job_id, sizeof(j->async_job_id), "%s", aj->job_id);
+    j->detached = 1;
+    ow_client_t *c = ow_client_for_job(ow, j);
+    if (c) {
+        yyjson_mut_doc *adoc = ow_jobs_build_accepted_doc(aj);
+        if (adoc) {
+            ow_client_send_json(ow, c, j->client_wire_version,
+                                FRDIPC_MSG_JOB_ACCEPTED, 0U, j->client_stream_id, adoc);
+            yyjson_mut_doc_free(adoc);
+        }
+    }
+    j->client_idx = -1;
+}
+
+static void ow_promote_deadline_jobs(ow_broker_t *ow, uint64_t now) {
+    if (!ow || ow->shutting_down) return;
+    for (int a = 0; a < OW_MAX_AGENTS; a++) {
+        if (!ow->agents[a].used) continue;
+        for (int l = 0; l < 3; l++) {
+            for (ow_job_t *j = ow->agents[a].q_head[l]; j != NULL; j = j->q_next) {
+                if (!j->detached && !j->cancelled &&
+                    (j->flags & FRDIPC_FLAG_ASYNC_ALLOWED) != 0U &&
+                    j->deadline_ms > 0U &&
+                    now >= j->enqueued_ms &&
+                    (now - j->enqueued_ms) >= (uint64_t)j->deadline_ms) {
+                    ow_promote_one_job(ow, j, 0);
+                }
+            }
+        }
+    }
+    for (ow_job_t *j = ow->inflight_head; j != NULL; j = j->all_next) {
+        if (!j->detached && !j->cancelled &&
+            (j->flags & FRDIPC_FLAG_ASYNC_ALLOWED) != 0U &&
+            j->deadline_ms > 0U &&
+            now >= j->enqueued_ms &&
+            (now - j->enqueued_ms) >= (uint64_t)j->deadline_ms) {
+            ow_promote_one_job(ow, j, 1);
+        }
+    }
+}
+
+static uint64_t ow_next_promotion_deadline_ms(const ow_broker_t *ow) {
+    if (!ow) return 0ULL;
+    uint64_t earliest = 0ULL;
+    for (int a = 0; a < OW_MAX_AGENTS; a++) {
+        if (!ow->agents[a].used) continue;
+        for (int l = 0; l < 3; l++) {
+            for (const ow_job_t *j = ow->agents[a].q_head[l]; j != NULL; j = j->q_next) {
+                if (!j->detached && !j->cancelled &&
+                    (j->flags & FRDIPC_FLAG_ASYNC_ALLOWED) != 0U && j->deadline_ms > 0U) {
+                    uint64_t dl = j->enqueued_ms + (uint64_t)j->deadline_ms;
+                    if (earliest == 0ULL || dl < earliest) earliest = dl;
+                }
+            }
+        }
+    }
+    for (const ow_job_t *j = ow->inflight_head; j != NULL; j = j->all_next) {
+        if (!j->detached && !j->cancelled &&
+            (j->flags & FRDIPC_FLAG_ASYNC_ALLOWED) != 0U && j->deadline_ms > 0U) {
+            uint64_t dl = j->enqueued_ms + (uint64_t)j->deadline_ms;
+            if (earliest == 0ULL || dl < earliest) earliest = dl;
+        }
+    }
+    return earliest;
 }
 
 static char *ow_build_envelope_v2_error_str(
@@ -1874,6 +2154,18 @@ static void ow_fail_or_requeue_worker_jobs(
                 const char *hint = is_oom_victim
                     ? "Reduce problem size, draw count, or increase --memory-limit-mb."
                     : "Retry the request; Overwatch automatically respawns healthy workers.";
+                if (j->started_ms > 0ULL && now >= j->started_ms) {
+                    ow->agents[j->agent_idx].cumulative_wall_ms += (now - j->started_ms);
+                }
+                if (j->async_job_id[0] != '\0') {
+                    double elapsed = (now >= j->enqueued_ms) ? (double)(now - j->enqueued_ms) : 0.0;
+                    char *env_json = ow_build_envelope_v2_error_str(
+                        ow, j->op_id, err_code, 6, retryable, err_msg, hint, elapsed);
+                    ow_jobs_mark_terminal(
+                        &ow->jobs, j->async_job_id, OW_AJOB_FAILED, 6,
+                        err_code, err_msg, env_json, env_json ? strlen(env_json) : 0U);
+                    free(env_json);
+                }
                 ow_send_job_terminal_error(ow, j, err_code, 6, retryable, err_msg, hint, now);
                 ow_record_completed(ow, j, 0, 6, err_code, now);
                 ow_job_free(j);
@@ -2176,8 +2468,14 @@ static int ow_dispatch_one(ow_broker_t *ow, uint64_t now) {
         wflags |= (uint16_t)FRDIPC_FLAG_SOLO_PARALLEL;
     }
 
+    uint32_t worker_deadline =
+        (((chosen->flags & (FRDIPC_FLAG_ASYNC_ALLOWED | FRDIPC_FLAG_DETACHED)) != 0U) ||
+         chosen->detached)
+            ? 0U
+            : chosen->deadline_ms;
+
     if (ow_enqueue_frame(&w->tx, FRDIPC_VERSION_3, chosen->req_msg_type,
-                         wflags, did, chosen->deadline_ms,
+                         wflags, did, worker_deadline,
                          chosen->payload, chosen->payload_len) != 0) {
         return 0;
     }
@@ -2187,6 +2485,9 @@ static int ow_dispatch_one(ow_broker_t *ow, uint64_t now) {
     chosen->worker_idx = w_idx;
     chosen->started_ms = now;
     ow_inflight_link(ow, chosen);
+    if (chosen->async_job_id[0] != '\0') {
+        ow_jobs_mark_running(&ow->jobs, chosen->async_job_id, did);
+    }
 
     /* Retain payload only for L1/L2 jobs eligible for one-shot crash/OOM requeue */
     if (chosen->lane == OW_LANE_L3 || chosen->requeue_count > 0) {
@@ -2353,6 +2654,17 @@ static void ow_handle_worker_frame(
             return;
         }
 
+        if (job->started_ms > 0ULL && now >= job->started_ms) {
+            ow->agents[job->agent_idx].cumulative_wall_ms += (now - job->started_ms);
+        }
+        if (job->async_job_id[0] != '\0') {
+            ow_jobs_mark_terminal(
+                &ow->jobs, job->async_job_id, OW_AJOB_FAILED, 6,
+                "env/worker-draining",
+                "Worker rejected request while draining.",
+                (const char *)payload, (size_t)hdr->payload_len);
+        }
+
         ow_client_t *c = ow_client_for_job(ow, job);
         if (c && !job->cancelled) {
             if (ow_enqueue_frame(&c->tx, job->client_wire_version,
@@ -2383,10 +2695,16 @@ static void ow_handle_worker_frame(
             ow->agents[job->agent_idx].active_count--;
         }
         w->total_completed++;
+        if (job->started_ms > 0ULL && now >= job->started_ms) {
+            ow->agents[job->agent_idx].cumulative_wall_ms += (now - job->started_ms);
+        }
         if (w->active_count == 0) w->idle_since_ms = now;
         ow->last_activity_ms = now;
 
         ow_update_affinity_from_reply(ow, job, payload, hdr->payload_len, w->index, now);
+        if (job->async_job_id[0] != '\0' && !job->cancelled) {
+            ow_complete_async_job_from_reply(ow, job, hdr->msg_type, payload, hdr->payload_len);
+        }
 
         ow_client_t *c = ow_client_for_job(ow, job);
         if (c && !job->cancelled) {
@@ -2667,22 +2985,305 @@ static void ow_handle_cancel(
     yyjson_mut_doc_free(doc);
 }
 
-static void ow_handle_job_query(
+static void ow_handle_compute_req(
+    ow_broker_t *ow,
+    ow_client_t *c,
+    int c_idx,
+    const frdc_ipc_frame_t *hdr,
+    const uint8_t *payload,
+    uint64_t now);
+
+static void ow_send_job_query_error(
     ow_broker_t *ow,
     ow_client_t *c,
     const frdc_ipc_frame_t *hdr,
-    const uint8_t *payload)
+    const char *error_code,
+    int exit_code,
+    const char *message)
 {
-    uint64_t target_sid = hdr->stream_id;
-    if (payload && hdr->payload_len > 0U) {
-        yyjson_doc *qdoc = yyjson_read((const char *)payload, (size_t)hdr->payload_len, 0);
-        yyjson_val *qroot = qdoc ? yyjson_doc_get_root(qdoc) : NULL;
-        if (qroot && yyjson_is_obj(qroot)) {
-            yyjson_val *vs = yyjson_obj_get(qroot, "stream_id");
-            if (vs && yyjson_is_uint(vs)) target_sid = yyjson_get_uint(vs);
+    yyjson_mut_doc *doc = yyjson_mut_doc_new(NULL);
+    if (!doc) return;
+    yyjson_mut_val *root = yyjson_mut_obj(doc);
+    yyjson_mut_doc_set_root(doc, root);
+    yyjson_mut_obj_add_bool(doc, root, "ok", false);
+    yyjson_mut_obj_add_str(doc, root, "error_code", error_code ? error_code : "usage/invalid-query");
+    yyjson_mut_obj_add_int(doc, root, "exit_code", exit_code);
+    yyjson_mut_obj_add_bool(doc, root, "retryable", exit_code == 6);
+    yyjson_mut_obj_add_str(doc, root, "message", message ? message : "Job query error.");
+    ow_client_send_json(ow, c, hdr->version, FRDIPC_MSG_JOB_STATE, 0U, hdr->stream_id, doc);
+    yyjson_mut_doc_free(doc);
+}
+
+static void ow_handle_job_query_submit(
+    ow_broker_t *ow,
+    ow_client_t *c,
+    int c_idx,
+    const frdc_ipc_frame_t *hdr,
+    yyjson_val *qroot,
+    uint64_t now)
+{
+    yyjson_mut_doc *sdoc = yyjson_mut_doc_new(NULL);
+    if (!sdoc) return;
+    yyjson_mut_val *sroot = yyjson_mut_obj(sdoc);
+    yyjson_mut_doc_set_root(sdoc, sroot);
+
+    yyjson_val *v_argv = yyjson_obj_get(qroot, "argv");
+    yyjson_val *v_op = yyjson_obj_get(qroot, "op");
+    if (v_argv && yyjson_is_arr(v_argv) && yyjson_arr_size(v_argv) > 0U) {
+        yyjson_mut_val *cp = yyjson_val_mut_copy(sdoc, v_argv);
+        if (cp) yyjson_mut_obj_add_val(sdoc, sroot, "argv", cp);
+    } else if (v_op && yyjson_is_str(v_op) && yyjson_get_len(v_op) > 0U) {
+        yyjson_mut_val *arr = yyjson_mut_arr(sdoc);
+        yyjson_mut_arr_add_strncpy(sdoc, arr, yyjson_get_str(v_op), yyjson_get_len(v_op));
+        yyjson_val *v_params = yyjson_obj_get(qroot, "params");
+        if (v_params && yyjson_is_obj(v_params) && yyjson_obj_size(v_params) > 0U) {
+            size_t plen = 0U;
+            char *pstr = yyjson_val_write(v_params, 0, &plen);
+            if (pstr) {
+                yyjson_mut_arr_add_str(sdoc, arr, "--params");
+                yyjson_mut_arr_add_strncpy(sdoc, arr, pstr, plen);
+                free(pstr);
+            }
+        } else if (v_params && yyjson_is_str(v_params) && yyjson_get_len(v_params) > 0U) {
+            yyjson_mut_arr_add_str(sdoc, arr, "--params");
+            yyjson_mut_arr_add_strncpy(sdoc, arr, yyjson_get_str(v_params), yyjson_get_len(v_params));
+        }
+        yyjson_val *v_save = yyjson_obj_get(qroot, "save");
+        if (v_save && yyjson_is_str(v_save) && yyjson_get_len(v_save) > 0U) {
+            yyjson_mut_arr_add_str(sdoc, arr, "--save");
+            yyjson_mut_arr_add_strncpy(sdoc, arr, yyjson_get_str(v_save), yyjson_get_len(v_save));
+        }
+        yyjson_mut_obj_add_val(sdoc, sroot, "argv", arr);
+    } else {
+        yyjson_mut_doc_free(sdoc);
+        ow_send_job_query_error(
+            ow, c, hdr, "usage/missing-required", 2,
+            "Job submit requires 'argv' array or 'op' operation ID.");
+        return;
+    }
+
+    static const char *const fwd_keys[] = {
+        "cwd", "data_root", "stdin", "env", "seed", "pillars",
+        "agent_id", "max_output_bytes", "unsafe_allow_heavy",
+        "budget_wall_ms", "budget_ram_mb"
+    };
+    for (size_t i = 0U; i < sizeof(fwd_keys) / sizeof(fwd_keys[0]); i++) {
+        yyjson_val *fv = yyjson_obj_get(qroot, fwd_keys[i]);
+        if (fv && !yyjson_is_null(fv)) {
+            yyjson_mut_val *cp = yyjson_val_mut_copy(sdoc, fv);
+            if (cp) yyjson_mut_obj_add_val(sdoc, sroot, fwd_keys[i], cp);
+        }
+    }
+
+    size_t slen = 0U;
+    char *sjson = yyjson_mut_write(sdoc, 0, &slen);
+    yyjson_mut_doc_free(sdoc);
+    if (!sjson || slen > (size_t)FRDIPC_MAX_PAYLOAD) {
+        free(sjson);
+        ow_send_job_query_error(ow, c, hdr, "env/ipc-payload-too-large", 6,
+                                "Failed to serialize async job submission.");
+        return;
+    }
+
+    frdc_ipc_frame_t sub_hdr = *hdr;
+    sub_hdr.msg_type = FRDIPC_MSG_EXEC_REQ;
+    sub_hdr.flags = (uint16_t)(hdr->flags | FRDIPC_FLAG_DETACHED);
+    sub_hdr.deadline_ms = 0U;
+    sub_hdr.payload_len = (uint32_t)slen;
+    ow_handle_compute_req(ow, c, c_idx, &sub_hdr, (const uint8_t *)sjson, now);
+    free(sjson);
+}
+
+static void ow_handle_job_query_cancel(
+    ow_broker_t *ow,
+    ow_client_t *c,
+    const frdc_ipc_frame_t *hdr,
+    const char *job_id,
+    const char *reason)
+{
+    ow_async_job_t *aj = ow_jobs_find(&ow->jobs, job_id);
+    if (!aj) {
+        ow_send_job_query_error(ow, c, hdr, "usage/job-not-found", 2,
+                                "Async job not found.");
+        return;
+    }
+
+    int cancelled = 0;
+    const char *eff_reason = (reason && reason[0] != '\0') ? reason : "cancelled";
+    if (!ow_ajob_is_terminal(aj->state)) {
+        /* 1. Remove from queued DRR lanes if still queued */
+        for (int a = 0; a < OW_MAX_AGENTS && !cancelled; a++) {
+            if (!ow->agents[a].used) continue;
+            for (int l = 0; l < 3 && !cancelled; l++) {
+                for (ow_job_t *j = ow->agents[a].q_head[l]; j != NULL; j = j->q_next) {
+                    if (j->async_job_id[0] != '\0' && strcmp(j->async_job_id, job_id) == 0) {
+                        ow_agent_unlink_queued(ow, j);
+                        ow_job_free(j);
+                        cancelled = 1;
+                        break;
+                    }
+                }
+            }
+        }
+        /* 2. Forward MSG_CANCEL_REQ to worker if running */
+        if (!cancelled) {
+            for (ow_job_t *j = ow->inflight_head; j != NULL; j = j->all_next) {
+                if (j->async_job_id[0] != '\0' && strcmp(j->async_job_id, job_id) == 0) {
+                    j->cancelled = 1;
+                    if (j->worker_idx >= 0 && j->worker_idx < FRDC_OW_MAX_WORKERS) {
+                        ow_worker_send_cancel(ow, &ow->workers[j->worker_idx],
+                                              j->dispatch_id, eff_reason);
+                    }
+                    cancelled = 1;
+                    break;
+                }
+            }
+        }
+        ow_jobs_mark_terminal(
+            &ow->jobs, job_id, OW_AJOB_CANCELLED, 130,
+            "env/cancelled", eff_reason, NULL, 0U);
+        cancelled = 1;
+    }
+
+    yyjson_mut_doc *doc = yyjson_mut_doc_new(NULL);
+    if (!doc) return;
+    yyjson_mut_val *root = yyjson_mut_obj(doc);
+    yyjson_mut_doc_set_root(doc, root);
+    yyjson_mut_obj_add_bool(doc, root, "ok", true);
+    yyjson_mut_obj_add_strcpy(doc, root, "job_id", aj->job_id);
+    yyjson_mut_obj_add_str(doc, root, "state", ow_ajob_state_name(aj->state));
+    yyjson_mut_obj_add_bool(doc, root, "cancelled", cancelled != 0);
+    yyjson_mut_obj_add_strcpy(doc, root, "op", aj->op);
+    yyjson_mut_obj_add_int(doc, root, "exit_code", aj->exit_code);
+    yyjson_mut_obj_add_strcpy(doc, root, "error_code", aj->error_code);
+    ow_client_send_json(ow, c, hdr->version, FRDIPC_MSG_JOB_STATE, 0U, hdr->stream_id, doc);
+    yyjson_mut_doc_free(doc);
+}
+
+static void ow_handle_job_query(
+    ow_broker_t *ow,
+    ow_client_t *c,
+    int c_idx,
+    const frdc_ipc_frame_t *hdr,
+    const uint8_t *payload,
+    uint64_t now)
+{
+    yyjson_doc *qdoc = (payload && hdr->payload_len > 0U)
+        ? yyjson_read((const char *)payload, (size_t)hdr->payload_len, 0)
+        : NULL;
+    yyjson_val *qroot = qdoc ? yyjson_doc_get_root(qdoc) : NULL;
+
+    yyjson_val *v_act = (qroot && yyjson_is_obj(qroot)) ? yyjson_obj_get(qroot, "action") : NULL;
+    if (v_act && yyjson_is_str(v_act)) {
+        const char *action = yyjson_get_str(v_act);
+        if (strcmp(action, "submit") == 0) {
+            ow_handle_job_query_submit(ow, c, c_idx, hdr, qroot, now);
+        } else if (strcmp(action, "status") == 0) {
+            yyjson_val *vid = yyjson_obj_get(qroot, "job_id");
+            if (!vid || !yyjson_is_str(vid)) vid = yyjson_obj_get(qroot, "id");
+            const char *jid = (vid && yyjson_is_str(vid)) ? yyjson_get_str(vid) : "";
+            yyjson_mut_doc *doc = ow_jobs_build_status_doc(&ow->jobs, jid);
+            if (doc) {
+                ow_client_send_json(ow, c, hdr->version, FRDIPC_MSG_JOB_STATE, 0U, hdr->stream_id, doc);
+                yyjson_mut_doc_free(doc);
+            }
+        } else if (strcmp(action, "result") == 0) {
+            yyjson_val *vid = yyjson_obj_get(qroot, "job_id");
+            if (!vid || !yyjson_is_str(vid)) vid = yyjson_obj_get(qroot, "id");
+            const char *jid = (vid && yyjson_is_str(vid)) ? yyjson_get_str(vid) : "";
+            yyjson_mut_doc *doc = ow_jobs_build_result_doc(&ow->jobs, jid);
+            if (doc) {
+                ow_client_send_json(ow, c, hdr->version, FRDIPC_MSG_JOB_STATE, 0U, hdr->stream_id, doc);
+                yyjson_mut_doc_free(doc);
+            }
+        } else if (strcmp(action, "cancel") == 0) {
+            yyjson_val *vid = yyjson_obj_get(qroot, "job_id");
+            if (!vid || !yyjson_is_str(vid)) vid = yyjson_obj_get(qroot, "id");
+            const char *jid = (vid && yyjson_is_str(vid)) ? yyjson_get_str(vid) : "";
+            yyjson_val *vr = yyjson_obj_get(qroot, "reason");
+            const char *reason = (vr && yyjson_is_str(vr)) ? yyjson_get_str(vr) : "cancelled";
+            ow_handle_job_query_cancel(ow, c, hdr, jid, reason);
+        } else if (strcmp(action, "list") == 0) {
+            yyjson_val *vs = yyjson_obj_get(qroot, "status");
+            if (!vs || !yyjson_is_str(vs)) vs = yyjson_obj_get(qroot, "state");
+            const char *st_f = (vs && yyjson_is_str(vs)) ? yyjson_get_str(vs) : NULL;
+            yyjson_val *va = yyjson_obj_get(qroot, "agent_id");
+            const char *ag_f = (va && yyjson_is_str(va)) ? yyjson_get_str(va) : NULL;
+            yyjson_val *vl = yyjson_obj_get(qroot, "limit");
+            int lim = (vl && yyjson_is_int(vl)) ? yyjson_get_int(vl) : 100;
+            yyjson_mut_doc *doc = ow_jobs_build_list_doc(&ow->jobs, st_f, ag_f, lim);
+            if (doc) {
+                ow_client_send_json(ow, c, hdr->version, FRDIPC_MSG_JOB_STATE, 0U, hdr->stream_id, doc);
+                yyjson_mut_doc_free(doc);
+            }
+        } else if (strcmp(action, "wait") == 0) {
+            const char *ids[OW_JOB_MAX_WAIT_IDS];
+            size_t n_ids = 0U;
+            yyjson_val *vids = yyjson_obj_get(qroot, "job_ids");
+            if (vids && yyjson_is_arr(vids)) {
+                size_t idx = 0U, max = 0U;
+                yyjson_val *el = NULL;
+                yyjson_arr_foreach(vids, idx, max, el) {
+                    if (n_ids >= (size_t)OW_JOB_MAX_WAIT_IDS) break;
+                    if (el && yyjson_is_str(el) && yyjson_get_len(el) > 0U) {
+                        ids[n_ids++] = yyjson_get_str(el);
+                    }
+                }
+            }
+            if (n_ids == 0U) {
+                yyjson_val *vid = yyjson_obj_get(qroot, "job_id");
+                if (!vid || !yyjson_is_str(vid)) vid = yyjson_obj_get(qroot, "id");
+                if (vid && yyjson_is_str(vid) && yyjson_get_len(vid) > 0U) {
+                    ids[n_ids++] = yyjson_get_str(vid);
+                }
+            }
+            if (n_ids == 0U) {
+                ow_send_job_query_error(
+                    ow, c, hdr, "usage/missing-required", 2,
+                    "Job wait requires at least one job ID in 'job_ids' or 'job_id'.");
+                if (qdoc) yyjson_doc_free(qdoc);
+                return;
+            }
+            int mode_any = 0;
+            yyjson_val *vm = yyjson_obj_get(qroot, "mode");
+            if (vm && yyjson_is_str(vm) && ow_str_ieq(yyjson_get_str(vm), "any")) {
+                mode_any = 1;
+            }
+            uint64_t timeout_ms = 30000ULL;
+            yyjson_val *vt = yyjson_obj_get(qroot, "timeout_ms");
+            if (vt && yyjson_is_int(vt)) {
+                int64_t tv = yyjson_get_sint(vt);
+                if (tv < 0) tv = 0;
+                if (tv > 3600000LL) tv = 3600000LL;
+                timeout_ms = (uint64_t)tv;
+            }
+            int emit_res = 0;
+            yyjson_val *ve = yyjson_obj_get(qroot, "emit_result");
+            if (ve && yyjson_is_bool(ve) && yyjson_get_bool(ve)) emit_res = 1;
+
+            if (ow_jobs_register_waiter(
+                    &ow->jobs, c_idx, c->gen, hdr->version, hdr->stream_id,
+                    ids, n_ids, mode_any, emit_res, timeout_ms, now) != 0) {
+                ow_send_rejected(
+                    ow, c, hdr->version, hdr->stream_id, "job.wait",
+                    "env/queue-full",
+                    "Too many concurrent job waiters parked on Overwatch.",
+                    "Retry after backoff.", 250, 1);
+            }
+        } else {
+            ow_send_job_query_error(ow, c, hdr, "usage/invalid-choice", 2,
+                                    "Unknown job query action.");
         }
         if (qdoc) yyjson_doc_free(qdoc);
+        return;
     }
+
+    uint64_t target_sid = hdr->stream_id;
+    if (qroot && yyjson_is_obj(qroot)) {
+        yyjson_val *vs = yyjson_obj_get(qroot, "stream_id");
+        if (vs && yyjson_is_uint(vs)) target_sid = yyjson_get_uint(vs);
+    }
+    if (qdoc) yyjson_doc_free(qdoc);
 
     const char *state_str = "not_found";
     const char *op_str = "";
@@ -2744,6 +3345,7 @@ static void ow_client_close(ow_broker_t *ow, int c_idx) {
     if (!c->active) return;
 
     uint32_t old_gen = c->gen;
+    ow_jobs_cancel_client_waiters(&ow->jobs, c_idx, old_gen);
     frdc_sys_conn_close(ow->loop, c->handle);
     ow_buf_free(&c->rx);
     ow_buf_free(&c->tx);
@@ -2837,7 +3439,7 @@ static void ow_handle_compute_req(
             ow, c, hdr->version, hdr->stream_id, cls.op_id,
             "env/daemon-stopping",
             "Overwatch broker is shutting down.",
-            "Retry once Overwatch restarts.", 250);
+            "Retry once Overwatch restarts.", 250, 1);
         return;
     }
 
@@ -2848,7 +3450,7 @@ static void ow_handle_compute_req(
             ow, c, hdr->version, hdr->stream_id, cls.op_id,
             "env/memory-pressure",
             "Overwatch is under memory pressure; heavy and standard lanes are temporarily shedding load.",
-            "Retry after backoff or reduce concurrent workload.", 500);
+            "Retry after backoff or reduce concurrent workload.", 500, 1);
         return;
     }
 
@@ -2862,11 +3464,22 @@ static void ow_handle_compute_req(
             ow, c, hdr->version, hdr->stream_id, cls.op_id,
             "env/queue-full",
             "Overwatch request queue is full.",
-            "Retry after backoff or reduce concurrent requests.", 250);
+            "Retry after backoff or reduce concurrent requests.", 250, 1);
         return;
     }
 
     int agent_idx = ow_agent_get_or_create(ow, cls.agent_id);
+    const char *budget_msg = NULL;
+    if (!ow_check_agent_budget(ow, agent_idx, &cls, now, &budget_msg)) {
+        free(cls.mcp_rpc_id_json);
+        ow_send_rejected(
+            ow, c, hdr->version, hdr->stream_id, cls.op_id,
+            "env/budget-exceeded",
+            budget_msg ? budget_msg : "Agent resource budget exceeded.",
+            "Increase --budget-wall-ms / --budget-ram-mb or use a fresh agent session.", 0, 0);
+        return;
+    }
+
     int contending = ow_count_contending_agents(ow);
     if (ow->agents[agent_idx].active_count == 0 && ow->agents[agent_idx].queued_total == 0) {
         contending++;
@@ -2883,7 +3496,7 @@ static void ow_handle_compute_req(
                 ow, c, hdr->version, hdr->stream_id, cls.op_id,
                 "env/agent-quota-exceeded",
                 "Agent queue quota (40% shared pool limit) exceeded.",
-                "Wait for in-flight requests from this agent to finish before retrying.", 200);
+                "Wait for in-flight requests from this agent to finish before retrying.", 200, 1);
             return;
         }
     }
@@ -2895,7 +3508,7 @@ static void ow_handle_compute_req(
             ow, c, hdr->version, hdr->stream_id, cls.op_id,
             "env/memory-pressure",
             "Overwatch could not allocate request queue entry.",
-            "Retry after backoff.", 500);
+            "Retry after backoff.", 500, 1);
         return;
     }
 
@@ -2908,31 +3521,58 @@ static void ow_handle_compute_req(
                 ow, c, hdr->version, hdr->stream_id, cls.op_id,
                 "env/memory-pressure",
                 "Overwatch could not buffer request payload.",
-                "Retry after backoff.", 500);
+                "Retry after backoff.", 500, 1);
             return;
         }
         memcpy(job->payload, payload, (size_t)hdr->payload_len);
         job->payload_len = hdr->payload_len;
     }
 
+    int is_detached = ((hdr->flags & FRDIPC_FLAG_DETACHED) != 0U) ? 1 : 0;
+
     job->client_stream_id = hdr->stream_id;
     job->client_req_id = hdr->req_id;
-    job->deadline_ms = hdr->deadline_ms;
+    job->deadline_ms = is_detached ? 0U : hdr->deadline_ms;
     job->flags = hdr->flags;
     job->client_wire_version = hdr->version;
     job->req_msg_type = hdr->msg_type;
     job->lane = cls.lane;
-    job->client_idx = c_idx;
+    job->client_idx = is_detached ? -1 : c_idx;
     job->client_gen = c->gen;
     job->agent_idx = agent_idx;
     job->worker_idx = -1;
     job->drr_cost = cls.drr_cost;
-    job->detached = ((hdr->flags & FRDIPC_FLAG_DETACHED) != 0U) ? 1 : 0;
+    job->detached = is_detached;
     job->has_affinity = cls.has_affinity;
     job->affinity_hash = cls.affinity_hash;
     job->enqueued_ms = now;
     snprintf(job->op_id, sizeof(job->op_id), "%s", cls.op_id);
     job->mcp_rpc_id_json = cls.mcp_rpc_id_json;
+
+    if (is_detached) {
+        ow_async_job_t *aj = ow_jobs_create(
+            &ow->jobs, cls.agent_id, (int)cls.lane + 1, cls.op_id,
+            ow->total_queued + 1, 0, 0ULL);
+        if (!aj) {
+            ow_job_free(job);
+            ow_send_rejected(
+                ow, c, hdr->version, hdr->stream_id, cls.op_id,
+                "env/queue-full",
+                "Overwatch async job table is full (max 1024 active jobs).",
+                "Wait for active jobs to complete or cancel stale jobs.", 250, 1);
+            return;
+        }
+        snprintf(job->async_job_id, sizeof(job->async_job_id), "%s", aj->job_id);
+        ow_agent_enqueue_tail(ow, job);
+        yyjson_mut_doc *adoc = ow_jobs_build_accepted_doc(aj);
+        if (adoc) {
+            ow_client_send_json(ow, c, hdr->version, FRDIPC_MSG_JOB_ACCEPTED,
+                                0U, hdr->stream_id, adoc);
+            yyjson_mut_doc_free(adoc);
+        }
+        ow_dispatch_queues(ow, now);
+        return;
+    }
 
     c->has_submitted_work = 1;
     ow_agent_enqueue_tail(ow, job);
@@ -2976,7 +3616,7 @@ static void ow_handle_client_frame(
             ow_handle_cancel(ow, c, c_idx, hdr, payload);
             break;
         case FRDIPC_MSG_JOB_QUERY:
-            ow_handle_job_query(ow, c, hdr, payload);
+            ow_handle_job_query(ow, c, c_idx, hdr, payload, now);
             break;
         case FRDIPC_MSG_EXEC_REQ:
         case FRDIPC_MSG_MCP_CALL:
@@ -3330,6 +3970,10 @@ static void ow_supervision_tick(ow_broker_t *ow, uint64_t now) {
         ow_maybe_scale_down(ow, now);
     }
 
+    /* 7b. Sync-to-async promotion & job waiter timeouts / WAL pruning */
+    ow_promote_deadline_jobs(ow, now);
+    ow_jobs_tick(&ow->jobs, now);
+
     /* 8. Idle TTL shutdown */
     if (ow->plan.idle_seconds > 0 &&
         ow->total_active == 0 &&
@@ -3512,6 +4156,12 @@ int frdc_overwatch_main(
     }
 
     ow_op_table_build(ow);
+    if (ow_jobs_init(&ow->jobs, ow_broker_job_send_cb, ow) != 0) {
+        fprintf(stderr, "Overwatch error: failed to initialize async job manager.\n");
+        free(ow->clients);
+        free(ow);
+        return 6;
+    }
 
     char err_buf[256];
     err_buf[0] = '\0';
@@ -3519,6 +4169,7 @@ int frdc_overwatch_main(
     if (!ow->loop) {
         fprintf(stderr, "Overwatch error: failed to bind '%s': %s\n",
                 ow->sock_path, err_buf[0] ? err_buf : "unknown error");
+        ow_jobs_destroy(&ow->jobs);
         free(ow->clients);
         free(ow);
         return 6;
@@ -3546,6 +4197,21 @@ int frdc_overwatch_main(
             } else {
                 wait_ms = (int)(OW_TICK_INTERVAL_MS - elapsed);
                 if (wait_ms < 1) wait_ms = 1;
+            }
+            uint64_t next_dl = ow_next_promotion_deadline_ms(ow);
+            uint64_t next_wd = ow_jobs_next_waiter_deadline_ms(&ow->jobs);
+            if (next_wd > 0ULL && (next_dl == 0ULL || next_wd < next_dl)) {
+                next_dl = next_wd;
+            }
+            if (next_dl > 0ULL) {
+                if (next_dl <= now) {
+                    wait_ms = 1;
+                } else {
+                    uint64_t rem = next_dl - now;
+                    if (rem < (uint64_t)wait_ms) {
+                        wait_ms = (rem < 1ULL) ? 1 : (int)rem;
+                    }
+                }
             }
         }
 
@@ -3660,6 +4326,11 @@ int frdc_overwatch_main(
             }
         }
 
+        if (!ow->shutting_down) {
+            ow_promote_deadline_jobs(ow, now);
+            ow_jobs_tick(&ow->jobs, now);
+        }
+
         if (now >= ow->last_tick_ms && (now - ow->last_tick_ms) >= OW_TICK_INTERVAL_MS) {
             ow_supervision_tick(ow, now);
         }
@@ -3708,6 +4379,7 @@ int frdc_overwatch_main(
         ow_job_free(j);
     }
 
+    ow_jobs_destroy(&ow->jobs);
     frdc_sys_loop_destroy(ow->loop);
     free(ow->clients);
     free(ow);

@@ -118,6 +118,13 @@ const _NON_COMPUTE_SLOT_OPS = (
     "daemon.restart",
     "daemon.status",
     "daemon.stop",
+    "job.submit",
+    "job.status",
+    "job.wait",
+    "job.result",
+    "job.cancel",
+    "job.list",
+    "sweep",
     "run",
     "serve",
 )
@@ -311,6 +318,68 @@ function _dispatch_meta_action(
     end
 end
 
+function _check_agent_budgets!(globals::GlobalOpts, ctx::ExecutionContext)::Nothing
+    bw = globals.budget_wall_ms
+    if bw !== nothing
+        el = elapsed_ms(ctx)
+        if bw <= 0 || el > Float64(bw)
+            throw(FrdcError(
+                "env/budget-exceeded",
+                "Wall-clock budget exceeded ($(round(el; digits = 1)) ms > $(bw) ms).";
+                exit_code = 6, retryable = false, field = "budget_wall_ms",
+                expected = "<= $(bw) ms", got = "$(round(el; digits = 1)) ms",
+                fix_hint = "Increase --budget-wall-ms or submit as an asynchronous job via 'frdc job submit'.",
+            ))
+        end
+    end
+    br = globals.budget_ram_mb
+    if br !== nothing
+        rss = _current_rss_mb()
+        if br <= 0 || rss > Float64(br)
+            throw(FrdcError(
+                "env/budget-exceeded",
+                "Memory budget exceeded ($(round(rss; digits = 1)) MiB > $(br) MiB).";
+                exit_code = 6, retryable = false, field = "budget_ram_mb",
+                expected = "<= $(br) MiB", got = "$(round(rss; digits = 1)) MiB",
+                fix_hint = "Increase --budget-ram-mb or reduce problem dimensions.",
+            ))
+        end
+    end
+    return nothing
+end
+
+function _dispatch_exec_with_budget(
+    op_id::String,
+    raw_params::Dict{String,Any},
+    eff_ctx::ExecutionContext,
+    globals::GlobalOpts,
+)::Envelope
+    try
+        _check_agent_budgets!(globals, eff_ctx)
+    catch ex
+        return error_envelope(op_id, map_exception(ex; op = op_id), eff_ctx)
+    end
+    bw = globals.budget_wall_ms
+    timer = (bw !== nothing && bw > 0) ?
+        Timer(_ -> cancel!(eff_ctx.cancel, "budget_wall_ms exceeded"), Float64(bw) / 1000.0) : nothing
+    env = try
+        execute_op(
+            op_id, raw_params, eff_ctx;
+            save = globals.save, save_plot = globals.save_plot, plot_theme = globals.plot_theme,
+            view = globals.view, select = globals.select, horizons = globals.horizons,
+            shocks = globals.shocks, vars = globals.vars, max_rows = globals.max_rows,
+        )
+    finally
+        timer !== nothing && close(timer)
+    end
+    try
+        _check_agent_budgets!(globals, eff_ctx)
+    catch ex
+        return error_envelope(op_id, map_exception(ex; op = op_id), eff_ctx)
+    end
+    return env
+end
+
 """
     dispatch(args::Vector{String}; ctx::Union{Nothing,ExecutionContext}=nothing, stdin_io::Union{Nothing,IO}=nothing) -> Tuple{Int,String}
 
@@ -350,40 +419,15 @@ function dispatch(
             return (0, rendered)
         end
 
-        if parsed.op_id == "run" && get(parsed.raw_params, "spec", nothing) == "-" && stdin_io !== nothing
+        eff_params = if parsed.op_id == "run" && get(parsed.raw_params, "spec", nothing) == "-" && stdin_io !== nothing
             raw_copy = copy(parsed.raw_params)
             raw_copy["spec"] = read(stdin_io, String)
-            env = execute_op(
-                parsed.op_id,
-                raw_copy,
-                eff_ctx;
-                save = parsed.globals.save,
-                save_plot = parsed.globals.save_plot,
-                plot_theme = parsed.globals.plot_theme,
-                view = parsed.globals.view,
-                select = parsed.globals.select,
-                horizons = parsed.globals.horizons,
-                shocks = parsed.globals.shocks,
-                vars = parsed.globals.vars,
-                max_rows = parsed.globals.max_rows,
-            )
-            return (_envelope_exit_code(env), render_output(env, eff_ctx))
+            raw_copy
+        else
+            parsed.raw_params
         end
 
-        env = execute_op(
-            parsed.op_id,
-            parsed.raw_params,
-            eff_ctx;
-            save = parsed.globals.save,
-            save_plot = parsed.globals.save_plot,
-            plot_theme = parsed.globals.plot_theme,
-            view = parsed.globals.view,
-            select = parsed.globals.select,
-            horizons = parsed.globals.horizons,
-            shocks = parsed.globals.shocks,
-            vars = parsed.globals.vars,
-            max_rows = parsed.globals.max_rows,
-        )
+        env = _dispatch_exec_with_budget(parsed.op_id, eff_params, eff_ctx, parsed.globals)
         return (_envelope_exit_code(env), render_output(env, eff_ctx))
     catch ex
         err = map_exception(ex)

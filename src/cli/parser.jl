@@ -9,9 +9,10 @@ const _GLOBAL_VALUE_FLAGS = (
     "--shocks", "--vars", "--max-rows", "--precision", "--seed",
     "--save", "--save-plot", "--plot-theme", "--log-level", "--view",
     "--params", "--max-output-bytes", "--agent-id",
+    "--wait-ms", "--budget-wall-ms", "--budget-ram-mb",
 )
 
-const _GLOBAL_BOOL_FLAGS = ("--no-daemon", "--unsafe-allow-heavy")
+const _GLOBAL_BOOL_FLAGS = ("--no-daemon", "--unsafe-allow-heavy", "--async", "--async-fallback")
 const _META_FLAGS = ("--version", "--help", "--warranty", "--conditions")
 
 function _meta_flag_sym(flag::String)::Union{Nothing,Symbol}
@@ -234,6 +235,11 @@ mutable struct _GlobalBuilder
     unsafe_allow_heavy::Bool
     max_output_bytes::Union{Nothing,Int}
     agent_id::Union{Nothing,String}
+    wait_ms::Union{Nothing,Int}
+    async_mode::Bool
+    async_fallback::Bool
+    budget_wall_ms::Union{Nothing,Int}
+    budget_ram_mb::Union{Nothing,Int}
     seen::Set{String}
 end
 
@@ -242,7 +248,7 @@ function _GlobalBuilder()
         :json, :columnar, :full, nothing, nothing, nothing, nothing,
         nothing, nothing, UInt64(42), nothing, nothing, :default,
         Logging.Warn, false, nothing, nothing, false, nothing, nothing,
-        Set{String}(),
+        nothing, false, false, nothing, nothing, Set{String}(),
     )
 end
 
@@ -252,8 +258,22 @@ function _build_globals(gb::_GlobalBuilder)::GlobalOpts
         gb.shocks, gb.vars, gb.max_rows, gb.precision, gb.seed,
         gb.save, gb.save_plot, gb.plot_theme, gb.log_level, gb.no_daemon,
         gb.view, gb.params_raw, gb.unsafe_allow_heavy, gb.max_output_bytes,
-        gb.agent_id,
+        gb.agent_id, gb.wait_ms, gb.async_mode, gb.async_fallback,
+        gb.budget_wall_ms, gb.budget_ram_mb,
     )
+end
+
+function _parse_nonneg_int_opt(flag::String, field::String, val::String)::Int
+    n = tryparse(Int, strip(val))
+    if n === nothing || n < 0
+        throw(FrdcError(
+            "usage/invalid-type",
+            "Invalid $(flag) value '$(val)': expected integer >= 0.";
+            exit_code = 2, retryable = true, field = field,
+            expected = "integer >= 0", got = val,
+        ))
+    end
+    return n
 end
 
 function _apply_global_flag!(
@@ -263,9 +283,12 @@ function _apply_global_flag!(
     args::Vector{String},
     idx::Int,
 )::Int
-    if flag == "--no-daemon" || flag == "--unsafe-allow-heavy"
+    if flag in _GLOBAL_BOOL_FLAGS
         bval = inline_val === nothing ? true : _parse_bool_str(flag, inline_val)
-        flag == "--no-daemon" ? (gb.no_daemon = bval) : (gb.unsafe_allow_heavy = bval)
+        flag == "--no-daemon" && (gb.no_daemon = bval)
+        flag == "--unsafe-allow-heavy" && (gb.unsafe_allow_heavy = bval)
+        flag == "--async" && (gb.async_mode = bval)
+        flag == "--async-fallback" && (gb.async_fallback = bval)
         return idx + 1
     end
 
@@ -423,6 +446,12 @@ function _apply_global_flag!(
         gb.max_output_bytes = n
     elseif flag == "--agent-id"
         gb.agent_id = _sanitize_agent_id(val)
+    elseif flag == "--wait-ms"
+        gb.wait_ms = _parse_nonneg_int_opt(flag, "wait_ms", val)
+    elseif flag == "--budget-wall-ms"
+        gb.budget_wall_ms = _parse_nonneg_int_opt(flag, "budget_wall_ms", val)
+    elseif flag == "--budget-ram-mb"
+        gb.budget_ram_mb = _parse_nonneg_int_opt(flag, "budget_ram_mb", val)
     end
     return next_idx
 end
@@ -437,6 +466,14 @@ function _apply_positional_shorthand!(
     if op.id == "run" && length(extra_pos) == 1
         cli_params["spec"] = extra_pos[1]
         push!(cli_keys, "spec")
+        return nothing
+    elseif (op.id in ("job.status", "job.result", "job.cancel")) && length(extra_pos) == 1
+        cli_params["job_id"] = extra_pos[1]
+        push!(cli_keys, "job_id")
+        return nothing
+    elseif op.id == "job.wait"
+        cli_params["job_ids"] = copy(extra_pos)
+        push!(cli_keys, "job_ids")
         return nothing
     elseif op.id == "schema" && length(extra_pos) <= 3
         if length(extra_pos) == 1

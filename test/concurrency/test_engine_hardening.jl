@@ -533,12 +533,14 @@ end
             end
         end
 
-        # Flat MCP tool catalog for structural pillar: exact 37 tools and zero :control ops
+        # Flat MCP tool catalog for structural pillar: exact 39 tools (5 control + 34 structural) and zero :control ops
         flat_tools = Friedman.build_mcp_tools(; mode = :flat, pillar_mask = Friedman.parse_pillar_mask("structural"))
         flat_names = Set(String[String(t["name"]) for t in flat_tools])
-        control_leaf_names = Set(Friedman._mcp_flat_leaf_name(spec.id) for spec in Friedman.list_ops() if spec.pillar === :control)
-        @test length(flat_tools) == 37 && length(flat_names) == 37 && isempty(intersect(flat_names, control_leaf_names))
+        builtin_flat_controls = Set(String["frdc_discover", "frdc_run_dag", "frdc_handle", "frdc_job", "frdc_sweep"])
+        control_leaf_names = setdiff(Set(Friedman._mcp_flat_leaf_name(spec.id) for spec in Friedman.list_ops() if spec.pillar === :control), builtin_flat_controls)
+        @test length(flat_tools) == 39 && length(flat_names) == 39 && isempty(intersect(flat_names, control_leaf_names))
         @test "frdc_discover" in flat_names && "frdc_run_dag" in flat_names && "frdc_handle" in flat_names
+        @test "frdc_job" in flat_names && "frdc_sweep" in flat_names
         @test "frdc_structural_solve" in flat_names
     end
 

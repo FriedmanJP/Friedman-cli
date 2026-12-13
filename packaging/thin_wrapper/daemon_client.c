@@ -649,6 +649,16 @@ static int posix_write_all(int fd, const uint8_t *buf, size_t len) {
     return 0;
 }
 
+static void posix_send_cancel_frame_v3(int fd, uint64_t stream_id, int sig) {
+    const char *reason = (sig == SIGTERM) ? "sigterm" : "sigint";
+    uint32_t rlen = (uint32_t)strlen(reason);
+    uint8_t chdr[FRDIPC_HEADER_V3_SIZE];
+    frdc_ipc_encode_header_v3(chdr, FRDIPC_MSG_CANCEL_REQ, 0U, stream_id, 0U, rlen);
+    if (posix_write_all(fd, chdr, FRDIPC_HEADER_V3_SIZE) == 0 && rlen > 0U) {
+        (void)posix_write_all(fd, (const uint8_t *)reason, rlen);
+    }
+}
+
 static void posix_send_cancel_frame(int fd, uint32_t req_id, int sig) {
     const char *reason = (sig == SIGTERM) ? "sigterm" : "sigint";
     uint32_t rlen = (uint32_t)strlen(reason);
@@ -1132,6 +1142,240 @@ int frdc_ipc_exchange(
 #endif
 }
 
+static int ipc_exchange_v3(
+    const char *sock_path,
+    const char *engine_path,
+    int allow_autostart,
+    uint8_t msg_type,
+    uint16_t flags,
+    uint64_t stream_id,
+    uint32_t deadline_ms,
+    const uint8_t *payload,
+    uint32_t payload_len,
+    frdc_ipc_frame_t *reply_out,
+    char *err_buf,
+    size_t err_cap)
+{
+    if (!sock_path || !reply_out) return -1;
+    memset(reply_out, 0, sizeof(*reply_out));
+    if (err_buf && err_cap > 0) err_buf[0] = '\0';
+
+    if (payload_len > FRDIPC_MAX_PAYLOAD) {
+        if (err_buf && err_cap > 0) {
+            snprintf(err_buf, err_cap, "FRDIPC payload exceeds maximum size");
+        }
+        return -1;
+    }
+
+    uint8_t req_hdr[FRDIPC_HEADER_V3_SIZE];
+    frdc_ipc_encode_header_v3(req_hdr, msg_type, flags, stream_id, deadline_ms, payload_len);
+
+    int skip_progress = (msg_type == FRDIPC_MSG_EXEC_REQ || msg_type == FRDIPC_MSG_MCP_CALL);
+
+#ifdef _WIN32
+    HANDLE h = win_connect_or_autostart(sock_path, engine_path, allow_autostart);
+    if (h == INVALID_HANDLE_VALUE) {
+        if (err_buf && err_cap > 0) {
+            snprintf(err_buf, err_cap, "Unable to connect to daemon pipe '%s'", sock_path);
+        }
+        return -1;
+    }
+
+    if (win_pipe_write_all(h, req_hdr, FRDIPC_HEADER_V3_SIZE) != 0 ||
+        (payload_len > 0 && win_pipe_write_all(h, payload, payload_len) != 0)) {
+        CloseHandle(h);
+        if (err_buf && err_cap > 0) {
+            snprintf(err_buf, err_cap, "Failed to write FRDIPC v3 request frame");
+        }
+        return -1;
+    }
+
+    for (;;) {
+        int rr = win_read_ipc_frame(h, reply_out, err_buf, err_cap);
+        if (rr != 0) {
+            CloseHandle(h);
+            return rr;
+        }
+        if (skip_progress && reply_out->msg_type == FRDIPC_MSG_PROGRESS) {
+            frdc_ipc_frame_free(reply_out);
+            continue;
+        }
+        break;
+    }
+
+    CloseHandle(h);
+    return 0;
+#else
+    int fd = posix_connect_or_autostart(sock_path, engine_path, allow_autostart);
+    if (fd < 0) {
+        if (err_buf && err_cap > 0) {
+            snprintf(err_buf, err_cap, "Unable to connect to daemon socket '%s'", sock_path);
+        }
+        return -1;
+    }
+
+    if (posix_write_all(fd, req_hdr, FRDIPC_HEADER_V3_SIZE) != 0 ||
+        (payload_len > 0 && posix_write_all(fd, payload, payload_len) != 0)) {
+        close(fd);
+        if (err_buf && err_cap > 0) {
+            snprintf(err_buf, err_cap, "Failed to write FRDIPC v3 request frame");
+        }
+        return -1;
+    }
+
+    for (;;) {
+        int rr = posix_read_ipc_frame(fd, reply_out, err_buf, err_cap);
+        if (rr == -2) {
+            posix_send_cancel_frame_v3(fd, stream_id, (int)g_cancel_sig);
+            close(fd);
+            return -2;
+        }
+        if (rr != 0) {
+            close(fd);
+            return rr;
+        }
+        if (skip_progress && reply_out->msg_type == FRDIPC_MSG_PROGRESS) {
+            frdc_ipc_frame_free(reply_out);
+            continue;
+        }
+        break;
+    }
+
+    close(fd);
+    return 0;
+#endif
+}
+
+static int ipc_parse_nonneg_i64(const char *s, int64_t *out) {
+    if (!s || !out || s[0] == '\0') return 0;
+    char *endp = NULL;
+    errno = 0;
+    long long v = strtoll(s, &endp, 10);
+    if (errno != 0 || !endp || endp == s || *endp != '\0' || v < 0LL) return 0;
+    *out = (int64_t)v;
+    return 1;
+}
+
+static void ipc_emit_job_accepted_envelope(const frdc_ipc_frame_t *reply) {
+    const char *job_id = "";
+    const char *state = "queued";
+    const char *op_s = "job.submit";
+    const char *next_action = "";
+    int64_t lane = 2;
+    int64_t queue_pos = 0;
+
+    yyjson_doc *jdoc = (reply->payload && reply->payload_len > 0U)
+        ? yyjson_read((const char *)reply->payload, (size_t)reply->payload_len, 0)
+        : NULL;
+    yyjson_val *jroot = jdoc ? yyjson_doc_get_root(jdoc) : NULL;
+    if (jroot && yyjson_is_obj(jroot)) {
+        yyjson_val *v = yyjson_obj_get(jroot, "job_id");
+        if (v && yyjson_is_str(v)) job_id = yyjson_get_str(v);
+        v = yyjson_obj_get(jroot, "state");
+        if (v && yyjson_is_str(v)) state = yyjson_get_str(v);
+        v = yyjson_obj_get(jroot, "op");
+        if (v && yyjson_is_str(v) && yyjson_get_len(v) > 0U) op_s = yyjson_get_str(v);
+        v = yyjson_obj_get(jroot, "next_action");
+        if (v && yyjson_is_str(v)) next_action = yyjson_get_str(v);
+        v = yyjson_obj_get(jroot, "lane");
+        if (v && yyjson_is_int(v)) lane = yyjson_get_sint(v);
+        v = yyjson_obj_get(jroot, "queue_position");
+        if (v && yyjson_is_int(v)) queue_pos = yyjson_get_sint(v);
+    }
+
+    char next_buf[96];
+    if (next_action[0] == '\0' && job_id[0] != '\0') {
+        snprintf(next_buf, sizeof(next_buf), "frdc job wait %.47s", job_id);
+        next_action = next_buf;
+    }
+
+    yyjson_mut_doc *doc = yyjson_mut_doc_new(NULL);
+    if (doc) {
+        yyjson_mut_val *root = yyjson_mut_obj(doc);
+        yyjson_mut_doc_set_root(doc, root);
+
+        yyjson_mut_obj_add_int(doc, root, "schema_version", 2);
+        yyjson_mut_obj_add_str(doc, root, "mode", "single");
+        yyjson_mut_obj_add_str(doc, root, "status", "ok");
+        yyjson_mut_obj_add_strcpy(doc, root, "op", op_s);
+
+        yyjson_mut_val *meta = yyjson_mut_obj(doc);
+        yyjson_mut_obj_add_str(doc, meta, "cli_version", "2.0.0");
+        yyjson_mut_obj_add_str(doc, meta, "detail", "full");
+        yyjson_mut_obj_add_real(doc, meta, "elapsed_ms", 0.0);
+        yyjson_mut_obj_add_str(doc, meta, "julia_version", "1.13");
+        yyjson_mut_obj_add_str(doc, meta, "mems_version", "2.1.0");
+        yyjson_mut_obj_add_str(doc, meta, "request_id", "overwatch");
+        yyjson_mut_obj_add_int(doc, meta, "seed", 42);
+        yyjson_mut_obj_add_str(doc, meta, "table_layout", "columnar");
+        yyjson_mut_obj_add_str(doc, meta, "wire_precision", "exact");
+        yyjson_mut_obj_add_strcpy(doc, meta, "job_id", job_id);
+        yyjson_mut_obj_add_bool(doc, meta, "async", true);
+        yyjson_mut_obj_add_val(doc, root, "meta", meta);
+
+        yyjson_mut_val *tables = yyjson_mut_arr(doc);
+        yyjson_mut_val *tbl = yyjson_mut_obj(doc);
+        yyjson_mut_obj_add_str(doc, tbl, "name", "result");
+        yyjson_mut_obj_add_str(doc, tbl, "layout", "columnar");
+
+        yyjson_mut_val *schema = yyjson_mut_arr(doc);
+        yyjson_mut_val *c1 = yyjson_mut_obj(doc);
+        yyjson_mut_obj_add_str(doc, c1, "name", "key");
+        yyjson_mut_obj_add_str(doc, c1, "type", "string");
+        yyjson_mut_arr_append(schema, c1);
+        yyjson_mut_val *c2 = yyjson_mut_obj(doc);
+        yyjson_mut_obj_add_str(doc, c2, "name", "value");
+        yyjson_mut_obj_add_str(doc, c2, "type", "any");
+        yyjson_mut_arr_append(schema, c2);
+        yyjson_mut_obj_add_val(doc, tbl, "schema", schema);
+
+        yyjson_mut_obj_add_int(doc, tbl, "nrows_total", 6);
+        yyjson_mut_obj_add_int(doc, tbl, "nrows_returned", 6);
+        yyjson_mut_obj_add_bool(doc, tbl, "truncated", false);
+
+        yyjson_mut_val *cols = yyjson_mut_obj(doc);
+        yyjson_mut_val *kcol = yyjson_mut_arr(doc);
+        yyjson_mut_val *vcol = yyjson_mut_arr(doc);
+
+        yyjson_mut_arr_add_str(doc, kcol, "job_id");
+        yyjson_mut_arr_add_strcpy(doc, vcol, job_id);
+        yyjson_mut_arr_add_str(doc, kcol, "lane");
+        yyjson_mut_arr_add_sint(doc, vcol, lane);
+        yyjson_mut_arr_add_str(doc, kcol, "next_action");
+        yyjson_mut_arr_add_strcpy(doc, vcol, next_action);
+        yyjson_mut_arr_add_str(doc, kcol, "ok");
+        yyjson_mut_arr_add_bool(doc, vcol, true);
+        yyjson_mut_arr_add_str(doc, kcol, "queue_position");
+        yyjson_mut_arr_add_sint(doc, vcol, queue_pos);
+        yyjson_mut_arr_add_str(doc, kcol, "state");
+        yyjson_mut_arr_add_strcpy(doc, vcol, state);
+
+        yyjson_mut_obj_add_val(doc, cols, "key", kcol);
+        yyjson_mut_obj_add_val(doc, cols, "value", vcol);
+        yyjson_mut_obj_add_val(doc, tbl, "columns", cols);
+        yyjson_mut_arr_append(tables, tbl);
+
+        yyjson_mut_obj_add_val(doc, root, "tables", tables);
+        yyjson_mut_obj_add_val(doc, root, "reports", yyjson_mut_obj(doc));
+        yyjson_mut_obj_add_val(doc, root, "artifacts", yyjson_mut_arr(doc));
+        yyjson_mut_obj_add_null(doc, root, "nodes");
+        yyjson_mut_obj_add_val(doc, root, "warnings", yyjson_mut_arr(doc));
+        yyjson_mut_obj_add_null(doc, root, "error");
+
+        size_t out_len = 0U;
+        char *out_s = yyjson_mut_write(doc, 0, &out_len);
+        if (out_s) {
+            (void)fwrite(out_s, 1U, out_len, stdout);
+            (void)fputc('\n', stdout);
+            (void)fflush(stdout);
+            free(out_s);
+        }
+        yyjson_mut_doc_free(doc);
+    }
+
+    if (jdoc) yyjson_doc_free(jdoc);
+}
+
 static int ipc_argv_needs_stdin(int argc, char **argv) {
     for (int i = 1; i < argc; i++) {
         const char *a = argv[i];
@@ -1200,6 +1444,51 @@ int frdc_daemon_exec(
         stdin_buf = ipc_read_all_stdin(&stdin_len);
     }
 
+    int async_mode = 0;
+    int async_fallback = 0;
+    int has_wait_ms = 0;
+    int64_t wait_ms_val = 0;
+    int has_budget_wall = 0;
+    int64_t budget_wall_val = 0;
+    int has_budget_ram = 0;
+    int64_t budget_ram_val = 0;
+    const char *agent_id_arg = NULL;
+
+    for (int i = 1; i < argc; i++) {
+        const char *tok = argv[i];
+        if (!tok || strncmp(tok, "--", 2) != 0) continue;
+        const char *eq = strchr(tok, '=');
+        char fbuf[64];
+        const char *val = NULL;
+        if (eq) {
+            size_t fl = (size_t)(eq - tok);
+            if (fl >= sizeof(fbuf)) fl = sizeof(fbuf) - 1U;
+            memcpy(fbuf, tok, fl);
+            fbuf[fl] = '\0';
+            val = eq + 1;
+        } else {
+            snprintf(fbuf, sizeof(fbuf), "%s", tok);
+        }
+
+        if (strcmp(fbuf, "--async") == 0) {
+            async_mode = val ? (ipc_env_is_falsy(val) ? 0 : 1) : 1;
+        } else if (strcmp(fbuf, "--async-fallback") == 0) {
+            async_fallback = val ? (ipc_env_is_falsy(val) ? 0 : 1) : 1;
+        } else if (strcmp(fbuf, "--wait-ms") == 0) {
+            const char *v = val ? val : ((i + 1 < argc) ? argv[++i] : NULL);
+            if (v && ipc_parse_nonneg_i64(v, &wait_ms_val)) has_wait_ms = 1;
+        } else if (strcmp(fbuf, "--budget-wall-ms") == 0) {
+            const char *v = val ? val : ((i + 1 < argc) ? argv[++i] : NULL);
+            if (v && ipc_parse_nonneg_i64(v, &budget_wall_val)) has_budget_wall = 1;
+        } else if (strcmp(fbuf, "--budget-ram-mb") == 0) {
+            const char *v = val ? val : ((i + 1 < argc) ? argv[++i] : NULL);
+            if (v && ipc_parse_nonneg_i64(v, &budget_ram_val)) has_budget_ram = 1;
+        } else if (strcmp(fbuf, "--agent-id") == 0) {
+            const char *v = val ? val : ((i + 1 < argc) ? argv[++i] : NULL);
+            if (v && v[0] != '\0') agent_id_arg = v;
+        }
+    }
+
     yyjson_mut_doc *doc = yyjson_mut_doc_new(NULL);
     if (!doc) {
         free(stdin_buf);
@@ -1224,6 +1513,17 @@ int frdc_daemon_exec(
         yyjson_mut_obj_add_str(doc, root, "data_root", data_root);
     }
 
+    const char *eff_agent = agent_id_arg ? agent_id_arg : getenv("FRDC_AGENT_ID");
+    if (eff_agent && eff_agent[0] != '\0') {
+        yyjson_mut_obj_add_str(doc, root, "agent_id", eff_agent);
+    }
+    if (has_budget_wall) {
+        yyjson_mut_obj_add_sint(doc, root, "budget_wall_ms", budget_wall_val);
+    }
+    if (has_budget_ram) {
+        yyjson_mut_obj_add_sint(doc, root, "budget_ram_mb", budget_ram_val);
+    }
+
     if (stdin_buf) {
         yyjson_mut_obj_add_strn(doc, root, "stdin", stdin_buf, stdin_len);
     }
@@ -1245,6 +1545,24 @@ int frdc_daemon_exec(
 #endif
     if (req_id == 0U) req_id = 1U;
 
+    uint16_t req_flags = 0U;
+    uint32_t req_deadline_ms = 0U;
+    if (async_mode) {
+        req_flags |= (uint16_t)FRDIPC_FLAG_DETACHED;
+    } else if (async_fallback) {
+        if (has_wait_ms && wait_ms_val == 0) {
+            req_flags |= (uint16_t)FRDIPC_FLAG_DETACHED;
+        } else {
+            req_flags |= (uint16_t)FRDIPC_FLAG_ASYNC_ALLOWED;
+            int64_t dl = has_wait_ms ? wait_ms_val : 5000LL;
+            if (dl > 3600000LL) dl = 3600000LL;
+            req_deadline_ms = (uint32_t)dl;
+        }
+    } else if (has_wait_ms && wait_ms_val > 0) {
+        int64_t dl = (wait_ms_val > 3600000LL) ? 3600000LL : wait_ms_val;
+        req_deadline_ms = (uint32_t)dl;
+    }
+
     frdc_ipc_frame_t reply;
     memset(&reply, 0, sizeof(reply));
     char err_buf[256];
@@ -1264,18 +1582,35 @@ int frdc_daemon_exec(
     int term_installed = (sigaction(SIGTERM, &sa, &old_term) == 0);
 #endif
 
-    int rc = frdc_ipc_exchange(
-        sock_path,
-        engine_path,
-        1,
-        FRDIPC_MSG_EXEC_REQ,
-        0U,
-        req_id,
-        (const uint8_t *)req_json,
-        (uint32_t)req_len,
-        &reply,
-        err_buf,
-        sizeof(err_buf));
+    int rc;
+    if (req_flags != 0U || req_deadline_ms > 0U) {
+        rc = ipc_exchange_v3(
+            sock_path,
+            engine_path,
+            1,
+            FRDIPC_MSG_EXEC_REQ,
+            req_flags,
+            (uint64_t)req_id,
+            req_deadline_ms,
+            (const uint8_t *)req_json,
+            (uint32_t)req_len,
+            &reply,
+            err_buf,
+            sizeof(err_buf));
+    } else {
+        rc = frdc_ipc_exchange(
+            sock_path,
+            engine_path,
+            1,
+            FRDIPC_MSG_EXEC_REQ,
+            0U,
+            req_id,
+            (const uint8_t *)req_json,
+            (uint32_t)req_len,
+            &reply,
+            err_buf,
+            sizeof(err_buf));
+    }
     free(req_json);
 
 #ifndef _WIN32
@@ -1292,6 +1627,13 @@ int frdc_daemon_exec(
 
     if (rc != 0) {
         return -1;
+    }
+
+    if (reply.msg_type == FRDIPC_MSG_JOB_ACCEPTED) {
+        ipc_emit_job_accepted_envelope(&reply);
+        frdc_ipc_frame_free(&reply);
+        if (exit_code_out) *exit_code_out = 0;
+        return 0;
     }
 
     /* Backpressure / admission rejection: emit structured error envelope and
