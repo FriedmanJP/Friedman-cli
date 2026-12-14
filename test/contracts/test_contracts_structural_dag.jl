@@ -187,12 +187,12 @@ end
             rng = Random.Xoshiro(9101),
         )
 
-        @testset "structural.preset catalog (22 entries), canonical presets, Economy report parity, and update-params" begin
+        @testset "structural.preset catalog (48 entries), canonical presets, Economy report parity, and update-params" begin
             _, env_list = _sd_exec_ok("structural.preset", Dict{String,Any}("list" => true), ctx)
-            @test Int(env_list["tables"][1]["nrows_total"]) == 22
+            @test Int(env_list["tables"][1]["nrows_total"]) == 48
             kinds_col = String[String(k) for k in env_list["tables"][1]["columns"]["kind"]]
-            @test count(==("model"), kinds_col) == 15
-            @test count(==("block"), kinds_col) == 7
+            @test count(==("model"), kinds_col) == 33
+            @test count(==("block"), kinds_col) == 15
 
             preset_cases = (
                 ("smets_wouters_2007", "sw2007.jld2", Dict{String,Any}()),

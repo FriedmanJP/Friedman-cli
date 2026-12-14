@@ -164,6 +164,9 @@ function _pack_op_dict(spec::Friedman.OpSpec)::Dict{String,Any}
         "accepts_handle" => spec.accepts_handle,
         "produces_handle" => spec.produces_handle,
         "supports_plot" => spec.supports_plot,
+        "cost_class" => string(spec.cost_class),
+        "base_mem_mb" => spec.base_mem_mb,
+        "pure_compute" => spec.pure_compute,
         "upstream_fn" => spec.upstream_fn === nothing ? nothing : string(spec.upstream_fn),
         "params" => Dict{String,Any}[_pack_param_dict(p) for p in spec.params],
         "schema" => Friedman.op_json_schema(spec),
@@ -196,7 +199,15 @@ function _build_catalog()::Dict{String,Any}
         mode = :all,
         pillar_mask = Friedman.PILLAR_ALL_MASK,
     )
-    expected_control = ("frdc_discover", "frdc_exec", "frdc_run_dag", "frdc_handle", "frdc_schema")
+    expected_control = (
+        "frdc_discover",
+        "frdc_exec",
+        "frdc_run_dag",
+        "frdc_handle",
+        "frdc_schema",
+        "frdc_job",
+        "frdc_sweep",
+    )
     expected_pillars = Tuple("frdc_" * string(p) for p in Friedman.PILLAR_ORDER)
 
     control_set = Set{String}(expected_control)

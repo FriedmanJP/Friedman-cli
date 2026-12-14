@@ -361,7 +361,7 @@ libcurl, libssh2, Zlib, etc.) inside `LICENSE.md` in this same directory
 
     # 8. Write release-stamped SOURCE_OFFER.txt (GPLv3 §6(b)/(d) + MPL-2.0 §3.2(b))
     offer_path = joinpath(app_dir, "SOURCE_OFFER.txt")
-    mems_ver = let found = "2.0.1"
+    mems_ver = let found = "2.1.1"
         for p in pkg_sbom
             p["name"] == "MacroEconometricModels" && (found = p["version"]; break)
         end

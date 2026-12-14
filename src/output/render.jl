@@ -192,8 +192,15 @@ Serialize an `Envelope` according to `ctx.format`:
 function render_output(env::Envelope, ctx::ExecutionContext)::String
     fmt = ctx.format
     if fmt == :json
+        eff_env = if ctx.max_output_bytes !== nothing &&
+                     ctx.max_output_bytes > 0 &&
+                     !any(a -> a.kind == "spill", env.artifacts)
+            apply_output_budget_spill(env, ctx)
+        else
+            env
+        end
         return sprint() do io
-            write_envelope_json(io, env; layout = ctx.table_layout, precision = ctx.wire_precision)
+            write_envelope_json(io, eff_env; layout = ctx.table_layout, precision = ctx.wire_precision)
         end
     elseif fmt == :ndjson
         return _render_ndjson(env, ctx.wire_precision)

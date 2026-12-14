@@ -170,6 +170,39 @@ function ParamSpec(
     )
 end
 
+const _IMPURE_OP_IDS = ("data.import", "data.export", "data.load", "plot", "report", "report.refs", "run", "serve", "schema", "structural.build")
+const _PURE_TOP_OPS = ("irf", "fevd", "hd", "forecast", "nowcast")
+const _PURE_DATA_OPS = ("data.example", "data.transform", "data.simulate", "data.describe", "data.diagnose", "data.balance", "data.dropna", "data.fix", "data.keeprows", "data.truth")
+const _HEAVY_OP_IDS = ("structural.estimate", "estimate.multivariate.tvpvar", "estimate.multivariate.mfvar", "run")
+const _FAST_EXACT_OPS = (
+    "report", "report.refs", "structural.preset", "structural.determinacy",
+    "structural.steady-state", "structural.steady_state",
+    "estimate.regression.ols", "estimate.regression.reg", "estimate.regression.iv",
+    "estimate.regression.logit", "estimate.regression.probit",
+)
+const _PURE_PREFIXES = ("math.", "test.", "filter.", "spectral.", "estimate.", "identify.", "select.", "io.", "forecast.", "nowcast.", "structural.", "data.panel.")
+const _FAST_PREFIXES = ("handle.", "data.", "math.", "test.", "filter.", "spectral.", "select.", "io.")
+
+@inline _cost_class_base_mem(cost_class::Symbol)::Int =
+    cost_class === :fast ? 16 : (cost_class === :heavy ? 256 : 64)
+
+function _infer_op_metadata(id::String, pillar::Symbol)::Tuple{Bool,Symbol,Int}
+    pure = if pillar === :control || startswith(id, "handle.") || startswith(id, "daemon.") ||
+              startswith(id, "cache.") || (id in _IMPURE_OP_IDS)
+        false
+    else
+        any(p -> startswith(id, p), _PURE_PREFIXES) || (id in _PURE_TOP_OPS) || (id in _PURE_DATA_OPS)
+    end
+    cost = if id in _HEAVY_OP_IDS
+        :heavy
+    elseif pillar === :control || (id in _FAST_EXACT_OPS) || any(p -> startswith(id, p), _FAST_PREFIXES)
+        :fast
+    else
+        :standard
+    end
+    return (pure, cost, _cost_class_base_mem(cost))
+end
+
 struct OpSpec
     id::String
     path::Vector{String}
@@ -183,6 +216,9 @@ struct OpSpec
     produces_handle::Bool
     supports_plot::Bool
     tags::Vector{String}
+    pure_compute::Bool
+    cost_class::Symbol
+    base_mem_mb::Int
 end
 
 function OpSpec(
@@ -198,7 +234,26 @@ function OpSpec(
     produces_handle::Bool = false,
     supports_plot::Bool = false,
     tags::AbstractVector{<:AbstractString} = String[],
+    pure_compute::Union{Nothing,Bool} = nothing,
+    cost_class::Union{Nothing,Symbol} = nothing,
+    base_mem_mb::Union{Nothing,Int} = nothing,
 )
+    def_pure, def_cost, def_mem = _infer_op_metadata(id, pillar)
+    eff_pure = pure_compute === nothing ? def_pure : pure_compute
+    eff_cost = cost_class === nothing ? def_cost : cost_class
+    if !(eff_cost in (:fast, :standard, :heavy))
+        throw(FrdcError(
+            "usage/invalid-choice",
+            "Invalid OpSpec cost_class ':$(eff_cost)' for '$(id)'.";
+            exit_code = 2,
+            field = "cost_class",
+            expected = "fast, standard, heavy",
+            got = string(eff_cost),
+        ))
+    end
+    eff_mem = base_mem_mb === nothing ?
+        (cost_class === nothing ? def_mem : _cost_class_base_mem(eff_cost)) :
+        max(1, base_mem_mb)
     return OpSpec(
         id,
         String[String(t) for t in path],
@@ -212,6 +267,9 @@ function OpSpec(
         produces_handle,
         supports_plot,
         String[String(t) for t in tags],
+        eff_pure,
+        eff_cost,
+        eff_mem,
     )
 end
 

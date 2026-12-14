@@ -273,11 +273,20 @@ function map_exception(ex; op::Union{Nothing,AbstractString} = nothing)::FrdcErr
             )
         end
         return FrdcError(
-            "internal/unexpected",
+            "spec/invalid",
             msg;
-            exit_code = 1,
-            retryable = false,
-            fix_hint = "Inspect the error message and input arguments.",
+            exit_code = 4,
+            retryable = true,
+            fix_hint = "Review model specification, lag order, sample size, and input parameter values.",
+            schema_ref = sref,
+        )
+    elseif ex isa DomainError
+        return FrdcError(
+            "model/domain",
+            _extract_exc_message(ex);
+            exit_code = 5,
+            retryable = true,
+            fix_hint = "Verify parameter bounds, positive-definiteness, and valid numeric domains for the requested operation.",
             schema_ref = sref,
         )
     elseif ex isa DimensionMismatch

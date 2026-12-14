@@ -205,6 +205,8 @@ function _handle_irf(params::Dict{Symbol,Any}, ctx::ExecutionContext)
         :space => params[:space],
         :regime => params[:regime],
         :normalize => params[:normalize],
+        :from => params[:from],
+        :sss_method => params[:sss_method],
     ]
     _pe_append_extra!(cands, params[:extra])
     out = _pe_invoke_dynamic(MEM.irf, args, cands, ctx; op_id = "irf")
@@ -447,11 +449,13 @@ function register_post_estimation_ops!()::Nothing
             _pe_p(:space, :symbol; choices = ["factor", "panel"], desc = "Response space for FAVAR/SDFM models.", uk = :space),
             _pe_p(:regime, :symbol; desc = "Regime selector for state-dependent LP models.", uk = :regime),
             _pe_p(:normalize, :symbol; choices = ["unit_variance", "unit_effect"], desc = "Shock impact normalization.", uk = :normalize),
+            _pe_p(:from, :symbol; choices = ["deterministic_ss", "stochastic_ss"], desc = "Starting point for higher-order perturbation IRFs (deterministic_ss or stochastic_ss).", uk = :from),
+            _pe_p(:sss_method, :symbol; choices = ["pruned", "fixed_point"], desc = "Stochastic steady-state method when --from stochastic_ss (pruned or fixed_point).", uk = :sss_method),
             _pe_p(:cumulative, :bool; default = false, desc = "Accumulate impulse responses via cumulative_irf."),
             _pe_p(:orth, :bool; desc = "Orthogonalized (true) vs generalized (false) IRF where supported."),
             _pe_p(:extra, :json; desc = "Optional model-specific keyword overrides forwarded via Base.kwarg_decl."),
         ],
-        :irf, [:method, :shock, :central, :ci_method, :n_boot, :conf_level, :quantiles, :shock_names, :space, :regime, :normalize, :rng],
+        :irf, [:method, :shock, :central, :ci_method, :n_boot, :conf_level, :quantiles, :shock_names, :space, :regime, :normalize, :from, :sss_method, :rng],
         ["irf", "impulse-response", "post-estimation", "handle", "multivariate"])
 
     _pe_reg!("fevd", _handle_fevd,

@@ -296,9 +296,9 @@ using Friedman
 
     @testset "MCP build_mcp_tools topologies and flat <= 64 cap enforcement" begin
         all_tools = Friedman.build_mcp_tools(; mode = :all, pillar_mask = Friedman.PILLAR_ALL_MASK)
-        @test length(all_tools) == 16
+        @test length(all_tools) == 18
         all_names = Set(String[t["name"] for t in all_tools])
-        for req in ("frdc_discover", "frdc_exec", "frdc_run_dag", "frdc_handle", "frdc_schema", "frdc_structural")
+        for req in ("frdc_discover", "frdc_exec", "frdc_run_dag", "frdc_handle", "frdc_schema", "frdc_job", "frdc_sweep", "frdc_structural")
             @test req in all_names
         end
 
@@ -306,30 +306,30 @@ using Friedman
             mode = :all,
             pillar_mask = Friedman.parse_pillar_mask("structural"),
         )
-        @test length(struct_tools) == 4
+        @test length(struct_tools) == 6
         @test Set(String[t["name"] for t in struct_tools]) ==
-              Set(["frdc_discover", "frdc_run_dag", "frdc_handle", "frdc_structural"])
+              Set(["frdc_discover", "frdc_run_dag", "frdc_handle", "frdc_job", "frdc_sweep", "frdc_structural"])
 
         min_tools = Friedman.build_mcp_tools(; mode = :minimal)
-        @test length(min_tools) == 4
+        @test length(min_tools) == 6
         @test Set(String[t["name"] for t in min_tools]) ==
-              Set(["frdc_discover", "frdc_exec", "frdc_run_dag", "frdc_handle"])
+              Set(["frdc_discover", "frdc_exec", "frdc_run_dag", "frdc_handle", "frdc_job", "frdc_sweep"])
 
-        # Flat mode succeeds at exact cap (3 control + 61 ops = 64) and rejects > 64
+        # Flat mode succeeds at exact cap (5 control + 59 ops = 64) and rejects > 64
         noop(params::Dict{Symbol,Any}, ctx::Friedman.ExecutionContext) = nothing
-        ops_61 = Friedman.OpSpec[
+        ops_59 = Friedman.OpSpec[
             Friedman.OpSpec("core.op$(i)", noop; pillar = :core, summary = "Synthetic op $(i).")
-            for i in 1:61
+            for i in 1:59
         ]
-        flat_ok = Friedman.build_mcp_tools(; mode = :flat, ops = ops_61)
+        flat_ok = Friedman.build_mcp_tools(; mode = :flat, ops = ops_59)
         @test length(flat_ok) == 64
 
-        ops_65 = Friedman.OpSpec[
+        ops_60 = Friedman.OpSpec[
             Friedman.OpSpec("core.op$(i)", noop; pillar = :core, summary = "Synthetic op $(i).")
-            for i in 1:65
+            for i in 1:60
         ]
         err_cap = try
-            Friedman.build_mcp_tools(; mode = :flat, ops = ops_65)
+            Friedman.build_mcp_tools(; mode = :flat, ops = ops_60)
             nothing
         catch e
             e

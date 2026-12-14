@@ -1,0 +1,511 @@
+# Friedman-cli
+# Copyright (C) 2025-2026 Wookyung Chung <chung@friedman.jp>
+#
+# This file is part of Friedman-cli.
+# Licensed under GPL-3.0-only. See LICENSE for details.
+
+const _SWEEP_GRID_MODES = ["cartesian", "zip", "sobol"]
+const _SWEEP_SHARD_MODES = ["auto", "local", "broker"]
+const _SWEEP_PRIMES = (2, 3, 5, 7, 11, 13, 17, 19, 23, 29, 31, 37, 41, 43, 47, 53, 59, 61, 67, 71, 73, 79, 83, 89, 97)
+
+_sw_err(code::String, msg::String, field::String; exit_code::Int = exit_code_for(code), expected = nothing, got = nothing, fix_hint = nothing) =
+    throw(FrdcError(code, msg; exit_code = exit_code, retryable = exit_code == 2, field = field, expected = expected, got = got, fix_hint = fix_hint))
+
+function _sw_radical_inverse(idx::Int, base::Int)::Float64
+    f, r, n, inv_b = 1.0, 0.0, idx, 1.0 / Float64(base)
+    while n > 0; f *= inv_b; r += f * Float64(n % base); n = div(n, base); end
+    return r
+end
+
+function _sw_parse_axis(name::String, spec)::Tuple{Vector{Any},Union{Nothing,Tuple{Float64,Float64,Int}}}
+    if spec isa AbstractDict
+        raw_lo = get(spec, "min", get(spec, :min, nothing))
+        raw_hi = get(spec, "max", get(spec, :max, nothing))
+        raw_st = get(spec, "steps", get(spec, :steps, get(spec, "n", get(spec, :n, nothing))))
+        (raw_lo === nothing || raw_hi === nothing || raw_st === nothing) &&
+            _sw_err("usage/invalid-type", "Grid range for '$(name)' requires 'min', 'max', and 'steps'.", "grid.$(name)"; expected = "{\"min\":a,\"max\":b,\"steps\":n}")
+        lo, hi, steps = Float64(raw_lo), Float64(raw_hi), Int(raw_st)
+        (isfinite(lo) && isfinite(hi) && steps >= 1) ||
+            _sw_err("usage/invalid-type", "Invalid linspace bounds or steps for '$(name)'.", "grid.$(name)"; expected = "finite min/max and steps >= 1")
+        vals = steps == 1 ? Any[lo] : Any[Float64(x) for x in range(lo, hi; length = steps)]
+        return (vals, (lo, hi, steps))
+    elseif spec isa AbstractVector
+        isempty(spec) && _sw_err("usage/invalid-type", "Grid axis '$(name)' cannot be empty.", "grid.$(name)")
+        vals = Any[el for el in spec]
+        bounds = all(x -> x isa Real && !(x isa Bool) && isfinite(Float64(x)), vals) ?
+            (minimum(Float64[Float64(x) for x in vals]), maximum(Float64[Float64(x) for x in vals]), length(vals)) : nothing
+        return (vals, bounds)
+    end
+    return (Any[spec], (spec isa Real && !(spec isa Bool) && isfinite(Float64(spec))) ? (Float64(spec), Float64(spec), 1) : nothing)
+end
+
+function _sw_expand_grid(grid_raw, mode::Symbol, homotopy::Bool, max_points::Int, seed::UInt64)::Tuple{Vector{String},Vector{Vector{Any}}}
+    (grid_raw isa AbstractDict && !isempty(grid_raw)) ||
+        _sw_err("usage/invalid-type", "Parameter '--grid' must be a non-empty JSON object mapping parameter names to value lists or ranges.", "grid")
+    max_points >= 1 || _sw_err("usage/invalid-type", "Parameter '--max-points' must be >= 1.", "max_points"; got = string(max_points))
+    pnames = sort!(String[string(k) for k in keys(grid_raw)])
+    nd = length(pnames)
+    axes = Vector{Vector{Any}}(undef, nd)
+    ranges = Vector{Union{Nothing,Tuple{Float64,Float64,Int}}}(undef, nd)
+    for (i, pn) in enumerate(pnames)
+        raw_v = haskey(grid_raw, pn) ? grid_raw[pn] : grid_raw[Symbol(pn)]
+        axes[i], ranges[i] = _sw_parse_axis(pn, raw_v)
+    end
+    if mode === :cartesian
+        total = 1
+        for ax in axes
+            n_ax = length(ax)
+            (n_ax > max_points || total > div(max_points, n_ax)) &&
+                _sw_err("usage/resource-limit-exceeded", "Cartesian sweep exceeds --max-points=$(max_points).", "grid";
+                    expected = "<= $(max_points) points", fix_hint = "Reduce grid size, use --grid-mode sobol/zip, or increase --max-points.")
+            total *= n_ax
+        end
+        strides, acc = Vector{Int}(undef, nd), 1
+        for d in nd:-1:1; strides[d] = acc; acc *= length(axes[d]); end
+        pts = Vector{Vector{Any}}(undef, total)
+        for k in 0:(total - 1)
+            row = Vector{Any}(undef, nd)
+            for d in 1:nd
+                n_d = length(axes[d]); q = div(k, strides[d]); r = q % n_d
+                idx = (homotopy && d > 1 && isodd(div(q, n_d))) ? (n_d - r) : (r + 1)
+                row[d] = axes[d][idx]
+            end
+            pts[k + 1] = row
+        end
+        return (pnames, pts)
+    elseif mode === :zip
+        lens = Int[length(ax) for ax in axes]
+        n_pts = maximum(lens)
+        all(l -> l == 1 || l == n_pts, lens) || _sw_err("usage/invalid-type", "Zip grid axes must have identical lengths (or length 1).", "grid"; got = string(lens))
+        n_pts > max_points && _sw_err("usage/resource-limit-exceeded", "Zip sweep has $(n_pts) points > --max-points=$(max_points).", "grid")
+        return (pnames, Vector{Any}[Any[length(axes[d]) == 1 ? axes[d][1] : axes[d][i] for d in 1:nd] for i in 1:n_pts])
+    else
+        n_pts = maximum(length(ax) for ax in axes)
+        n_pts > max_points && _sw_err("usage/resource-limit-exceeded", "Sobol sweep has $(n_pts) points > --max-points=$(max_points).", "grid")
+        rng = Random.Xoshiro(seed)
+        shifts = Float64[rand(rng) for _ in 1:nd]
+        pts = Vector{Vector{Any}}(undef, n_pts)
+        for i in 1:n_pts
+            row = Vector{Any}(undef, nd)
+            for d in 1:nd
+                u = mod(_sw_radical_inverse(i, _SWEEP_PRIMES[mod1(d, length(_SWEEP_PRIMES))]) + shifts[d], 1.0)
+                rg = ranges[d]
+                row[d] = rg !== nothing ? (rg[1] + u * (rg[2] - rg[1])) :
+                    axes[d][clamp(floor(Int, u * length(axes[d])) + 1, 1, length(axes[d]))]
+            end
+            pts[i] = row
+        end
+        return (pnames, pts)
+    end
+end
+
+function _sw_extract_irf_metric(sol, path::String, irf_ref::Base.RefValue{Any}, max_h::Int)::Float64
+    irf_obj = irf_ref[]
+    if irf_obj === nothing
+        irf_obj = try MEM.irf(sol, max(max_h, 1)) catch; nothing end
+        irf_ref[] = irf_obj
+    end
+    irf_obj === nothing && return NaN
+    vals = _safe_getprop(irf_obj, :values, nothing)
+    (vals isa AbstractArray && ndims(vals) == 3) || return NaN
+    nh, nv, ns = size(vals)
+    vnames = String[string(x) for x in something(_safe_getprop(irf_obj, :variables, _safe_getprop(irf_obj, :varnames, String[])), String[])]
+    snames = String[string(x) for x in something(_safe_getprop(irf_obj, :shocks, _safe_getprop(irf_obj, :shock_names, String[])), String[])]
+    segs = split(path, ".")
+    if length(segs) == 2
+        h = tryparse(Int, segs[2])
+        (h !== nothing && 1 <= h <= nh && nv >= 1 && ns >= 1) && return Float64(vals[h, 1, 1])
+    elseif length(segs) == 3
+        vi = something(tryparse(Int, segs[2]), findfirst(==(String(segs[2])), vnames), 0)
+        h = something(tryparse(Int, segs[3]), 0)
+        (1 <= vi <= nv && 1 <= h <= nh && ns >= 1) && return Float64(vals[h, vi, 1])
+    elseif length(segs) >= 4
+        vi = something(tryparse(Int, segs[2]), findfirst(==(String(segs[2])), vnames), 0)
+        si = something(tryparse(Int, segs[3]), findfirst(==(String(segs[3])), snames), 0)
+        h = something(tryparse(Int, segs[4]), 0)
+        (1 <= vi <= nv && 1 <= si <= ns && 1 <= h <= nh) && return Float64(vals[h, vi, si])
+    end
+    return NaN
+end
+
+function _sw_max_irf_horizon(metrics::Vector{String})::Int
+    mh = 0
+    for m in metrics
+        startswith(m, "irf.") || continue
+        h = tryparse(Int, last(split(m, ".")))
+        h !== nothing && h > mh && (mh = h)
+    end
+    return mh
+end
+
+function _sw_is_determined(sol)::Bool
+    hasmethod(MEM.is_determined, Tuple{typeof(sol)}) && return Bool(MEM.is_determined(sol))
+    eu = _safe_getprop(sol, :eu, nothing)
+    (eu isa AbstractVector && length(eu) >= 2) && return (eu[1] == 1 && eu[2] == 1)
+    return true
+end
+
+function _sw_eval_struct_point(
+    base_econ::MEM.Economy, preset_name::Union{Nothing,AbstractString}, compilable::Bool, free_set::Set{Symbol},
+    pnames::Vector{String}, pt::Vector{Any}, solve_order::Int, metrics::Vector{String},
+    max_irf_h::Int, prev_guess::Union{Nothing,Vector{Float64}}, ctx::ExecutionContext,
+)
+    t0 = time_ns()
+    check_cancelled!(ctx.cancel)
+    try
+        ov_syms = Dict{Symbol,Float64}()
+        all_free = compilable
+        for (pn, pv) in zip(pnames, pt)
+            psym = Symbol(pn)
+            if pv isa Real && !(pv isa Bool) && isfinite(Float64(pv))
+                ov_syms[psym] = Float64(pv)
+                (psym in free_set) || (all_free = false)
+            else
+                all_free = false
+            end
+        end
+        pt_econ = if all_free
+            _update_economy_params_cached(base_econ, ov_syms)
+        elseif preset_name !== nothing
+            e_new = build_preset(preset_name; overrides = Dict{String,Any}(pn => pv for (pn, pv) in zip(pnames, pt)))
+            (e_new isa MEM.Economy && isempty(e_new.ir.agents) && all(b -> b isa MEM.EquationBlock, e_new.blocks)) ?
+                MEM.Economy(e_new.name, e_new.blocks, e_new.ir, compiled_cache_get_or_compile(e_new)) : e_new
+        else
+            MEM.update_params(base_econ, ov_syms)
+        end
+        ss_res = try
+            prev_guess === nothing ? MEM.steady_state(pt_econ) : MEM.steady_state(pt_econ; initial_guess = prev_guess)
+        catch
+            prev_guess === nothing ? rethrow() : MEM.steady_state(pt_econ)
+        end
+        sol = MEM.solve(pt_econ; order = solve_order, ss = ss_res)
+        next_guess = (ss_res isa MEM.EconomySteadyState && ss_res.converged) ? copy(ss_res.values) : nothing
+        conv = ss_res isa MEM.EconomySteadyState ? ss_res.converged : Bool(_safe_getprop(ss_res, :converged, true))
+        rnorm = ss_res isa MEM.EconomySteadyState ? Float64(ss_res.residual_norm) : Float64(_safe_getprop(ss_res, :residual_norm, NaN))
+        det = _sw_is_determined(sol)
+        mvals = Vector{Float64}(undef, length(metrics))
+        irf_ref = Ref{Any}(nothing)
+        for (mi, mp) in enumerate(metrics)
+            mvals[mi] = if startswith(mp, "irf.")
+                _sw_extract_irf_metric(sol, mp, irf_ref, max_irf_h)
+            elseif mp == "determined" || mp == "is_determined"; det ? 1.0 : 0.0
+            elseif mp == "converged"; conv ? 1.0 : 0.0
+            elseif mp == "residual_norm"; rnorm
+            else; _extract_metric_path(sol, mp; ss = ss_res)
+            end
+        end
+        return (ok = true, status = "ok", converged = conv, determined = det, residual_norm = rnorm,
+            metrics = mvals, elapsed_ms = Float64(time_ns() - t0) / 1.0e6, obj = sol, next_guess = next_guess, warn = nothing)
+    catch ex
+        ex isa FrdcError && ex.code == "env/cancelled" && rethrow()
+        return (ok = false, status = "error", converged = false, determined = false, residual_norm = NaN,
+            metrics = fill(NaN, length(metrics)), elapsed_ms = Float64(time_ns() - t0) / 1.0e6,
+            obj = nothing, next_guess = nothing, warn = sprint(showerror, ex))
+    end
+end
+
+function _sw_eval_struct_scoped(
+    base_econ::MEM.Economy, preset_name::Union{Nothing,AbstractString}, compilable::Bool, free_set::Set{Symbol},
+    pnames::Vector{String}, pt::Vector{Any}, solve_order::Int, metrics::Vector{String},
+    max_irf_h::Int, pg::Union{Nothing,Vector{Float64}}, pt_ctx::ExecutionContext,
+)
+    return with_execution_context(pt_ctx) do
+        with_compute_slot(() -> _sw_eval_struct_point(base_econ, preset_name, compilable, free_set, pnames, pt,
+            solve_order, metrics, max_irf_h, pg, pt_ctx))
+    end
+end
+
+function _sw_run_struct_chunk!(
+    results::Vector{Any}, idxs::UnitRange{Int},
+    base_econ::MEM.Economy, preset_name::Union{Nothing,AbstractString}, compilable::Bool, free_set::Set{Symbol},
+    pnames::Vector{String}, pts::Vector{Vector{Any}}, solve_order::Int, homotopy::Bool,
+    metrics::Vector{String}, max_irf_h::Int, done_cnt::Threads.Atomic{Int}, n_pts::Int, ctx::ExecutionContext,
+)::Nothing
+    prev_guess::Union{Nothing,Vector{Float64}} = nothing
+    for idx in idxs
+        pt_ctx = child_context(ctx; request_id = "$(ctx.request_id):pt$(idx)", seed = hash(ctx.seed, UInt64(idx)))
+        pg = homotopy ? prev_guess : nothing
+        res = _sw_eval_struct_scoped(base_econ, preset_name, compilable, free_set, pnames, pts[idx],
+            solve_order, metrics, max_irf_h, pg, pt_ctx)
+        results[idx] = res
+        homotopy && (prev_guess = res.next_guess)
+        d = Threads.atomic_add!(done_cnt, 1) + 1
+        ctx.progress_cb !== nothing && try ctx.progress_cb(d, n_pts, "sweep $(d)/$(n_pts)") catch; end
+    end
+    return nothing
+end
+
+function _sw_spawn_bounded(fn::Function, n_items::Int, max_conc::Int)::Vector{Any}
+    sem = Base.Semaphore(min(max(1, max_conc), max(1, n_items)))
+    tasks = Vector{Task}(undef, n_items)
+    for i in 1:n_items
+        Base.acquire(sem)
+        tasks[i] = try
+            let k = i
+                Threads.@spawn try fn(k) finally Base.release(sem) end
+            end
+        catch; Base.release(sem); rethrow() end
+    end
+    return Any[fetch(t) for t in tasks]
+end
+
+function _sw_run_structural(
+    params::Dict{Symbol,Any}, pnames::Vector{String}, pts::Vector{Vector{Any}},
+    metrics::Vector{String}, done_cnt::Threads.Atomic{Int}, ctx::ExecutionContext,
+)::Vector{Any}
+    has_preset = params[:preset] !== nothing && !isempty(strip(String(params[:preset])))
+    has_dsl = params[:dsl] !== nothing && !isempty(strip(String(params[:dsl])))
+    preset_nm = has_preset ? strip(String(params[:preset])) : nothing
+    raw_econ = if has_preset
+        build_preset(preset_nm)
+    elseif has_dsl
+        res_dsl = load_dsl_file(String(params[:dsl]); ctx = ctx)
+        res_dsl isa AbstractDict ? begin ev = nothing; for v in values(res_dsl); v isa MEM.Economy && (ev = v; break); end; ev end : res_dsl
+    else
+        obj_h = load_handle(String(params[:handle]); ctx = ctx)
+        obj_h isa MEM.EconomySteadyState ? obj_h.economy : obj_h
+    end
+    raw_econ isa MEM.Economy || _sw_err("spec/wrong-handle-type", "Structural sweep requires an Economy (got $(nameof(typeof(raw_econ)))).", "handle"; exit_code = 4)
+    compilable = isempty(raw_econ.ir.agents) && all(b -> b isa MEM.EquationBlock, raw_econ.blocks)
+    base_econ = compilable ? MEM.Economy(raw_econ.name, raw_econ.blocks, raw_econ.ir, compiled_cache_get_or_compile(raw_econ)) : raw_econ
+    free_set = compilable ? Set{Symbol}(base_econ.compiled.partition.free_params) : Set{Symbol}()
+    max_irf_h, n_pts, nt = _sw_max_irf_horizon(metrics), length(pts), max(1, Threads.nthreads(:default))
+    results = Vector{Any}(undef, n_pts)
+    homotopy, solve_order = params[:homotopy]::Bool, params[:solve_order]::Int
+    if (homotopy && n_pts <= 16) || nt == 1 || n_pts == 1
+        _sw_run_struct_chunk!(results, 1:n_pts, base_econ, preset_nm, compilable, free_set,
+            pnames, pts, solve_order, homotopy, metrics, max_irf_h, done_cnt, n_pts, ctx)
+        return results
+    end
+    n_chunks = homotopy ? min(nt, cld(n_pts, 8)) : min(nt, n_pts)
+    csz = cld(n_pts, n_chunks)
+    ranges = UnitRange{Int}[((c - 1) * csz + 1):min(n_pts, c * csz) for c in 1:n_chunks if (c - 1) * csz + 1 <= n_pts]
+    _sw_spawn_bounded(length(ranges), nt) do ci
+        _sw_run_struct_chunk!(results, ranges[ci], base_econ, preset_nm, compilable, free_set,
+            pnames, pts, solve_order, homotopy, metrics, max_irf_h, done_cnt, n_pts, ctx)
+    end
+    return results
+end
+
+function _sw_preload_arena_handles!(base_p::Dict{String,Any}, spec::OpSpec, n_pts::Int, ctx::ExecutionContext)::Vector{String}
+    loaded, htypes = String[], Dict{String,Symbol}()
+    for p in spec.params
+        sn = string(p.name); htypes[sn] = p.type; htypes[replace(sn, "_" => "-")] = p.type
+    end
+    for (k, v) in collect(pairs(base_p))
+        (get(htypes, k, :any) === :handle && v isa AbstractString) || continue
+        s = strip(String(v))
+        (isempty(s) || startswith(s, "\$") || startswith(s, ":") || !endswith(lowercase(split(s, "#")[1]), ".jld2")) && continue
+        aid = "__sweep_" * replace(k, "-" => "_") * "_" * string(time_ns())
+        arena_put!(ctx.arena, aid, load_handle(s; ctx = ctx), n_pts + 1)
+        base_p[k] = "\$" * aid
+        push!(loaded, aid)
+    end
+    return loaded
+end
+
+function _sw_eval_op_point(
+    idx::Int, spec::OpSpec, base_p::Dict{String,Any}, pnames::Vector{String}, pt::Vector{Any},
+    metrics::Vector{String}, done_cnt::Threads.Atomic{Int}, n_pts::Int, ctx::ExecutionContext,
+)
+    t0 = time_ns()
+    check_cancelled!(ctx.cancel)
+    pt_ctx = child_context(ctx; request_id = "$(ctx.request_id):pt$(idx)", seed = hash(ctx.seed, UInt64(idx)))
+    raw_p = copy(base_p)
+    for (pn, pv) in zip(pnames, pt); raw_p[pn] = pv; end
+    out = try
+        coerced = coerce_and_validate_params(spec, raw_p)
+        raw_res = with_execution_context(pt_ctx) do
+            with_compute_slot(() -> (check_cancelled!(pt_ctx.cancel); spec.handler(coerced, pt_ctx)))
+        end
+        obj = raw_res isa HandlerResult ? raw_res.value : raw_res
+        cmap = Dict{String,Float64}(_extract_scalar_metrics(obj))
+        mvals = Float64[_extract_metric_path(obj, mp; canon = cmap) for mp in metrics]
+        (ok = true, status = "ok", metrics = mvals, canon = cmap,
+            elapsed_ms = Float64(time_ns() - t0) / 1.0e6, obj = obj, warn = nothing)
+    catch ex
+        ex isa FrdcError && ex.code == "env/cancelled" && rethrow()
+        (ok = false, status = "error", metrics = fill(NaN, length(metrics)), canon = Dict{String,Float64}(),
+            elapsed_ms = Float64(time_ns() - t0) / 1.0e6, obj = nothing, warn = sprint(showerror, ex))
+    end
+    d = Threads.atomic_add!(done_cnt, 1) + 1
+    ctx.progress_cb !== nothing && try ctx.progress_cb(d, n_pts, "sweep $(d)/$(n_pts)") catch; end
+    return out
+end
+
+function _sw_broker_shard_op(
+    op_str::String, base_p::Dict{String,Any}, pnames::Vector{String}, pts::Vector{Vector{Any}},
+    metrics::Vector{String}, ctx::ExecutionContext,
+)::Union{Nothing,Vector{Any}}
+    eff_sock = get(ctx.env, "FRDC_SOCKET", nothing)
+    _daemon_socket_connectable(daemon_socket_path(; socket = eff_sock)) || return nothing
+    n_pts = length(pts); job_ids = Vector{String}(undef, n_pts)
+    try
+        for i in 1:n_pts
+            raw_p = copy(base_p); for (pn, pv) in zip(pnames, pts[i]); raw_p[pn] = pv; end
+            sub_req = Dict{String,Any}("action" => "submit", "op" => op_str, "params" => raw_p,
+                "cwd" => ctx.cwd, "agent_id" => ctx.agent_id,
+                "seed" => Int(hash(ctx.seed, UInt64(i)) & UInt64(0x7fffffffffffffff)))
+            ctx.data_root !== nothing && (sub_req["data_root"] = ctx.data_root)
+            mtype, sbody = _overwatch_job_query(sub_req, ctx)
+            (mtype == MSG_JOB_ACCEPTED && get(sbody, "job_id", nothing) isa AbstractString) || return nothing
+            job_ids[i] = String(sbody["job_id"])
+        end
+        _, wbody = _overwatch_job_query(Dict{String,Any}("action" => "wait", "job_ids" => job_ids, "mode" => "all", "timeout_ms" => 120_000, "emit_result" => true), ctx)
+        jmap = Dict{String,Any}(string(get(j, "job_id", "")) => j for j in get(wbody, "jobs", Any[]) if j isa AbstractDict)
+        out = Vector{Any}(undef, n_pts)
+        for i in 1:n_pts
+            rec = get(jmap, job_ids[i], Dict{String,Any}())
+            ok = (string(get(rec, "state", "failed")) == "succeeded")
+            res_raw = get(rec, "result", nothing)
+            res_dict = res_raw isa AbstractString && !isempty(res_raw) ? (try _dag_materialize(JSON3.read(res_raw)) catch; nothing end) : res_raw
+            cmap = Dict{String,Float64}()
+            if res_dict isa AbstractDict
+                for tbl in get(res_dict, "tables", Any[])
+                    cols = tbl isa AbstractDict ? get(tbl, "columns", nothing) : nothing
+                    cols isa AbstractDict || continue
+                    for (ck, cv) in pairs(cols)
+                        (cv isa AbstractVector && length(cv) == 1) || continue
+                        fv = _hc_try_float(cv[1]); fv !== nothing && (cmap[string(ck)] = fv)
+                    end
+                end
+            end
+            raw_el = get(rec, "elapsed_ms", nothing)
+            el_ms = raw_el isa Real ? Float64(max(0, raw_el)) : Float64(max(0, Int(get(rec, "finished_ms", 0)) - Int(get(rec, "started_ms", 0))))
+            out[i] = (ok = ok, status = ok ? "ok" : "error", metrics = Float64[get(cmap, mp, NaN) for mp in metrics],
+                canon = cmap, elapsed_ms = el_ms, obj = nothing, warn = ok ? nothing : string(get(rec, "error_code", "broker_job_failed")))
+        end
+        return out
+    catch
+        return nothing
+    end
+end
+
+function _sw_run_general_op(
+    params::Dict{Symbol,Any}, pnames::Vector{String}, pts::Vector{Vector{Any}},
+    metrics::Vector{String}, done_cnt::Threads.Atomic{Int}, ctx::ExecutionContext,
+)::Vector{Any}
+    op_str = strip(String(params[:op]))
+    spec = get_op(op_str)
+    spec === nothing && _sw_err("usage/unknown-op", "Unknown sweep target operation '$(op_str)'.", "op"; got = op_str)
+    pillar_enabled(spec.pillar, ctx.pillar_mask) || _sw_err("usage/pillar-denied", "Operation '$(op_str)' belongs to disabled pillar '$(spec.pillar)'.", "op"; got = op_str)
+    base_p = params[:base_params] === nothing ? Dict{String,Any}() :
+             (params[:base_params] isa AbstractDict ? Dict{String,Any}(string(k) => v for (k, v) in pairs(params[:base_params])) :
+              _sw_err("usage/invalid-type", "Parameter '--base-params' must be a JSON object.", "base_params"))
+    first_raw = copy(base_p)
+    for (pn, pv) in zip(pnames, pts[1]); first_raw[pn] = pv; end
+    check_preflight_guardrails!(spec, coerce_and_validate_params(spec, first_raw), ctx)
+
+    n_pts = length(pts)
+    want_bundle = params[:save_bundle] !== nothing && !isempty(strip(String(params[:save_bundle])))
+    if params[:shard] === :broker && !want_bundle
+        sharded = _sw_broker_shard_op(op_str, base_p, pnames, pts, metrics, ctx)
+        sharded !== nothing && (ctx.progress_cb !== nothing && try ctx.progress_cb(n_pts, n_pts, "sweep $(n_pts)/$(n_pts)") catch; end; return sharded)
+    end
+
+    loaded_aids = _sw_preload_arena_handles!(base_p, spec, n_pts, ctx)
+    try
+        nt = max(1, Threads.nthreads(:default))
+        if nt == 1 || n_pts == 1
+            return Any[_sw_eval_op_point(i, spec, base_p, pnames, pts[i], metrics, done_cnt, n_pts, ctx) for i in 1:n_pts]
+        end
+        return _sw_spawn_bounded(n_pts, nt) do i
+            _sw_eval_op_point(i, spec, base_p, pnames, pts[i], metrics, done_cnt, n_pts, ctx)
+        end
+    finally
+        for aid in loaded_aids; arena_release!(ctx.arena, aid); end
+    end
+end
+
+function _sw_typed_param_col(pts::Vector{Vector{Any}}, d::Int)
+    vals = Any[pts[i][d] for i in eachindex(pts)]
+    all(v -> v isa Bool, vals) && return Bool[v for v in vals]
+    all(v -> v isa Integer && !(v isa Bool), vals) && return Int[Int(v) for v in vals]
+    all(v -> v isa Real && !(v isa Bool), vals) && return Float64[Float64(v) for v in vals]
+    return String[string(v) for v in vals]
+end
+
+function _sw_build_table(pnames::Vector{String}, pts::Vector{Vector{Any}}, metrics::Vector{String}, results::Vector{Any}, is_struct::Bool)
+    n_pts = length(pts)
+    col_syms, col_vecs = Symbol[:point], Any[collect(1:n_pts)]
+    for d in eachindex(pnames)
+        push!(col_syms, Symbol(pnames[d])); push!(col_vecs, _sw_typed_param_col(pts, d))
+    end
+    push!(col_syms, :status); push!(col_vecs, String[r.status for r in results])
+    if is_struct && isempty(metrics)
+        push!(col_syms, :converged); push!(col_vecs, Bool[r.converged for r in results])
+        push!(col_syms, :determined); push!(col_vecs, Bool[r.determined for r in results])
+        push!(col_syms, :residual_norm); push!(col_vecs, Float64[r.residual_norm for r in results])
+    elseif !is_struct && isempty(metrics)
+        for k in ("loglik", "aic", "bic", "hqic", "nobs", "r2")
+            if any(r -> haskey(r.canon, k) && isfinite(r.canon[k]), results)
+                push!(col_syms, Symbol(k)); push!(col_vecs, Float64[get(r.canon, k, NaN) for r in results])
+            end
+        end
+    else
+        for (mi, mp) in enumerate(metrics)
+            push!(col_syms, Symbol(mp)); push!(col_vecs, Float64[r.metrics[mi] for r in results])
+        end
+    end
+    push!(col_syms, :elapsed_ms); push!(col_vecs, Float64[r.elapsed_ms for r in results])
+    return NamedTuple{Tuple(col_syms)}(Tuple(col_vecs))
+end
+
+function _handle_sweep(params::Dict{Symbol,Any}, ctx::ExecutionContext)
+    has_preset = params[:preset] !== nothing && !isempty(strip(String(params[:preset])))
+    has_dsl = params[:dsl] !== nothing && !isempty(strip(String(params[:dsl])))
+    has_handle = params[:handle] !== nothing && !isempty(strip(String(params[:handle])))
+    has_op = params[:op] !== nothing && !isempty(strip(String(params[:op])))
+    n_struct = Int(has_preset) + Int(has_dsl) + Int(has_handle)
+    (n_struct == 0 && !has_op) && _sw_err("usage/missing-required", "Specify one of --preset, --dsl, --handle, or --op.", "op")
+    (n_struct > 1 || (n_struct >= 1 && has_op)) && _sw_err("usage/conflicting-options", "Specify either one structural source (--preset/--dsl/--handle) or --op, not both.", "op")
+    params[:solve_order] >= 1 || _sw_err("usage/invalid-type", "Parameter '--solve-order' must be >= 1.", "solve_order"; got = string(params[:solve_order]))
+
+    pnames, pts = _sw_expand_grid(params[:grid], params[:grid_mode], params[:homotopy], params[:max_points], ctx.seed)
+    metrics = String[strip(m) for m in params[:metrics] if !isempty(strip(m))]
+    done_cnt = Threads.Atomic{Int}(0)
+    is_struct = !has_op
+    results = is_struct ? _sw_run_structural(params, pnames, pts, metrics, done_cnt, ctx) :
+                          _sw_run_general_op(params, pnames, pts, metrics, done_cnt, ctx)
+
+    tbl = _sw_build_table(pnames, pts, metrics, results, is_struct)
+    warns = String["point $(i): $(results[i].warn)" for i in eachindex(results) if results[i].warn !== nothing]
+    arts = ArtifactPayload[]
+    if params[:save_bundle] !== nothing && !isempty(strip(String(params[:save_bundle])))
+        pairs_b = Pair{String,Any}["pt_$(lpad(i, 4, '0'))" => results[i].obj for i in eachindex(results) if results[i].obj !== nothing]
+        !isempty(pairs_b) && append!(arts, save_bundle_batch!(pairs_b, strip(String(params[:save_bundle])); ctx = ctx, mode = :replace))
+    end
+    return (isempty(arts) && isempty(warns)) ? tbl : HandlerResult(tbl; artifacts = arts, warnings = warns)
+end
+
+"""
+    register_sweep_ops!() -> Nothing
+
+Register the `:control` native parameter sweep operation (`sweep`).
+"""
+function register_sweep_ops!()::Nothing
+    register_op!(OpSpec(
+        "sweep", _handle_sweep;
+        pillar = :control,
+        summary = "Run native multi-point parameter sweeps with CompiledEconomy IR caching, homotopy continuation, and atomic batch bundle persistence.",
+        params = ParamSpec[
+            ParamSpec(:preset; type = :string, description = "Structural preset name for DSGE parameter sweeps."),
+            ParamSpec(:dsl; type = :path, description = "Path to a .jl structural DSL file for parameter sweeps."),
+            ParamSpec(:handle; type = :handle, description = "Saved Economy or EconomySteadyState handle for parameter sweeps."),
+            ParamSpec(:op; type = :string, description = "Target econometric operation dot-ID for general op sweeps."),
+            ParamSpec(:base_params; type = :json, description = "Base JSON parameter object merged with each grid point in op mode."),
+            ParamSpec(:grid; type = :json, required = true, description = "JSON object mapping parameter names to value arrays or {min, max, steps} ranges."),
+            ParamSpec(:grid_mode; type = :symbol, default = :cartesian, choices = _SWEEP_GRID_MODES, description = "Grid expansion mode (cartesian, zip, sobol)."),
+            ParamSpec(:metrics; type = :array_string, default = String[], description = "Dot-path scalar metrics to extract per grid point."),
+            ParamSpec(:solve_order; type = :int, default = 1, description = "Perturbation solve order for structural sweeps (>= 1)."),
+            ParamSpec(:homotopy; type = :bool, default = true, description = "Traverse Cartesian grids in snake order chaining steady states as warm starts."),
+            ParamSpec(:save_bundle; type = :path, description = "Optional .jld2 bundle path saving all succeeded point results in one atomic batch."),
+            ParamSpec(:shard; type = :symbol, default = :auto, choices = _SWEEP_SHARD_MODES, description = "Execution sharding policy (auto, local, broker)."),
+            ParamSpec(:max_points; type = :int, default = 512, description = "Maximum permitted grid points (>= 1)."),
+        ],
+        accepts_handle = true, produces_handle = false, pure_compute = false,
+        cost_class = :heavy, base_mem_mb = 128,
+        tags = ["sweep", "grid", "homotopy", "sensitivity", "control"],
+    ))
+    return nothing
+end

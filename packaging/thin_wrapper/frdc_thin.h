@@ -43,29 +43,62 @@ extern "C" {
 #define FRDC_PACK_HEADER_SIZE   48U
 #define FRDC_PACK_FLAG_ZLIB     0x00000001U
 
-/* FRDIPC v2 binary framing specification (16 bytes, big-endian)
+/* FRDIPC v2/v3 binary framing specification (big-endian)
  *
+ * v2 header (16 bytes):
  * Offset  Size  Type      Field
  * 0       4     uint32_t  magic       = 0x46524432 ("FRD2")
  * 4       1     uint8_t   version     = 2
- * 5       1     uint8_t   msg_type    (0x01..0x08)
+ * 5       1     uint8_t   msg_type    (0x01..0x12)
  * 6       2     uint16_t  flags
  * 8       4     uint32_t  req_id
  * 12      4     uint32_t  payload_len (<= 64 MiB)
+ *
+ * v3 header (24 bytes):
+ * Offset  Size  Type      Field
+ * 0       4     uint32_t  magic       = 0x46524432 ("FRD2")
+ * 4       1     uint8_t   version     = 3
+ * 5       1     uint8_t   msg_type    (0x01..0x12)
+ * 6       2     uint16_t  flags
+ * 8       8     uint64_t  stream_id
+ * 16      4     uint32_t  deadline_ms
+ * 20      4     uint32_t  payload_len (<= 64 MiB)
  */
 #define FRDIPC_MAGIC            0x46524432U
 #define FRDIPC_VERSION          2U
 #define FRDIPC_HEADER_SIZE      16U
+#define FRDIPC_VERSION_3        3U
+#define FRDIPC_HEADER_V3_SIZE   24U
 #define FRDIPC_MAX_PAYLOAD      (64U * 1024U * 1024U)
 
-#define FRDIPC_MSG_PING         0x01U
-#define FRDIPC_MSG_PONG         0x02U
-#define FRDIPC_MSG_EXEC_REQ     0x03U
-#define FRDIPC_MSG_EXEC_DONE    0x04U
-#define FRDIPC_MSG_CANCEL_REQ   0x05U
-#define FRDIPC_MSG_MCP_CALL     0x06U
-#define FRDIPC_MSG_MCP_RESULT   0x07U
-#define FRDIPC_MSG_SHUTDOWN     0x08U
+#define FRDIPC_MSG_PING             0x01U
+#define FRDIPC_MSG_PONG             0x02U
+#define FRDIPC_MSG_EXEC_REQ         0x03U
+#define FRDIPC_MSG_EXEC_DONE        0x04U
+#define FRDIPC_MSG_CANCEL_REQ       0x05U
+#define FRDIPC_MSG_MCP_CALL         0x06U
+#define FRDIPC_MSG_MCP_RESULT       0x07U
+#define FRDIPC_MSG_SHUTDOWN         0x08U
+#define FRDIPC_MSG_HELLO            0x09U
+#define FRDIPC_MSG_HELLO_ACK        0x0AU
+#define FRDIPC_MSG_JOB_ACCEPTED     0x0BU
+#define FRDIPC_MSG_JOB_QUERY        0x0CU
+#define FRDIPC_MSG_JOB_STATE        0x0DU
+#define FRDIPC_MSG_PROGRESS         0x0EU
+#define FRDIPC_MSG_REJECTED         0x0FU
+#define FRDIPC_MSG_WORKER_HELLO     0x10U
+#define FRDIPC_MSG_WORKER_HEARTBEAT 0x11U
+#define FRDIPC_MSG_WORKER_CONTROL   0x12U
+
+/* Canonical FRDIPC flags bitfield (uint16_t) */
+#define FRDIPC_FLAG_ASYNC_ALLOWED   0x0001U
+#define FRDIPC_FLAG_DETACHED        0x0002U
+#define FRDIPC_FLAG_STREAM_PROGRESS 0x0004U
+#define FRDIPC_FLAG_LANE_MASK       0x0030U
+#define FRDIPC_FLAG_PRIO_MASK       0x00C0U
+#define FRDIPC_FLAG_NO_COALESCE     0x0100U
+#define FRDIPC_FLAG_INTERNAL_WORKER 0x0200U
+#define FRDIPC_FLAG_SOLO_PARALLEL   0x0400U
 
 /* Pillar bitmask constants matching src/registry/spec.jl */
 #define FRDC_PILLAR_CORE         0x0001U
@@ -125,7 +158,19 @@ typedef struct {
     uint32_t  req_id;
     uint8_t  *payload;
     uint32_t  payload_len;
+    uint8_t   version;
+    uint64_t  stream_id;
+    uint32_t  deadline_ms;
 } frdc_ipc_frame_t;
+
+typedef struct {
+    int   open;
+#ifdef _WIN32
+    void *handle;
+#else
+    int   fd;
+#endif
+} frdc_ipc_conn_t;
 
 typedef struct {
     int         mode;
@@ -140,8 +185,10 @@ typedef struct {
 uint32_t frdc_crc32(const uint8_t *data, size_t len);
 uint16_t frdc_rd_u16_be(const uint8_t *p);
 uint32_t frdc_rd_u32_be(const uint8_t *p);
+uint64_t frdc_rd_u64_be(const uint8_t *p);
 void     frdc_wr_u16_be(uint8_t *p, uint16_t v);
 void     frdc_wr_u32_be(uint8_t *p, uint32_t v);
+void     frdc_wr_u64_be(uint8_t *p, uint64_t v);
 uint32_t frdc_rd_u32_le(const uint8_t *p);
 uint64_t frdc_rd_u64_le(const uint8_t *p);
 
@@ -192,14 +239,54 @@ void frdc_emit_error_envelope(
     double elapsed_ms);
 
 /* Executable path, engine dispatch, and daemon configuration */
-int frdc_get_exe_dir(char *out, size_t cap);
-int frdc_resolve_engine_path(const char *exe_dir, char *out, size_t cap);
-int frdc_exec_engine_direct(const char *engine_path, int argc, char **argv);
-int frdc_daemon_enabled(int no_daemon_flag);
+int  frdc_get_self_exe_path(char *out, size_t cap);
+int  frdc_get_exe_dir(char *out, size_t cap);
+int  frdc_resolve_engine_path(const char *exe_dir, char *out, size_t cap);
+int  frdc_exec_engine_direct(const char *engine_path, int argc, char **argv);
+int  frdc_daemon_enabled(int no_daemon_flag);
+void frdc_set_overwatch_disabled(int disabled);
+int  frdc_overwatch_enabled(void);
 
-/* FRDIPC v2 daemon client (daemon_client.c) */
+/* FRDIPC v2/v3 daemon client (daemon_client.c) */
 int  frdc_resolve_socket_path(const char *override_sock, char *out, size_t cap);
 void frdc_ipc_frame_free(frdc_ipc_frame_t *frame);
+void frdc_ipc_encode_header(
+    uint8_t hdr[FRDIPC_HEADER_SIZE],
+    uint8_t msg_type,
+    uint16_t flags,
+    uint32_t req_id,
+    uint32_t payload_len);
+int  frdc_ipc_decode_header(
+    const uint8_t hdr[FRDIPC_HEADER_SIZE],
+    frdc_ipc_frame_t *out,
+    char *err_buf,
+    size_t err_cap);
+void frdc_ipc_encode_header_v3(
+    uint8_t hdr[FRDIPC_HEADER_V3_SIZE],
+    uint8_t msg_type,
+    uint16_t flags,
+    uint64_t stream_id,
+    uint32_t deadline_ms,
+    uint32_t payload_len);
+int  frdc_ipc_decode_header_v3(
+    const uint8_t hdr[FRDIPC_HEADER_V3_SIZE],
+    frdc_ipc_frame_t *out,
+    char *err_buf,
+    size_t err_cap);
+int  frdc_ipc_read_frame(
+    const frdc_ipc_conn_t *conn,
+    frdc_ipc_frame_t *out,
+    char *err_buf,
+    size_t err_cap);
+void frdc_ipc_conn_init(frdc_ipc_conn_t *conn);
+int  frdc_ipc_open_persistent(
+    const char *sock_path,
+    const char *engine_path,
+    int allow_autostart,
+    frdc_ipc_conn_t *out,
+    char *err_buf,
+    size_t err_cap);
+void frdc_ipc_close_persistent(frdc_ipc_conn_t *conn);
 int  frdc_ipc_exchange(
     const char *sock_path,
     const char *engine_path,
@@ -217,6 +304,18 @@ int  frdc_daemon_exec(
     int argc,
     char **argv,
     int *exit_code_out);
+int  frdc_daemon_status_cli(
+    const frdc_pack_t *pack,
+    int argc,
+    char **argv,
+    int first_cmd_idx,
+    double t0_ms);
+int  frdc_daemon_stop_cli(
+    const frdc_pack_t *pack,
+    int argc,
+    char **argv,
+    int first_cmd_idx,
+    double t0_ms);
 
 /* MCP JSON-RPC 2.0 proxy (mcp_proxy.c) */
 int  frdc_mcp_serve(const frdc_pack_t *pack, const frdc_mcp_opts_t *opts);

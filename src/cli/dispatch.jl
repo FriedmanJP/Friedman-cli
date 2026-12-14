@@ -41,6 +41,9 @@ function _build_effective_ctx(
             detail = globals.detail,
             wire_precision = globals.precision,
             log_level = globals.log_level,
+            agent_id = globals.agent_id === nothing ? _default_agent_id(ENV) : globals.agent_id,
+            max_output_bytes = globals.max_output_bytes,
+            unsafe_allow_heavy = globals.unsafe_allow_heavy,
         )
     end
     eff_format = globals.format != :json ? globals.format : base_ctx.format
@@ -50,6 +53,9 @@ function _build_effective_ctx(
     eff_seed = globals.seed != UInt64(42) ? globals.seed : base_ctx.seed
     eff_rng = eff_seed != base_ctx.seed ? Random.Xoshiro(eff_seed) : base_ctx.rng
     eff_log = globals.log_level != Logging.Warn ? globals.log_level : base_ctx.log_level
+    eff_agent = globals.agent_id !== nothing ? globals.agent_id : base_ctx.agent_id
+    eff_mob = globals.max_output_bytes !== nothing ? globals.max_output_bytes : base_ctx.max_output_bytes
+    eff_unsafe = globals.unsafe_allow_heavy || base_ctx.unsafe_allow_heavy
     return ExecutionContext(
         base_ctx.request_id,
         base_ctx.stdout_io,
@@ -68,6 +74,10 @@ function _build_effective_ctx(
         base_ctx.pillar_mask,
         eff_log,
         base_ctx.started_ns,
+        eff_agent,
+        eff_mob,
+        eff_unsafe,
+        base_ctx.progress_cb,
     )
 end
 
@@ -103,13 +113,29 @@ function _envelope_exit_code(env::Envelope)::Int
     return 1
 end
 
+const _NON_COMPUTE_SLOT_OPS = (
+    "daemon.start",
+    "daemon.restart",
+    "daemon.status",
+    "daemon.stop",
+    "job.submit",
+    "job.status",
+    "job.wait",
+    "job.result",
+    "job.cancel",
+    "job.list",
+    "sweep",
+    "run",
+    "serve",
+)
+
 """
     execute_op(op_id::AbstractString, raw_params::AbstractDict, ctx::ExecutionContext; ...) -> Envelope
 
 Validate parameters, enforce pillar scoping, execute a registered operation
-inside `with_execution_context` and `with_compute_slot`, handle optional
-`--save` handle persistence, `--save-plot` rendering, automatic tri-backend
-report generation, and wrap results or errors in an Envelope v2.
+inside `with_execution_context` (and `with_compute_slot` for compute operations),
+handle optional `--save` handle persistence, `--save-plot` rendering, automatic
+tri-backend report generation, and wrap results or errors in an Envelope v2.
 """
 function execute_op(
     op_id::AbstractString,
@@ -157,16 +183,26 @@ function execute_op(
 
         check_cancelled!(ctx.cancel)
         params = coerce_and_validate_params(spec, raw_params)
+        check_preflight_guardrails!(spec, params, ctx)
 
-        raw_result = with_execution_context(ctx) do
-            with_compute_slot() do
+        raw_result = if op_str in _NON_COMPUTE_SLOT_OPS
+            with_execution_context(ctx) do
                 check_cancelled!(ctx.cancel)
                 return spec.handler(params, ctx)
+            end
+        else
+            with_execution_context(ctx) do
+                with_compute_slot() do
+                    with_compute_dedup(spec, params, ctx) do run_ctx
+                        check_cancelled!(run_ctx.cancel)
+                        return spec.handler(params, run_ctx)
+                    end
+                end
             end
         end
 
         if raw_result isa Envelope
-            return raw_result
+            return apply_output_budget_spill(raw_result, ctx)
         end
 
         obj = raw_result
@@ -217,7 +253,7 @@ function execute_op(
             end
         end
 
-        return ok_envelope(
+        env = ok_envelope(
             op_str,
             obj,
             ctx;
@@ -232,6 +268,7 @@ function execute_op(
             max_rows = max_rows,
             repro_manifest = repro_manifest,
         )
+        return apply_output_budget_spill(env, ctx; obj = obj)
     catch ex
         err = map_exception(ex; op = op_str)
         return error_envelope(op_str, err, ctx)
@@ -281,6 +318,68 @@ function _dispatch_meta_action(
     end
 end
 
+function _check_agent_budgets!(globals::GlobalOpts, ctx::ExecutionContext)::Nothing
+    bw = globals.budget_wall_ms
+    if bw !== nothing
+        el = elapsed_ms(ctx)
+        if bw <= 0 || el > Float64(bw)
+            throw(FrdcError(
+                "env/budget-exceeded",
+                "Wall-clock budget exceeded ($(round(el; digits = 1)) ms > $(bw) ms).";
+                exit_code = 6, retryable = false, field = "budget_wall_ms",
+                expected = "<= $(bw) ms", got = "$(round(el; digits = 1)) ms",
+                fix_hint = "Increase --budget-wall-ms or submit as an asynchronous job via 'frdc job submit'.",
+            ))
+        end
+    end
+    br = globals.budget_ram_mb
+    if br !== nothing
+        rss = _current_rss_mb()
+        if br <= 0 || rss > Float64(br)
+            throw(FrdcError(
+                "env/budget-exceeded",
+                "Memory budget exceeded ($(round(rss; digits = 1)) MiB > $(br) MiB).";
+                exit_code = 6, retryable = false, field = "budget_ram_mb",
+                expected = "<= $(br) MiB", got = "$(round(rss; digits = 1)) MiB",
+                fix_hint = "Increase --budget-ram-mb or reduce problem dimensions.",
+            ))
+        end
+    end
+    return nothing
+end
+
+function _dispatch_exec_with_budget(
+    op_id::String,
+    raw_params::Dict{String,Any},
+    eff_ctx::ExecutionContext,
+    globals::GlobalOpts,
+)::Envelope
+    try
+        _check_agent_budgets!(globals, eff_ctx)
+    catch ex
+        return error_envelope(op_id, map_exception(ex; op = op_id), eff_ctx)
+    end
+    bw = globals.budget_wall_ms
+    timer = (bw !== nothing && bw > 0) ?
+        Timer(_ -> cancel!(eff_ctx.cancel, "budget_wall_ms exceeded"), Float64(bw) / 1000.0) : nothing
+    env = try
+        execute_op(
+            op_id, raw_params, eff_ctx;
+            save = globals.save, save_plot = globals.save_plot, plot_theme = globals.plot_theme,
+            view = globals.view, select = globals.select, horizons = globals.horizons,
+            shocks = globals.shocks, vars = globals.vars, max_rows = globals.max_rows,
+        )
+    finally
+        timer !== nothing && close(timer)
+    end
+    try
+        _check_agent_budgets!(globals, eff_ctx)
+    catch ex
+        return error_envelope(op_id, map_exception(ex; op = op_id), eff_ctx)
+    end
+    return env
+end
+
 """
     dispatch(args::Vector{String}; ctx::Union{Nothing,ExecutionContext}=nothing, stdin_io::Union{Nothing,IO}=nothing) -> Tuple{Int,String}
 
@@ -306,7 +405,7 @@ function dispatch(
             params = coerce_and_validate_params(spec, parsed.raw_params)
             eff_mask = eff_ctx.pillar_mask & parse_pillar_mask(String(params[:pillars]))
             in_stream = stdin_io !== nothing ? stdin_io : (ctx === nothing ? Base.stdin : IOBuffer())
-            out_stream = (stdin_io === nothing && ctx === nothing) ? Base.stdout : eff_ctx.stdout_io
+            out_stream = (ctx === nothing && (stdin_io === nothing || stdin_io === Base.stdin)) ? Base.stdout : eff_ctx.stdout_io
             with_execution_context(eff_ctx) do
                 serve_mcp(
                     in_stream,
@@ -320,40 +419,15 @@ function dispatch(
             return (0, rendered)
         end
 
-        if parsed.op_id == "run" && get(parsed.raw_params, "spec", nothing) == "-" && stdin_io !== nothing
+        eff_params = if parsed.op_id == "run" && get(parsed.raw_params, "spec", nothing) == "-" && stdin_io !== nothing
             raw_copy = copy(parsed.raw_params)
             raw_copy["spec"] = read(stdin_io, String)
-            env = execute_op(
-                parsed.op_id,
-                raw_copy,
-                eff_ctx;
-                save = parsed.globals.save,
-                save_plot = parsed.globals.save_plot,
-                plot_theme = parsed.globals.plot_theme,
-                view = parsed.globals.view,
-                select = parsed.globals.select,
-                horizons = parsed.globals.horizons,
-                shocks = parsed.globals.shocks,
-                vars = parsed.globals.vars,
-                max_rows = parsed.globals.max_rows,
-            )
-            return (_envelope_exit_code(env), render_output(env, eff_ctx))
+            raw_copy
+        else
+            parsed.raw_params
         end
 
-        env = execute_op(
-            parsed.op_id,
-            parsed.raw_params,
-            eff_ctx;
-            save = parsed.globals.save,
-            save_plot = parsed.globals.save_plot,
-            plot_theme = parsed.globals.plot_theme,
-            view = parsed.globals.view,
-            select = parsed.globals.select,
-            horizons = parsed.globals.horizons,
-            shocks = parsed.globals.shocks,
-            vars = parsed.globals.vars,
-            max_rows = parsed.globals.max_rows,
-        )
+        env = _dispatch_exec_with_budget(parsed.op_id, eff_params, eff_ctx, parsed.globals)
         return (_envelope_exit_code(env), render_output(env, eff_ctx))
     catch ex
         err = map_exception(ex)

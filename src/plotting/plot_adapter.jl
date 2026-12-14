@@ -53,6 +53,32 @@ function _parse_index_or_name(v)
     return v
 end
 
+function _normalize_var_labels(v)::Vector{String}
+    if v isa AbstractString
+        return String[strip(p) for p in split(String(v), ",") if !isempty(strip(p))]
+    elseif v isa AbstractVector || v isa Tuple
+        return String[string(el) for el in v]
+    end
+    throw(FrdcError(
+        "usage/invalid-type",
+        "Plot option 'var_labels' must be a vector of strings.";
+        exit_code = 2,
+        retryable = true,
+        field = "var_labels",
+        expected = "Vector{String}",
+        got = string(typeof(v)),
+    ))
+end
+
+function _default_var_labels_for(obj)::Union{Nothing,Vector{String}}
+    if obj isa MEM.KalmanSmootherResult
+        sm = hasproperty(obj, :smoothed_states) ? getproperty(obj, :smoothed_states) : nothing
+        n_states = sm isa AbstractMatrix ? size(sm, 1) : 0
+        return String["state_$(i)" for i in 1:n_states]
+    end
+    return nothing
+end
+
 function _extract_png_dimensions(path::String)::Dict{String,Any}
     sz = filesize(path)
     sz < 24 && return Dict{String,Any}()
@@ -155,7 +181,7 @@ function describe_plot_target(obj)::Dict{String,Any}
 end
 
 """
-    export_plot(obj, out_path::AbstractString; ctx=current_ctx(), theme=:default, var=nothing, shock=nothing, vars=nothing, view=nothing, width=nothing, height=nothing, dpi=nothing, title=nothing) -> ArtifactPayload
+    export_plot(obj, out_path::AbstractString; ctx=current_ctx(), theme=:default, var=nothing, shock=nothing, vars=nothing, var_labels=nothing, view=nothing, width=nothing, height=nothing, dpi=nothing, title=nothing) -> ArtifactPayload
 
 Render a headless visualization via `MacroEconometricModels.plot_result` and atomically
 persist it via `MacroEconometricModels.save_plot` to `.svg`, `.png`, `.pdf`, or `.html`.
@@ -170,6 +196,7 @@ function export_plot(
     var = nothing,
     shock = nothing,
     vars = nothing,
+    var_labels = nothing,
     view = nothing,
     width = nothing,
     height = nothing,
@@ -217,11 +244,34 @@ function export_plot(
     end
 
     has_varargs = any(k -> endswith(string(k), "..."), supported_kws)
+    eff_var_labels = if var_labels !== nothing
+        _normalize_var_labels(var_labels)
+    elseif has_varargs || (:var_labels in supported_kws)
+        _default_var_labels_for(obj)
+    else
+        nothing
+    end
+    if obj isa MEM.KalmanSmootherResult && eff_var_labels !== nothing
+        n_states = size(obj.smoothed_states, 1)
+        if length(eff_var_labels) != n_states
+            throw(FrdcError(
+                "usage/invalid-length",
+                "Plot option 'var_labels' has length $(length(eff_var_labels)); expected $(n_states) for KalmanSmootherResult.";
+                exit_code = 2,
+                retryable = true,
+                field = "var_labels",
+                expected = "$(n_states) labels",
+                got = "$(length(eff_var_labels)) labels",
+            ))
+        end
+    end
+
     pr_kws = Pair{Symbol,Any}[]
     opt_pairs = (
         (:var, var === nothing ? nothing : _parse_index_or_name(var)),
         (:shock, shock === nothing ? nothing : _parse_index_or_name(shock)),
         (:vars, vars === nothing ? nothing : String[string(v) for v in vars]),
+        (:var_labels, eff_var_labels),
         (:view, view === nothing ? nothing : Symbol(strip(string(view)))),
         (:title, title === nothing ? nothing : String(title)),
     )
@@ -280,6 +330,7 @@ function export_plot(
     )
     dpi !== nothing && (meta["dpi"] = Int(dpi))
     view !== nothing && (meta["view"] = string(view))
+    eff_var_labels !== nothing && (meta["var_labels"] = eff_var_labels)
     if !isempty(dims)
         meta["dimensions_px"] = dims
         haskey(dims, "width") && (meta["width"] = dims["width"])

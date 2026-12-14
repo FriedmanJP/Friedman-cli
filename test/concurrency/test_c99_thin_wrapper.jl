@@ -90,10 +90,14 @@ function _c99_compile_wrapper(
     exe_path::String,
 )
     wrapper_dir = joinpath(repo_root, "packaging", "thin_wrapper")
+    sys_src = Sys.iswindows() ? "sys_win32.c" : (Sys.isapple() ? "sys_macos.c" : "sys_linux.c")
     sources = String[
         joinpath(wrapper_dir, "frdc_thin.c"),
         joinpath(wrapper_dir, "daemon_client.c"),
         joinpath(wrapper_dir, "mcp_proxy.c"),
+        joinpath(wrapper_dir, "overwatch_core.c"),
+        joinpath(wrapper_dir, "overwatch_jobs.c"),
+        joinpath(wrapper_dir, sys_src),
         joinpath(wrapper_dir, "yyjson.c"),
     ]
     flags = String["-std=c99", "-O2", "-Wall", "-Wextra", "-Werror", "-I$(wrapper_dir)"]
@@ -255,8 +259,8 @@ end
                 ver_env = assert_envelope_v2(ver_res.stdout)
                 @test ver_env["status"] == "ok"
                 @test ver_env["op"] == "version"
-                @test ver_env["meta"]["cli_version"] == "2.0.0"
-                @test ver_env["meta"]["mems_version"] == "2.0.1"
+                @test ver_env["meta"]["cli_version"] == Friedman.FRDC_VERSION
+                @test ver_env["meta"]["mems_version"] == Friedman.MEMS_VERSION
                 @test ver_res.elapsed_ms < 100.0
                 @test Float64(ver_env["meta"]["elapsed_ms"]) < 100.0
 
@@ -265,8 +269,8 @@ end
                 @test help_res.termsignal == 0
                 @test help_res.exit_code == 0
                 help_json = JSON3.read(help_res.stdout)
-                @test help_json["cli_version"] == "2.0.0"
-                @test help_json["mems_version"] == "2.0.1"
+                @test help_json["cli_version"] == Friedman.FRDC_VERSION
+                @test help_json["mems_version"] == Friedman.MEMS_VERSION
                 @test Int(help_json["total_ops"]) == length(Friedman.list_ops())
                 help_pillars = Set(String[String(p["name"]) for p in help_json["pillars"]])
                 for p in Friedman.PILLAR_ORDER
@@ -288,22 +292,23 @@ end
                 @test s0.exit_code == 0
                 j0 = JSON3.read(s0.stdout)
                 @test Int(j0["depth"]) == 0
-                @test j0["cli_version"] == "2.0.0"
+                @test j0["cli_version"] == Friedman.FRDC_VERSION
                 @test Int(j0["total_ops"]) == length(Friedman.list_ops())
                 s0_pillars = Set(String[String(p["pillar"]) for p in j0["pillars"]])
                 for p in Friedman.PILLAR_ORDER
                     @test string(p) in s0_pillars
                 end
 
-                # Depth 1: frdc schema --pillar structural (exact 25 ops)
+                # Depth 1: frdc schema --pillar structural (exact C99-vs-Julia registry parity)
+                expected_structural_ops = count(s -> s.pillar === :structural, Friedman.list_ops())
                 s1 = _c99_run_cmd(frdc_exe, String["schema", "--pillar", "structural"]; env_pairs = base_env)
                 @test s1.termsignal == 0
                 @test s1.exit_code == 0
                 j1 = JSON3.read(s1.stdout)
                 @test Int(j1["depth"]) == 1
                 @test j1["pillar"] == "structural"
-                @test Int(j1["count"]) == 25
-                @test length(j1["operations"]) == 25
+                @test Int(j1["count"]) == expected_structural_ops
+                @test length(j1["operations"]) == expected_structural_ops
 
                 # Depth 2: frdc schema --op estimate.multivariate.var (Draft 2020-12 JSON Schema)
                 s2 = _c99_run_cmd(
@@ -350,7 +355,7 @@ end
                         args = String["serve", "--mcp", "--mode", "all"],
                         search = "bvar",
                         expected_op = "estimate.multivariate.bvar",
-                        exact_count = 16,
+                        exact_count = 18,
                         expected_names = nothing,
                     ),
                     (
@@ -358,16 +363,16 @@ end
                         args = String["serve", "--mcp", "--mode", "all", "--pillars", "structural"],
                         search = "hank",
                         expected_op = "structural.preset",
-                        exact_count = 4,
-                        expected_names = Set(["frdc_discover", "frdc_run_dag", "frdc_handle", "frdc_structural"]),
+                        exact_count = 6,
+                        expected_names = Set(["frdc_discover", "frdc_run_dag", "frdc_handle", "frdc_job", "frdc_sweep", "frdc_structural"]),
                     ),
                     (
                         label = "minimal",
                         args = String["serve", "--mcp", "--mode", "minimal"],
                         search = "bvar",
                         expected_op = "estimate.multivariate.bvar",
-                        exact_count = 4,
-                        expected_names = Set(["frdc_discover", "frdc_exec", "frdc_run_dag", "frdc_handle"]),
+                        exact_count = 6,
+                        expected_names = Set(["frdc_discover", "frdc_exec", "frdc_run_dag", "frdc_handle", "frdc_job", "frdc_sweep"]),
                     ),
                     (
                         label = "flat-io",
@@ -397,7 +402,7 @@ end
                     @test r_init["jsonrpc"] == "2.0"
                     @test r_init["id"] == 1
                     @test r_init["result"]["protocolVersion"] == "2024-11-05"
-                    @test r_init["result"]["serverInfo"]["version"] == "2.0.0"
+                    @test r_init["result"]["serverInfo"]["version"] == Friedman.FRDC_VERSION
 
                     r_list = JSON3.read(lines[2])
                     @test r_list["jsonrpc"] == "2.0"

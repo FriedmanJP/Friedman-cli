@@ -5,11 +5,18 @@
 # Licensed under GPL-3.0-only. See LICENSE for details.
 
 const _SE_PREFILTERS = ["none", "demean", "first_diff", "hp", "hamilton", "bk"]
-const _SE_ESTIMATORS = ["mle", "rwmh", "smc", "smc2", "dsge-var", "irf-matching", "smm", "analytical-gmm"]
-const _SE_POST_ACTIONS = ["summary", "diagnostics", "table", "model-probs"]
+const _SE_ESTIMATORS = ["mle", "rwmh", "hmc", "nuts", "smc", "smc2", "dsge-var", "irf-matching", "smm", "analytical-gmm"]
+const _SE_POST_ACTIONS = ["summary", "diagnostics", "table", "model-probs", "marginal-likelihood"]
 const _SE_PRED_MODES = ["prior", "posterior", "check"]
 const _SE_ID_ACTIONS = ["rank", "search-observables"]
 const _SE_LIN_SOLVERS = ["gensys", "klein", "blanchard_kahn"]
+const _SE_FILTERS = ["auto", "kalman", "inversion", "qkf", "ckf", "bootstrap", "tpf"]
+const _SE_MUTATIONS = ["rwmh", "mala", "hmc"]
+const _SE_DELAYED_ACC = ["false", "true", "pf", "kalman"]
+const _SE_SCREEN_METHODS = ["pf", "kalman"]
+const _SE_BLOCK_STRATEGIES = ["random", "partitioned"]
+const _SE_ML_METHODS = ["auto", "stored", "bridge"]
+const _SE_PARALLEL_MODES = ["auto", "threads", "distributed"]
 
 function _se_p(name::Symbol, type::Symbol = :string; required::Bool = false, default = nothing, choices = nothing, desc::String = "", uk::Union{Nothing,Symbol} = nothing)::ParamSpec
     return ParamSpec(name; type = type, required = required, default = default, choices = choices, description = desc, upstream_kwarg = uk)
@@ -111,10 +118,122 @@ function _se_prior_dict(pr)
         for (pn, m) in zip(pr.param_names, pr.marginals)
             m !== nothing && (d[pn] = m)
         end
-        isempty(d) && _se_err("spec/invalid-priors", "PriorSpec has no marginal distributions for prior_predictive.", "priors"; exit_code = 4)
+        isempty(d) && _se_err("spec/invalid-priors", "PriorSpec has no marginal distributions.", "priors"; exit_code = 4)
         return d
     end
-    _se_err("spec/wrong-handle-type", "Expected a PriorSpec handle for prior_predictive, got $(nameof(typeof(pr))).", "priors"; exit_code = 4)
+    _se_err("spec/wrong-handle-type", "Expected a PriorSpec handle, got $(nameof(typeof(pr))).", "priors"; exit_code = 4)
+end
+
+function _se_extract_me(params::Dict{Symbol,Any}, obs::MEM.ObservationModel)
+    params[:measurement_error] !== nothing && return Float64[Float64(x) for x in params[:measurement_error]]
+    obs.cov_mode === :auto && return :auto
+    if obs.cov_mode === :diagonal && !isempty(obs.equations)
+        sds = Float64[]
+        for eq in obs.equations
+            sd = eq.noise_sd
+            if sd === nothing
+                push!(sds, 0.0)
+            elseif sd isa MEM.SymExpr && sd.kind === :const && sd.val isa Real
+                push!(sds, Float64(sd.val))
+            else
+                return nothing
+            end
+        end
+        return any(>(0.0), sds) ? sds : nothing
+    end
+    return nothing
+end
+
+function _se_bayes_solver(prob::MEM.EstimationProblem)
+    slv = prob.solver
+    if slv isa MEM.Perturbation
+        return slv.order > 1 ? (:perturbation, (order = slv.order,)) : (slv.method, NamedTuple())
+    elseif slv isa MEM.Projection
+        return (:projection, (degree = slv.degree, max_iter = slv.max_iter, tol = slv.tol))
+    end
+    return (:gensys, NamedTuple())
+end
+
+function _se_run_estimate_dsge_bayes(prob::MEM.EstimationProblem, est, params::Dict{Symbol,Any}, ctx::ExecutionContext)
+    prob.priors === nothing && _se_err("usage/missing-required", "Bayesian estimation with filter/mutation/blocking options requires --priors.", "priors")
+    pr_dict = _se_prior_dict(prob.priors)
+    if prob.priors isa MEM.PriorSpec && length(pr_dict) != length(prob.priors.param_names)
+        _se_err("spec/unsupported-model", "Direct Bayesian filter/mutation/blocking options require univariate marginal priors for all estimated parameters.", "priors"; exit_code = 4)
+    end
+    da_raw = params[:delayed_acceptance]
+    da_val = if da_raw === nothing
+        est isa MEM.SMC2 ? est.delayed_acceptance : false
+    else
+        low = lowercase(strip(da_raw))
+        low == "false" ? false : (low == "true" ? true : Symbol(low))
+    end
+    fblocks_raw = params[:fixed_blocks]
+    fb_val = if fblocks_raw === nothing
+        nothing
+    elseif fblocks_raw isa AbstractVector
+        try
+            Vector{Int}[Int[Int(x) for x in blk] for blk in fblocks_raw]
+        catch
+            _se_err("usage/invalid-type", "Parameter '--fixed-blocks' must be a JSON array of 1-based integer arrays.", "fixed_blocks")
+        end
+    else
+        _se_err("usage/invalid-type", "Parameter '--fixed-blocks' must be a JSON array of 1-based integer arrays.", "fixed_blocks")
+    end
+    slv_sym, slv_kw = _se_bayes_solver(prob)
+    me_arg = _se_extract_me(params, prob.observation)
+    theta0_dict = Dict{Symbol,Float64}(pn => Float64(prob.theta0[i]) for (i, pn) in enumerate(prob.param_names))
+    kws = Pair{Symbol,Any}[
+        :priors => pr_dict,
+        :observables => Symbol[prob.observation.obs_names...],
+        :filter => params[:filter],
+        :mutation => params[:mutation],
+        :delayed_acceptance => da_val,
+        :solver => slv_sym,
+        :solver_kwargs => slv_kw,
+        :prefilter => :none,
+        :rng => ctx.rng,
+    ]
+    params[:screen_method] !== nothing && push!(kws, :screen_method => params[:screen_method])
+    params[:block_strategy] !== nothing && push!(kws, :block_strategy => params[:block_strategy])
+    fb_val !== nothing && push!(kws, :fixed_blocks => fb_val)
+    me_arg !== nothing && push!(kws, :measurement_error => me_arg)
+    if est isa MEM.SMC
+        append!(kws, Pair{Symbol,Any}[
+            :method => :smc, :n_draws => est.n_smc, :n_mh_steps => est.n_mh_steps,
+            :ess_target => est.ess_target, :n_blocks => est.n_blocks,
+            :max_stages => est.max_stages, :min_dphi => est.min_dphi,
+        ])
+    elseif est isa MEM.SMC2
+        append!(kws, Pair{Symbol,Any}[
+            :method => :smc2, :n_draws => est.n_smc, :n_particles => est.n_particles,
+            :n_mh_steps => est.n_mh_steps, :ess_target => est.ess_target,
+            :n_blocks => est.n_blocks, :n_screen => est.n_screen,
+            :max_stages => est.max_stages, :min_dphi => est.min_dphi,
+        ])
+    elseif est isa MEM.RWMH
+        append!(kws, Pair{Symbol,Any}[
+            :method => :rwmh, :n_draws => est.n_draws, :burnin => est.burnin,
+            :n_chains => est.n_chains, :keep_burnin => est.keep_burnin,
+            :proposal => est.proposal, :transform => est.transform,
+        ])
+    elseif est isa MEM.HMC
+        append!(kws, Pair{Symbol,Any}[
+            :method => :hmc, :n_draws => est.n_draws, :burnin => est.burnin,
+            :n_chains => est.n_chains, :step_size => est.step_size,
+            :n_leapfrog => est.n_leapfrog, :adapt_delta => est.adapt_delta,
+            :mass_matrix => est.mass_matrix, :keep_burnin => est.keep_burnin,
+        ])
+    elseif est isa MEM.NUTS
+        append!(kws, Pair{Symbol,Any}[
+            :method => :nuts, :n_draws => est.n_draws, :burnin => est.burnin,
+            :n_chains => est.n_chains, :step_size => est.step_size,
+            :adapt_delta => est.adapt_delta, :max_tree_depth => est.max_tree_depth,
+            :mass_matrix => est.mass_matrix, :keep_burnin => est.keep_burnin,
+        ])
+    else
+        _se_err("usage/conflicting-options", "Options --filter, --mutation, --delayed-acceptance, --screen-method, --block-strategy, and --fixed-blocks require a Bayesian estimator (smc, smc2, rwmh, hmc, nuts).", "estimator")
+    end
+    return MEM.estimate_dsge_bayes(prob.model, Matrix{Float64}(prob.data'), theta0_dict; kws...)
 end
 
 function _se_load_model_bank(params::Dict{Symbol,Any}, ctx::ExecutionContext)
@@ -210,10 +329,97 @@ function _handle_structural_priors(params::Dict{Symbol,Any}, ctx::ExecutionConte
     return build_priors_from_json(_se_load_json_dict(params[:spec], params[:spec_file], ctx, "spec"))
 end
 
+function _se_extract_checkpoint_theta(ckpt)::Dict{Symbol,Float64}
+    if ckpt isa MEM.BayesianDSGE
+        n_p = size(ckpt.theta_draws, 2)
+        return Dict{Symbol,Float64}(ckpt.param_names[j] => Float64(mean(@view(ckpt.theta_draws[:, j]))) for j in 1:n_p)
+    elseif hasproperty(ckpt, :theta) && hasproperty(ckpt, :param_names)
+        th, pns = getproperty(ckpt, :theta), getproperty(ckpt, :param_names)
+        if th isa AbstractVector && pns isa AbstractVector && length(th) == length(pns)
+            return Dict{Symbol,Float64}(Symbol(pns[j]) => Float64(th[j]) for j in eachindex(pns))
+        end
+    elseif ckpt isa MEM.EstimationProblem
+        return Dict{Symbol,Float64}(ckpt.param_names[j] => Float64(ckpt.theta0[j]) for j in eachindex(ckpt.param_names))
+    end
+    _se_err("spec/wrong-handle-type",
+        "Checkpoint '--resume-from' must be a BayesianDSGE, DSGEEstimation, or EstimationProblem handle, got $(nameof(typeof(ckpt))).",
+        "resume_from"; exit_code = 4, expected = "BayesianDSGE, DSGEEstimation, or EstimationProblem")
+end
+
+function _se_apply_scout_budget!(opts::Dict{String,Any}, est_name::String)::String
+    key = lowercase(replace(strip(est_name), "-" => "_"))
+    if key in ("rwmh", "mh", "hmc", "nuts")
+        nd = clamp(Int(get(opts, "n_draws", 40)), 6, 40)
+        bi = clamp(Int(get(opts, "burnin", 10)), 0, min(10, nd - 2))
+        opts["n_draws"] = nd; opts["burnin"] = bi; opts["n_chains"] = 1
+        return "n_draws=2000, burnin=500, n_chains=2"
+    elseif key == "smc"
+        opts["n_smc"] = clamp(Int(get(opts, "n_smc", 40)), 8, 40)
+        opts["max_stages"] = clamp(Int(get(opts, "max_stages", 8)), 1, 8)
+        return "n_smc=500, n_mh_steps=2, ess_target=0.5"
+    elseif key == "smc2"
+        opts["n_smc"] = clamp(Int(get(opts, "n_smc", 32)), 8, 32)
+        opts["n_particles"] = clamp(Int(get(opts, "n_particles", 64)), 8, 64)
+        opts["max_stages"] = clamp(Int(get(opts, "max_stages", 6)), 1, 6)
+        return "n_smc=200, n_particles=200, delayed_acceptance=true"
+    elseif key in ("dsge_var", "dsgevar")
+        nd = clamp(Int(get(opts, "n_draws", 40)), 6, 40)
+        bi = clamp(Int(get(opts, "burnin", 10)), 0, min(10, nd - 2))
+        opts["n_draws"] = nd; opts["burnin"] = bi
+        opts["n_particles"] = clamp(Int(get(opts, "n_particles", 40)), 8, 40)
+        return "n_draws=1000, burnin=250, n_particles=200"
+    elseif key == "smm"
+        opts["max_iter"] = clamp(Int(get(opts, "max_iter", 20)), 1, 20)
+        opts["n_sim"] = clamp(Int(get(opts, "n_sim", 2)), 1, 2)
+        opts["T_sim"] = clamp(Int(get(opts, "T_sim", 100)), 20, 100)
+        return "max_iter=500, n_sim=5, T_sim=500"
+    end
+    opts["max_iter"] = clamp(Int(get(opts, "max_iter", 25)), 1, 25)
+    return "max_iter=500, f_reltol=1e-8"
+end
+
+function _se_extract_scout_loglik(res, prob::MEM.EstimationProblem)::Float64
+    if res isa MEM.BayesianDSGE
+        isfinite(res.log_marginal_likelihood) && return Float64(res.log_marginal_likelihood)
+        !isempty(res.log_posterior) && return Float64(maximum(res.log_posterior))
+    end
+    for prop in (:loglik, :log_likelihood, :log_marginal_likelihood)
+        v = _safe_getprop(res, prop, nothing)
+        (v isa Real && !(v isa Bool) && isfinite(Float64(v))) && return Float64(v)
+    end
+    return try
+        pl = MEM.PartitionedLikelihood(prob)
+        Float64(MEM.kalman_loglik_gradient(pl, Float64.(prob.theta0))[1])
+    catch
+        NaN
+    end
+end
+
 function _handle_structural_estimate(params::Dict{Symbol,Any}, ctx::ExecutionContext)
+    par_info = resolve_parallel_mode(params[:parallel], params[:dist_workers], ctx)
+    resume_theta = if params[:resume_from] !== nothing && !isempty(strip(String(params[:resume_from])))
+        rf = strip(String(params[:resume_from]))
+        startswith(rf, "\$") || resolve_confined_path(split(rf, "#")[1], ctx)
+        _se_extract_checkpoint_theta(load_handle(rf; ctx = ctx))
+    else
+        nothing
+    end
     econ_obj = load_handle(params[:economy]; ctx = ctx)
     prob = if econ_obj isa MEM.EstimationProblem
-        econ_obj
+        if resume_theta !== nothing
+            T_p = eltype(econ_obj.theta0)
+            new_th0 = T_p[let cand = get(resume_theta, pn, Float64(econ_obj.theta0[i]))
+                T_p(isfinite(cand) ? cand : Float64(econ_obj.theta0[i]))
+            end for (i, pn) in enumerate(econ_obj.param_names)]
+            typeof(econ_obj)(
+                econ_obj.model, econ_obj.observation, econ_obj.data, econ_obj.raw_data,
+                econ_obj.dates, econ_obj.priors, econ_obj.moments, econ_obj.prefilter,
+                econ_obj.solver, new_th0, econ_obj.param_names, econ_obj.partition,
+                econ_obj.ri_param_builder, econ_obj.ri_estimate_param,
+            )
+        else
+            econ_obj
+        end
     else
         params[:data] === nothing && _se_err("usage/missing-required", "Parameter '--data' is required unless --economy is an EstimationProblem.", "data")
         ts_data = load_timeseries_input(params[:data]; ctx = ctx, cols = params[:cols])
@@ -225,7 +431,7 @@ function _handle_structural_estimate(params::Dict{Symbol,Any}, ctx::ExecutionCon
             nothing
         end
         th0 = if params[:theta0] === nothing
-            nothing
+            resume_theta
         elseif params[:theta0] isa AbstractDict
             Dict{Symbol,Float64}(Symbol(k) => Float64(v) for (k, v) in pairs(params[:theta0]))
         elseif params[:theta0] isa AbstractVector
@@ -243,8 +449,45 @@ function _handle_structural_estimate(params::Dict{Symbol,Any}, ctx::ExecutionCon
     end
     params[:problem_only] && return prob
     est_opts = _se_json_dict(params[:estimator_opts], "estimator_opts")
+    is_scout = params[:scout] === true
+    rec_str = is_scout ? _se_apply_scout_budget!(est_opts, string(params[:estimator])) : ""
     est = build_estimator(string(params[:estimator]), est_opts)
-    return MEM.estimate(prob, est; rng = ctx.rng)
+    use_bayes_direct = (params[:filter] !== :auto) || (params[:mutation] !== :rwmh) ||
+                       (params[:delayed_acceptance] !== nothing) || (params[:screen_method] !== nothing) ||
+                       (params[:block_strategy] !== nothing) || (params[:fixed_blocks] !== nothing)
+    ctx.progress_cb !== nothing && try ctx.progress_cb(0, 1, is_scout ? "scout started" : "estimation started") catch; end
+    t0 = time_ns()
+    dist_ok = par_info.mode === :distributed && !use_bayes_direct &&
+              (est isa Union{MEM.RWMH,MEM.HMC,MEM.NUTS,MEM.SMC,MEM.SMC2})
+    res = if dist_ok
+        with_distributed_burst(par_info.workers, ctx) do pids
+            MEM.estimate(prob, est; rng = ctx.rng, parallel = :distributed, workers = pids)
+        end
+    elseif use_bayes_direct
+        _se_run_estimate_dsge_bayes(prob, est, params, ctx)
+    else
+        MEM.estimate(prob, est; rng = ctx.rng)
+    end
+    dt_ms = Float64(time_ns() - t0) / 1.0e6
+    arts = ArtifactPayload[]
+    ckpt_to = params[:checkpoint_to]
+    if ckpt_to !== nothing && !isempty(strip(String(ckpt_to)))
+        push!(arts, save_handle(res, strip(String(ckpt_to)); ctx = ctx))
+    end
+    if is_scout
+        ll = _se_extract_scout_loglik(res, prob)
+        ctx.progress_cb !== nothing && try ctx.progress_cb(1, 1, "scout complete") catch; end
+        tbl = (
+            scout = Bool[true], estimator = String[string(params[:estimator])],
+            n_params = Int[length(prob.param_names)], n_obs = Int[size(prob.data, 1)],
+            n_periods = Int[size(prob.data, 2)], loglik = Float64[ll],
+            finite_loglik = Bool[isfinite(ll)], elapsed_ms = Float64[dt_ms],
+            recommended_params = String[rec_str],
+        )
+        return isempty(arts) ? tbl : HandlerResult(tbl; artifacts = arts)
+    end
+    ctx.progress_cb !== nothing && try ctx.progress_cb(1, 1, "estimation complete") catch; end
+    return isempty(arts) ? res : HandlerResult(res; artifacts = arts)
 end
 
 function _handle_structural_posterior_summary(params::Dict{Symbol,Any}, ctx::ExecutionContext)
@@ -268,6 +511,19 @@ function _handle_structural_posterior_summary(params::Dict{Symbol,Any}, ctx::Exe
         return MEM.mcmc_diagnostics(post)
     elseif act === :table
         return MEM.prior_posterior_table(post; conf_level = params[:conf_level], min_ess = params[:min_ess])
+    elseif act === Symbol("marginal-likelihood")
+        eff_ml = (params[:ml_method] === nothing || params[:ml_method] === :auto) ? :stored : params[:ml_method]
+        if post.method === :smc2 && params[:ml_method] === nothing
+            eff_ml = :stored
+        end
+        lml = eff_ml === :bridge ?
+            MEM.marginal_likelihood(post; method = :bridge, rng = ctx.rng) :
+            MEM.marginal_likelihood(post; method = :stored)
+        return (
+            method = String[string(post.method)],
+            ml_method = String[string(eff_ml)],
+            log_marginal_likelihood = Float64[Float64(lml)],
+        )
     end
     ps = MEM.posterior_summary(post; conf_level = params[:conf_level], min_ess = params[:min_ess])
     pnames = post.param_names
@@ -388,7 +644,7 @@ function register_structural_empirical_ops!()::Nothing
         ], nothing, Symbol[], ["structural", "priors", "bayesian"]; accepts = false)
 
     _se_reg!("structural.estimate", _handle_structural_estimate,
-        "Estimate a structural Economy via MLE, RWMH, SMC, SMC2, DSGE-VAR, IRF-matching, SMM, or analytical GMM.",
+        "Estimate a structural Economy via MLE, RWMH, HMC, NUTS, SMC, SMC2, DSGE-VAR, IRF-matching, SMM, or analytical GMM.",
         ParamSpec[
             _se_p(:economy, :handle; required = true, desc = "Economy, EstimationProblem, or RationalInattentionProblem handle."),
             _se_p(:data, :handle; desc = "Observed time-series data (.csv, .tsv, .json, .jld2, :example, or \$node)."),
@@ -397,6 +653,12 @@ function register_structural_empirical_ops!()::Nothing
             _se_p(:priors, :handle; desc = "PriorSpec/JointPrior handle, JSON spec, or .jl file."),
             _se_p(:estimator, :symbol; default = :mle, choices = _SE_ESTIMATORS, desc = "Structural estimator family."),
             _se_p(:estimator_opts, :json; desc = "Optional JSON object of estimator constructor options."),
+            _se_p(:filter, :symbol; default = :auto, choices = _SE_FILTERS, desc = "Likelihood filter for Bayesian DSGE estimation."),
+            _se_p(:mutation, :symbol; default = :rwmh, choices = _SE_MUTATIONS, desc = "SMC mutation kernel (rwmh, mala, hmc)."),
+            _se_p(:delayed_acceptance, :string; choices = _SE_DELAYED_ACC, desc = "Delayed-acceptance screening mode for SMC2 (false, true, pf, kalman)."),
+            _se_p(:screen_method, :symbol; choices = _SE_SCREEN_METHODS, desc = "Delayed-acceptance screening likelihood (pf or kalman)."),
+            _se_p(:block_strategy, :symbol; choices = _SE_BLOCK_STRATEGIES, desc = "SMC parameter blocking strategy (random or partitioned)."),
+            _se_p(:fixed_blocks, :json; desc = "Optional JSON array of 1-based parameter-index blocks for fixed SMC blocking."),
             _se_p(:solver, :string; desc = "Optional structural solver name forwarded to EstimationProblem."),
             _se_p(:solver_opts, :json; desc = "Optional JSON object of solver constructor options."),
             _se_p(:param_names, :array_string; desc = "Optional list of estimated parameter names."),
@@ -405,15 +667,21 @@ function register_structural_empirical_ops!()::Nothing
             _se_p(:hp_lambda, :float; default = 1600.0, desc = "HP filter smoothing parameter."),
             _se_p(:measurement_error, :array_float; desc = "Optional diagonal measurement-error SDs."),
             _se_p(:problem_only, :bool; default = false, desc = "Return the EstimationProblem handle without running estimation."),
-        ], :estimate, [:rng], ["structural", "estimate", "bayesian", "mle", "smc"]; plot = true)
+            _se_p(:scout, :bool; default = false, desc = "Run a fast pilot budget estimation and return compact diagnostic summary."),
+            _se_p(:checkpoint_to, :path; desc = "Optional .jld2 path to atomically persist estimation checkpoint results."),
+            _se_p(:resume_from, :path; desc = "Optional .jld2 checkpoint path to warm-start theta0 from prior estimation."),
+            _se_p(:parallel, :symbol; default = :auto, choices = _SE_PARALLEL_MODES, desc = "Parallel execution backend (auto, threads, distributed)."),
+            _se_p(:dist_workers, :int; default = 0, desc = "Distributed worker count when --parallel distributed (0 = auto)."),
+        ], :estimate, [:rng], ["structural", "estimate", "bayesian", "mle", "hmc", "nuts", "smc"]; plot = true)
 
     _se_reg!("structural.posterior-summary", _handle_structural_posterior_summary,
-        "Inspect Bayesian DSGE posterior summaries, MCMC diagnostics, prior-posterior tables, or posterior model probabilities.",
+        "Inspect Bayesian DSGE posterior summaries, MCMC diagnostics, prior-posterior tables, marginal likelihoods, or model probabilities.",
         ParamSpec[
             _se_p(:action, :symbol; default = :summary, choices = _SE_POST_ACTIONS, desc = "Posterior diagnostic action."),
             _se_p(:handle, :handle; desc = "BayesianDSGE handle (or ModelBankMember vector handle for model-probs)."),
             _se_p(:members, :array_string; desc = "ModelBankMember handle references for model-probs."),
             _se_p(:prior_weights, :array_float; desc = "Optional nonnegative prior model weights for model-probs."),
+            _se_p(:ml_method, :symbol; choices = _SE_ML_METHODS, desc = "Marginal likelihood estimator (auto, stored, bridge; defaults to stored for smc2)."),
             _se_p(:conf_level, :float; default = 0.68, desc = "Credible interval level in (0, 1).", uk = :conf_level),
             _se_p(:min_ess, :float; default = 400.0, desc = "Minimum bulk ESS warning threshold.", uk = :min_ess),
         ], :posterior_summary, [:conf_level, :min_ess], ["structural", "posterior", "mcmc", "diagnostics"]; produces = false, plot = true)

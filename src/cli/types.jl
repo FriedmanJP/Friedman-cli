@@ -22,6 +22,14 @@ struct GlobalOpts
     no_daemon::Bool
     view::Union{Nothing,String}
     params_raw::Union{Nothing,String}
+    unsafe_allow_heavy::Bool
+    max_output_bytes::Union{Nothing,Int}
+    agent_id::Union{Nothing,String}
+    wait_ms::Union{Nothing,Int}
+    async_mode::Bool
+    async_fallback::Bool
+    budget_wall_ms::Union{Nothing,Int}
+    budget_ram_mb::Union{Nothing,Int}
 end
 
 function GlobalOpts(;
@@ -42,6 +50,14 @@ function GlobalOpts(;
     no_daemon::Bool = false,
     view::Union{Nothing,String} = nothing,
     params_raw::Union{Nothing,String} = nothing,
+    unsafe_allow_heavy::Bool = false,
+    max_output_bytes::Union{Nothing,Int} = nothing,
+    agent_id::Union{Nothing,String} = nothing,
+    wait_ms::Union{Nothing,Int} = nothing,
+    async_mode::Bool = false,
+    async_fallback::Bool = false,
+    budget_wall_ms::Union{Nothing,Int} = nothing,
+    budget_ram_mb::Union{Nothing,Int} = nothing,
 )
     return GlobalOpts(
         format,
@@ -61,6 +77,14 @@ function GlobalOpts(;
         no_daemon,
         view,
         params_raw,
+        unsafe_allow_heavy,
+        max_output_bytes,
+        agent_id,
+        wait_ms,
+        async_mode,
+        async_fallback,
+        budget_wall_ms,
+        budget_ram_mb,
     )
 end
 

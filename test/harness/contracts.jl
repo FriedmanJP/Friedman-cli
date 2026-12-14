@@ -123,7 +123,7 @@ function assert_envelope_v2(json_obj)::Dict{String,Any}
     @test env["artifacts"] isa AbstractVector
     for raw_a in env["artifacts"]
         a = _to_str_dict(raw_a)
-        @test haskey(a, "kind") && a["kind"] in ("data", "model", "result", "bundle", "plot", "report", "export")
+        @test haskey(a, "kind") && a["kind"] in ("data", "model", "result", "bundle", "plot", "report", "export", "spill")
         @test haskey(a, "format") && a["format"] in ("jld2", "svg", "png", "pdf", "html", "csv", "tex", "txt", "json")
         @test haskey(a, "path") && !isempty(String(a["path"]))
         @test haskey(a, "mime_type") && !isempty(String(a["mime_type"]))

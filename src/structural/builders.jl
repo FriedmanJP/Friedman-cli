@@ -13,21 +13,11 @@ const _JSON_MATH_ALLOWED_HEADS = (:call, :ref, :block, :comparison, :tuple)
 const _JSON_MATH_ALLOWED_CALLS = (
     Symbol("+"), Symbol("-"), Symbol("*"), Symbol("/"), Symbol("^"), Symbol("|"),
     Symbol("=="), Symbol("<="), Symbol(">="), Symbol("<"), Symbol(">"),
-    :log, :exp, :sqrt, :abs, :sin, :cos, :tan, :tanh, :sinh, :cosh,
-    :min, :max, :E_expect,
+    :log, :exp, :expm1, :expm1_div, :sqrt, :abs, :sin, :cos, :tan, :tanh, :sinh, :cosh,
+    :min, :max, :clamp, :ifelse, :E_expect,
 )
 
 const _INFO_TYPES = ("full", "shannon", "sticky", "cognitive", "noisy")
-
-const _SOLVER_CANONICAL_NAMES = (
-    "perturbation", "egm", "two_asset_egm", "dcegm", "howard_vfi", "upwind_hjb",
-    "lifecycle_egm", "ssj", "reiter", "krusell_smith", "projection", "pfi",
-    "vfi", "rational_inattention",
-)
-
-const _ESTIMATOR_CANONICAL_NAMES = (
-    "mle", "rwmh", "smc", "smc2", "dsge_var", "irf_matching", "smm", "analytical_gmm",
-)
 
 function _validate_json_math_ast(ex, field::AbstractString)::Nothing
     nodes = 0
@@ -167,10 +157,32 @@ function build_info_structure(spec)::MEM.AbstractInformationStructure
             MEM.CognitiveDiscounting(_jfloat(_jget(spec, :m, 0.85), "info.m"); noise = Symbol(lowercase(strip(string(_jget(spec, :noise, "common"))))))
         elseif t in ("noisy", "noisy_channel")
             noise = Symbol(lowercase(strip(string(_jget(spec, :noise, "idiosyncratic")))))
-            if _jhas(spec, :H) && _jhas(spec, :Sigma_v)
-                MEM.NoisyChannel(_jmatrix_float(_jget(spec, :H), "info.H"), _jmatrix_float(_jget(spec, :Sigma_v), "info.Sigma_v"); noise = noise)
+            raw_sig = _jget(spec, :signal, nothing)
+            if raw_sig !== nothing
+                (raw_sig isa AbstractString || raw_sig isa Symbol) || throw(FrdcError(
+                    "usage/invalid-info", "NoisyChannel 'signal' must be a variable name string or symbol.";
+                    exit_code = 2, field = "info.signal", got = string(typeof(raw_sig)),
+                ))
+                isempty(lstrip(strip(string(raw_sig)), ':')) && throw(FrdcError(
+                    "usage/invalid-info", "NoisyChannel 'signal' cannot be empty.";
+                    exit_code = 2, field = "info.signal",
+                ))
+            end
+            H_raw = _jget(spec, :H, nothing)
+            Sv_raw = _jget(spec, :Sigma_v, nothing)
+            sv_raw = _jget(spec, :sigma_v, _jget(spec, :noise_std, nothing))
+            if H_raw !== nothing && Sv_raw !== nothing
+                MEM.NoisyChannel(_jmatrix_float(H_raw, "info.H"), _jmatrix_float(Sv_raw, "info.Sigma_v"); noise = noise)
+            elseif sv_raw !== nothing
+                sv = _jfloat(sv_raw, "info.sigma_v")
+                (isfinite(sv) && sv >= 0.0) || throw(FrdcError(
+                    "spec/invalid-info", "NoisyChannel 'sigma_v' must be finite and non-negative.";
+                    exit_code = 4, field = "info.sigma_v", got = string(sv),
+                ))
+                MEM.NoisyChannel(ones(Float64, 1, 1), fill(sv^2, 1, 1); noise = noise)
             else
-                MEM.NoisyChannel(; precision = _jfloat(_jget(spec, :precision, 1.0), "info.precision"), noise = noise)
+                prec_raw = _jget(spec, :precision, nothing)
+                MEM.NoisyChannel(; precision = prec_raw === nothing ? 1.0 : _jfloat(prec_raw, "info.precision"), noise = noise)
             end
         else
             best = _closest_candidate(t, _INFO_TYPES)
@@ -181,6 +193,47 @@ function build_info_structure(spec)::MEM.AbstractInformationStructure
         ex isa FrdcError && rethrow()
         throw(map_exception(ex; op = "structural.information"))
     end
+end
+
+function _build_json_info_decl(name::Symbol, item)::MEM.InformationDecl
+    if item isa AbstractString && startswith(strip(String(item)), "{")
+        return _build_json_info_decl(name, JSON3.read(strip(String(item))))
+    end
+    if item isa AbstractDict
+        raw_sig = _jget(item, :signal, nothing)
+        blocks = Pair{Symbol,MEM.SymExpr}[]
+        if raw_sig !== nothing
+            (raw_sig isa AbstractString || raw_sig isa Symbol) || throw(FrdcError(
+                "usage/invalid-info", "Information 'signal' must be a variable name string or symbol.";
+                exit_code = 2, field = "information.$(name).signal", got = string(typeof(raw_sig)),
+            ))
+            sig_s = lstrip(strip(string(raw_sig)), ':')
+            isempty(sig_s) && throw(FrdcError(
+                "usage/invalid-info", "Information 'signal' cannot be empty.";
+                exit_code = 2, field = "information.$(name).signal",
+            ))
+            push!(blocks, :__signal => MEM.sym_var(Symbol(sig_s), 0))
+        end
+        raw_disc = _jget(item, :discount, nothing)
+        disc_se = raw_disc === nothing ? nothing : _parse_json_symexpr(raw_disc; field = "information.$(name).discount")
+        raw_type = _jget(item, :type, _jget(item, :kind, nothing))
+        t = raw_type === nothing ? "" : lowercase(replace(strip(string(raw_type)), "-" => "_"))
+        if t in ("noisy", "noisy_channel")
+            noise = Symbol(lowercase(strip(string(_jget(item, :noise, "idiosyncratic")))))
+            raw_prec = _jget(item, :precision, nothing)
+            raw_sv = _jget(item, :sigma_v, _jget(item, :noise_std, nothing))
+            prec_is_sym = raw_prec isa AbstractString && tryparse(Float64, strip(raw_prec)) === nothing
+            sv_is_sym = raw_sv isa AbstractString && tryparse(Float64, strip(raw_sv)) === nothing
+            if prec_is_sym || sv_is_sym
+                bindings = Pair{Symbol,MEM.SymExpr}[]
+                prec_is_sym && push!(bindings, :precision => _parse_json_symexpr(raw_prec; field = "information.$(name).precision"))
+                sv_is_sym && push!(bindings, :sigma_v => _parse_json_symexpr(raw_sv; field = "information.$(name).sigma_v"))
+                return MEM.InformationDecl(name, :noisy, nothing, bindings, noise, disc_se, blocks)
+            end
+        end
+        return MEM.InformationDecl(name, build_info_structure(item); discount = disc_se, blocks = blocks)
+    end
+    return MEM.InformationDecl(name, build_info_structure(item))
 end
 
 function _parse_json_params(raw_params)::Vector{MEM.ParameterDecl}
@@ -304,14 +357,14 @@ function _parse_json_block_ir(spec::AbstractDict, default_name::Symbol)::MEM.Blo
     raw_info = _jget(spec, :information, _jget(spec, :info, nothing))
     if raw_info isa AbstractVector
         for item in raw_info
-            item isa AbstractDict && push!(infos, MEM.InformationDecl(Symbol(strip(string(_jget(item, :name, "default")))), build_info_structure(item)))
+            item isa AbstractDict && push!(infos, _build_json_info_decl(Symbol(strip(string(_jget(item, :name, "default")))), item))
         end
     elseif raw_info isa AbstractDict && !isempty(raw_info)
         if _jhas(raw_info, :type) || _jhas(raw_info, :kind)
-            push!(infos, MEM.InformationDecl(Symbol(strip(string(_jget(raw_info, :name, "default")))), build_info_structure(raw_info)))
+            push!(infos, _build_json_info_decl(Symbol(strip(string(_jget(raw_info, :name, "default")))), raw_info))
         else
             for (k, v) in raw_info
-                push!(infos, MEM.InformationDecl(Symbol(strip(string(k))), build_info_structure(v)))
+                push!(infos, _build_json_info_decl(Symbol(strip(string(k))), v))
             end
         end
     end
@@ -464,271 +517,5 @@ function build_observation_from_json(spec::AbstractDict)::MEM.ObservationModel{F
     catch ex
         ex isa FrdcError && rethrow()
         throw(map_exception(ex; op = "structural.observe"))
-    end
-end
-
-function _jprior_num(item::AbstractDict, ks::Tuple, pvec, idx::Int, field::AbstractString)::Float64
-    for k in ks
-        v = _jget(item, k, nothing)
-        v !== nothing && return _jfloat(v, field)
-    end
-    pvec isa AbstractVector && length(pvec) >= idx && return _jfloat(pvec[idx], field)
-    throw(FrdcError("usage/invalid-prior", "Missing required parameter '$(field)'."; exit_code = 2, field = field))
-end
-
-function _build_univariate_prior(item::AbstractDict, field::AbstractString)
-    dist_raw = _jget(item, :dist, _jget(item, :distribution, nothing))
-    dist_raw === nothing && throw(FrdcError("usage/invalid-prior", "Prior '$(field)' requires a 'dist' field."; exit_code = 2, field = field))
-    dkey = lowercase(replace(strip(string(dist_raw)), "-" => "_"))
-    pvec = _jget(item, :params, nothing)
-    lo_raw, hi_raw = _jget(item, :lower, nothing), _jget(item, :upper, nothing)
-    if _jhas(item, :bounds)
-        lo_b, hi_b = _jbounds(_jget(item, :bounds), -Inf, Inf, "$(field).bounds")
-        lo_raw === nothing && (lo_raw = lo_b)
-        hi_raw === nothing && (hi_raw = hi_b)
-    end
-
-    if dkey in ("normalms", "normal_ms")
-        m, s = _jprior_num(item, (:mean, :mu), pvec, 1, "$(field).mean"), _jprior_num(item, (:std, :sigma), pvec, 2, "$(field).std")
-        return MEM.NormalMS(m, s; lower = lo_raw === nothing ? -Inf : _jfloat(lo_raw, "$(field).lower"), upper = hi_raw === nothing ? Inf : _jfloat(hi_raw, "$(field).upper"))
-    elseif dkey in ("betams", "beta_ms")
-        m, s = _jprior_num(item, (:mean,), pvec, 1, "$(field).mean"), _jprior_num(item, (:std,), pvec, 2, "$(field).std")
-        lo_v = lo_raw === nothing ? 0.0 : _jfloat(lo_raw, "$(field).lower")
-        hi_v = hi_raw === nothing ? 1.0 : _jfloat(hi_raw, "$(field).upper")
-        return (isfinite(lo_v) && isfinite(hi_v) && lo_v < m < hi_v) ? MEM.BetaMS(m, s; lower = lo_v, upper = hi_v) : MEM.BetaMS(m, s)
-    elseif dkey in ("gammams", "gamma_ms")
-        m, s = _jprior_num(item, (:mean,), pvec, 1, "$(field).mean"), _jprior_num(item, (:std,), pvec, 2, "$(field).std")
-        lo_v = (lo_raw === nothing || !isfinite(_jfloat(lo_raw, "$(field).lower"))) ? 0.0 : _jfloat(lo_raw, "$(field).lower")
-        return MEM.GammaMS(m, s; lower = lo_v, upper = hi_raw === nothing ? Inf : _jfloat(hi_raw, "$(field).upper"))
-    elseif dkey in ("invgamma1ms", "inv_gamma1_ms", "inverse_gamma1_ms")
-        return MEM.InvGamma1MS(_jprior_num(item, (:mean,), pvec, 1, "$(field).mean"), _jprior_num(item, (:std,), pvec, 2, "$(field).std"))
-    elseif dkey in ("invgamma2ms", "inv_gamma2_ms", "inverse_gamma2_ms")
-        return MEM.InvGamma2MS(_jprior_num(item, (:mean,), pvec, 1, "$(field).mean"), _jprior_num(item, (:std,), pvec, 2, "$(field).std"))
-    elseif dkey in ("uniformms", "uniform_ms")
-        _jhas(item, :mean) && _jhas(item, :std) && return MEM.UniformMS(; mean = _jfloat(_jget(item, :mean), "$(field).mean"), std = _jfloat(_jget(item, :std), "$(field).std"))
-        return MEM.UniformMS(lo_raw === nothing ? _jprior_num(item, (:a,), pvec, 1, "$(field).lower") : _jfloat(lo_raw, "$(field).lower"), hi_raw === nothing ? _jprior_num(item, (:b,), pvec, 2, "$(field).upper") : _jfloat(hi_raw, "$(field).upper"))
-    elseif dkey == "normal"
-        return _DIST_MOD.Normal(_jprior_num(item, (:mean, :mu), pvec, 1, "$(field).mean"), _jprior_num(item, (:std, :sigma), pvec, 2, "$(field).std"))
-    elseif dkey == "beta"
-        return _DIST_MOD.Beta(_jprior_num(item, (:alpha, :a), pvec, 1, "$(field).alpha"), _jprior_num(item, (:beta, :b), pvec, 2, "$(field).beta"))
-    elseif dkey == "gamma"
-        return _DIST_MOD.Gamma(_jprior_num(item, (:shape, :alpha, :k), pvec, 1, "$(field).shape"), _jprior_num(item, (:scale, :theta), pvec, 2, "$(field).scale"))
-    elseif dkey in ("inversegamma", "inverse_gamma", "inv_gamma")
-        return _DIST_MOD.InverseGamma(_jprior_num(item, (:shape, :alpha), pvec, 1, "$(field).shape"), _jprior_num(item, (:scale, :beta), pvec, 2, "$(field).scale"))
-    elseif dkey in ("inversegamma1", "inverse_gamma1", "inv_gamma1")
-        return MEM.InverseGamma1(_jprior_num(item, (:s, :scale), pvec, 1, "$(field).s"), _jprior_num(item, (:nu, :df), pvec, 2, "$(field).nu"))
-    elseif dkey == "uniform"
-        return _DIST_MOD.Uniform(lo_raw === nothing ? _jprior_num(item, (:a,), pvec, 1, "$(field).lower") : _jfloat(lo_raw, "$(field).lower"), hi_raw === nothing ? _jprior_num(item, (:b,), pvec, 2, "$(field).upper") : _jfloat(hi_raw, "$(field).upper"))
-    elseif dkey in ("lognormal", "log_normal")
-        return _DIST_MOD.LogNormal(_jprior_num(item, (:mu, :mean), pvec, 1, "$(field).mu"), _jprior_num(item, (:sigma, :std), pvec, 2, "$(field).sigma"))
-    elseif dkey == "exponential"
-        return _DIST_MOD.Exponential(_jprior_num(item, (:theta, :scale), pvec, 1, "$(field).theta"))
-    elseif dkey in ("tdist", "t_dist", "t")
-        return _DIST_MOD.TDist(_jprior_num(item, (:df, :nu), pvec, 1, "$(field).df"))
-    end
-    throw(FrdcError("usage/invalid-prior-dist", "Unsupported prior distribution '$(dist_raw)'."; exit_code = 2, field = "$(field).dist", got = string(dist_raw)))
-end
-
-function _build_joint_prior_item(item::AbstractDict, field::AbstractString)::MEM.JointPrior{Float64}
-    raw_ps = _jget(item, :params, _jget(item, :param_names, nothing))
-    (raw_ps isa AbstractVector && !isempty(raw_ps)) || throw(FrdcError("usage/invalid-prior", "Joint prior '$(field)' requires non-empty 'params'."; exit_code = 2, field = "$(field).params"))
-    pnames = Symbol[Symbol(strip(string(x))) for x in raw_ps]
-    dkey = lowercase(replace(strip(string(_jget(item, :dist, _jget(item, :distribution, "MvNormal")))), "-" => "_"))
-    dkey in ("mvnormal", "mv_normal") || throw(FrdcError("usage/invalid-prior-dist", "Unsupported multivariate prior '$(dkey)'."; exit_code = 2, field = "$(field).dist", expected = "MvNormal", got = dkey))
-    mu_raw = _jget(item, :mean, _jget(item, :mu, nothing))
-    mu_raw isa AbstractVector || throw(FrdcError("usage/invalid-prior", "MvNormal prior '$(field)' requires 'mean' vector."; exit_code = 2, field = "$(field).mean"))
-    mu = Float64[_jfloat(x, "$(field).mean") for x in mu_raw]
-    cov_m = _jmatrix_float(_jget(item, :cov, _jget(item, :Sigma, nothing)), "$(field).cov")
-    lo_raw, hi_raw = _jget(item, :lower, nothing), _jget(item, :upper, nothing)
-    lo = lo_raw === nothing ? nothing : (lo_raw isa Real ? fill(Float64(lo_raw), length(pnames)) : Float64[_jfloat(x, "$(field).lower") for x in lo_raw])
-    hi = hi_raw === nothing ? nothing : (hi_raw isa Real ? fill(Float64(hi_raw), length(pnames)) : Float64[_jfloat(x, "$(field).upper") for x in hi_raw])
-    return MEM.JointPrior(pnames, _DIST_MOD.MvNormal(mu, cov_m); lower = lo, upper = hi)
-end
-
-function _record_prior_bounds!(lowers::Dict{Symbol,Float64}, uppers::Dict{Symbol,Float64}, pnm::Symbol, item::AbstractDict, field::AbstractString)::Nothing
-    if _jhas(item, :bounds)
-        lo, hi = _jbounds(_jget(item, :bounds), -Inf, Inf, "$(field).bounds")
-        isfinite(lo) && (lowers[pnm] = lo)
-        isfinite(hi) && (uppers[pnm] = hi)
-    end
-    _jhas(item, :lower) && _jget(item, :lower) !== nothing && (lowers[pnm] = _jfloat(_jget(item, :lower), "$(field).lower"))
-    _jhas(item, :upper) && _jget(item, :upper) !== nothing && (uppers[pnm] = _jfloat(_jget(item, :upper), "$(field).upper"))
-    return nothing
-end
-
-"""
-    build_priors_from_json(spec::AbstractDict) -> MEM.PriorSpec{Float64} (or MEM.JointPrior{Float64})
-
-Construct a `MacroEconometricModels.PriorSpec{Float64}` combining univariate
-marginals (with exact truncation bounds) and optional multivariate `JointPrior`
-blocks from pure JSON. Returns `MEM.JointPrior{Float64}` when `"kind": "joint"`.
-"""
-function build_priors_from_json(spec::AbstractDict)
-    return try
-        lowercase(strip(string(_jget(spec, :kind, "")))) == "joint" && return _build_joint_prior_item(spec, "priors")
-        entries = Pair{Symbol,_DIST_MOD.UnivariateDistribution}[]
-        lowers, uppers = Dict{Symbol,Float64}(), Dict{Symbol,Float64}()
-        joints = MEM.JointPrior{Float64}[]
-        if _jhas(spec, :marginals) || _jhas(spec, :priors) || _jhas(spec, :joints)
-            raw_m = _jget(spec, :marginals, _jget(spec, :priors, Any[]))
-            raw_m isa AbstractVector || throw(FrdcError("usage/invalid-prior", "'marginals'/'priors' must be a JSON array."; exit_code = 2, field = "marginals"))
-            for (i, item) in enumerate(raw_m)
-                item isa AbstractDict || throw(FrdcError("usage/invalid-prior", "Marginal prior #$(i) must be an object."; exit_code = 2, field = "marginals[$(i)]"))
-                pnm = _jreq_sym(item, (:param, :name), "marginals[$(i)].param")
-                push!(entries, pnm => _build_univariate_prior(item, "marginals[$(i)]"))
-                _record_prior_bounds!(lowers, uppers, pnm, item, "marginals[$(i)]")
-            end
-            for (i, jitem) in enumerate(something(_jget(spec, :joints, nothing), Any[]))
-                jitem isa AbstractDict || throw(FrdcError("usage/invalid-prior", "Joint prior #$(i) must be an object."; exit_code = 2, field = "joints[$(i)]"))
-                push!(joints, _build_joint_prior_item(jitem, "joints[$(i)]"))
-            end
-        else
-            for k in sort!(String[string(kk) for kk in keys(spec)])
-                item = haskey(spec, k) ? spec[k] : spec[Symbol(k)]
-                item isa AbstractDict || throw(FrdcError("usage/invalid-prior", "Prior for '$(k)' must be an object."; exit_code = 2, field = "priors.$(k)"))
-                pnm = Symbol(strip(k))
-                push!(entries, pnm => _build_univariate_prior(item, "priors.$(k)"))
-                _record_prior_bounds!(lowers, uppers, pnm, item, "priors.$(k)")
-            end
-        end
-        MEM.PriorSpec(entries; lower = lowers, upper = uppers, joints = joints)
-    catch ex
-        ex isa FrdcError && rethrow()
-        throw(map_exception(ex; op = "structural.priors"))
-    end
-end
-
-function _validate_and_coerce_opts(
-    opts::AbstractDict, valid_kws::Tuple, prefix::AbstractString,
-    sym_keys::Tuple, int_keys::Tuple, bool_keys::Tuple,
-    symvec_keys::Tuple = (), custom_hints::Dict{Symbol,Tuple{String,String}} = Dict{Symbol,Tuple{String,String}}(),
-)::Vector{Pair{Symbol,Any}}
-    out = Pair{Symbol,Any}[]
-    for (raw_k, raw_v) in opts
-        ksym = Symbol(strip(string(raw_k)))
-        if !(ksym in valid_kws)
-            if haskey(custom_hints, ksym)
-                target_kw, hint_msg = custom_hints[ksym]
-                throw(FrdcError("usage/invalid-$(prefix)-option", hint_msg; exit_code = 2, field = "$(prefix)_opts.$(ksym)", expected = target_kw, got = string(ksym), fix_hint = hint_msg, suggested_patch = [Dict{String,Any}("op" => "replace", "path" => "/$(prefix)_opts/$(target_kw)", "value" => raw_v)]))
-            end
-            best = _closest_candidate(string(ksym), valid_kws)
-            patch = best === nothing ? nothing : [Dict{String,Any}("op" => "replace", "path" => "/$(prefix)_opts/$(ksym)", "value" => best)]
-            throw(FrdcError("usage/invalid-$(prefix)-option", "Unsupported $(prefix) option ':$(ksym)'."; exit_code = 2, field = "$(prefix)_opts.$(ksym)", expected = join(string.(valid_kws), ", "), got = string(ksym), fix_hint = "Valid options: $(join(string.(valid_kws), ", ")).", suggested_patch = patch))
-        end
-        val = if raw_v === nothing
-            nothing
-        elseif ksym in sym_keys
-            Symbol(lowercase(replace(strip(string(raw_v)), "-" => "_")))
-        elseif ksym in int_keys
-            _jint(raw_v, "$(prefix)_opts.$(ksym)")
-        elseif ksym in bool_keys
-            _jbool(raw_v, "$(prefix)_opts.$(ksym)")
-        elseif ksym in symvec_keys
-            raw_v isa AbstractVector || throw(FrdcError("usage/invalid-$(prefix)-option", "Option ':$(ksym)' must be an array of strings."; exit_code = 2, field = "$(prefix)_opts.$(ksym)"))
-            Symbol[Symbol(strip(string(x))) for x in raw_v]
-        elseif ksym === :lambda && raw_v isa AbstractString
-            lowercase(strip(String(raw_v))) == "auto" ? :auto : _jfloat(raw_v, "$(prefix)_opts.lambda")
-        else
-            _jfloat(raw_v, "$(prefix)_opts.$(ksym)")
-        end
-        push!(out, ksym => val)
-    end
-    return out
-end
-
-"""
-    build_solver(name::AbstractString, opts::AbstractDict=Dict{String,Any}()) -> MEM.AbstractSolver
-
-Construct one of the 14 exported `MacroEconometricModels` v2.0.1 structural
-solvers with strict option validation.
-"""
-function build_solver(name::AbstractString, opts::AbstractDict = Dict{String,Any}())::MEM.AbstractSolver
-    key = lowercase(replace(strip(String(name)), "-" => "_"))
-    return try
-        if key in ("perturbation", "gensys", "klein", "blanchard_kahn", "bk", "sparse_klein")
-            kws = _validate_and_coerce_opts(opts, (:order, :method), "solver", (:method,), (:order,), ())
-            key != "perturbation" && !any(p -> p.first === :method, kws) && push!(kws, :method => (key == "bk" ? :blanchard_kahn : Symbol(key)))
-            MEM.Perturbation(; kws...)
-        elseif key == "egm"
-            MEM.EGM(; _validate_and_coerce_opts(opts, (:max_iter, :tol), "solver", (), (:max_iter,), ())...)
-        elseif key == "two_asset_egm"
-            MEM.TwoAssetEGM(; _validate_and_coerce_opts(opts, (:max_iter, :tol, :howard_steps), "solver", (), (:max_iter, :howard_steps), ())...)
-        elseif key == "dcegm"
-            MEM.DCEGM(; _validate_and_coerce_opts(opts, (:max_iter, :tol), "solver", (), (:max_iter,), ())...)
-        elseif key == "howard_vfi"
-            MEM.HowardVFI(; _validate_and_coerce_opts(opts, (:max_iter, :tol, :howard_steps), "solver", (), (:max_iter, :howard_steps), ())...)
-        elseif key in ("upwind_hjb", "hjb")
-            MEM.UpwindHJB(; _validate_and_coerce_opts(opts, (:max_iter, :tol, :dt), "solver", (), (:max_iter,), ())...)
-        elseif key == "lifecycle_egm"
-            MEM.LifeCycleEGM(; _validate_and_coerce_opts(opts, (:max_iter, :tol), "solver", (), (:max_iter,), ())...)
-        elseif key == "ssj"
-            MEM.SSJ(; _validate_and_coerce_opts(opts, (:T_horizon, :n_reduced, :unknowns, :targets, :shocks, :eps), "solver", (), (:T_horizon, :n_reduced), (), (:unknowns, :targets, :shocks))...)
-        elseif key in ("reiter", "winberry")
-            kws = _validate_and_coerce_opts(opts, (:n_reduced, :hh_solver, :distribution, :n_moments, :n_quad), "solver", (:hh_solver, :distribution), (:n_reduced, :n_moments, :n_quad), ())
-            key == "winberry" && !any(p -> p.first === :distribution, kws) && push!(kws, :distribution => :winberry)
-            MEM.Reiter(; kws...)
-        elseif key in ("krusell_smith", "ks")
-            tb_sym = Symbol("T_" * "burn")
-            norm_opts = Dict{Symbol,Any}()
-            for (k, v) in opts
-                ks = Symbol(strip(string(k)))
-                norm_opts[(ks === :burnin || ks === :burn) ? tb_sym : ks] = v
-            end
-            MEM.KrusellSmith(; _validate_and_coerce_opts(norm_opts, (:T_sim, tb_sym, :max_outer, :seed), "solver", (), (:T_sim, tb_sym, :max_outer, :seed), ())...)
-        elseif key in ("projection", "chebyshev")
-            MEM.Projection(; _validate_and_coerce_opts(opts, (:degree, :max_iter, :tol), "solver", (), (:degree, :max_iter), ())...)
-        elseif key in ("pfi", "time_iteration")
-            MEM.PFI(; _validate_and_coerce_opts(opts, (:degree, :damping, :max_iter, :tol), "solver", (), (:degree, :max_iter), ())...)
-        elseif key == "vfi"
-            MEM.VFI(; _validate_and_coerce_opts(opts, (:max_iter, :tol, :howard_steps), "solver", (), (:max_iter, :howard_steps), ())...)
-        elseif key in ("rational_inattention", "ri")
-            MEM.RationalInattention(; _validate_and_coerce_opts(opts, (:strategic_complementarity, :horizon), "solver", (), (:horizon,), ())...)
-        else
-            best = _closest_candidate(key, _SOLVER_CANONICAL_NAMES)
-            patch = best === nothing ? nothing : [Dict{String,Any}("op" => "replace", "path" => "/solver", "value" => best)]
-            throw(FrdcError("usage/unknown-solver", "Unknown structural solver '$(name)'."; exit_code = 2, field = "solver", expected = join(_SOLVER_CANONICAL_NAMES, ", "), got = String(name), fix_hint = best === nothing ? "Specify a valid structural solver." : "Did you mean '$(best)'?", suggested_patch = patch))
-        end
-    catch ex
-        ex isa FrdcError && rethrow()
-        throw(map_exception(ex; op = "structural.solve"))
-    end
-end
-
-"""
-    build_estimator(name::AbstractString, opts::AbstractDict=Dict{String,Any}()) -> MEM.AbstractEstimator
-
-Construct one of the 8 exported `MacroEconometricModels` v2.0.1 structural
-estimators, honoring `SMC` (`n_smc`), `SMC2` (`n_smc`, `n_particles`), and
-`DSGEVAR` (`n_particles`).
-"""
-function build_estimator(name::AbstractString, opts::AbstractDict = Dict{String,Any}())::MEM.AbstractEstimator
-    key = lowercase(replace(strip(String(name)), "-" => "_"))
-    return try
-        if key == "mle"
-            MEM.MLE(; _validate_and_coerce_opts(opts, (:optimizer, :transform, :f_reltol, :max_iter), "estimator", (:optimizer,), (:max_iter,), (:transform,))...)
-        elseif key in ("rwmh", "mh")
-            MEM.RWMH(; _validate_and_coerce_opts(opts, (:n_draws, :burnin, :n_chains, :keep_burnin, :proposal, :proposal_scale, :adapt_interval, :transform), "estimator", (:proposal,), (:n_draws, :burnin, :n_chains, :adapt_interval), (:keep_burnin, :transform))...)
-        elseif key == "smc"
-            hints = Dict{Symbol,Tuple{String,String}}(:n_particles => ("n_smc", "SMC uses 'n_smc' (not 'n_particles'); use 'smc2' for nested particle filtering."))
-            MEM.SMC(; _validate_and_coerce_opts(opts, (:n_smc, :n_mh_steps, :ess_target, :n_blocks, :max_stages, :min_dphi), "estimator", (), (:n_smc, :n_mh_steps, :n_blocks, :max_stages), (), (), hints)...)
-        elseif key == "smc2"
-            MEM.SMC2(; _validate_and_coerce_opts(opts, (:n_smc, :n_particles, :n_mh_steps, :ess_target, :n_blocks, :delayed_acceptance, :n_screen, :max_stages, :min_dphi), "estimator", (), (:n_smc, :n_particles, :n_mh_steps, :n_blocks, :n_screen, :max_stages), (:delayed_acceptance,))...)
-        elseif key in ("dsge_var", "dsgevar")
-            hints = Dict{Symbol,Tuple{String,String}}(:n_smc => ("n_particles", "DSGEVAR uses 'n_particles' (not 'n_smc') when method=:smc."))
-            MEM.DSGEVAR(; _validate_and_coerce_opts(opts, (:p, :lambda, :method, :include_intercept, :measurement_jitter, :n_draws, :burnin, :n_particles, :step_scale), "estimator", (:method,), (:p, :n_draws, :burnin, :n_particles), (:include_intercept,), (), hints)...)
-        elseif key in ("irf_matching", "irfmatching")
-            MEM.IRFMatching(; _validate_and_coerce_opts(opts, (:horizon, :weighting, :optimizer, :max_iter), "estimator", (:weighting, :optimizer), (:horizon, :max_iter), ())...)
-        elseif key == "smm"
-            MEM.SMM(; _validate_and_coerce_opts(opts, (:n_sim, :T_sim, :n_lags, :weighting, :optimizer, :max_iter), "estimator", (:weighting, :optimizer), (:n_sim, :T_sim, :n_lags, :max_iter), ())...)
-        elseif key in ("analytical_gmm", "analyticalgmm", "gmm")
-            MEM.AnalyticalGMM(; _validate_and_coerce_opts(opts, (:n_lags, :weighting, :optimizer, :max_iter), "estimator", (:weighting, :optimizer), (:n_lags, :max_iter), ())...)
-        else
-            best = _closest_candidate(key, _ESTIMATOR_CANONICAL_NAMES)
-            patch = best === nothing ? nothing : [Dict{String,Any}("op" => "replace", "path" => "/estimator", "value" => best)]
-            throw(FrdcError("usage/unknown-estimator", "Unknown structural estimator '$(name)'."; exit_code = 2, field = "estimator", expected = join(_ESTIMATOR_CANONICAL_NAMES, ", "), got = String(name), fix_hint = best === nothing ? "Specify a valid structural estimator." : "Did you mean '$(best)'?", suggested_patch = patch))
-        end
-    catch ex
-        ex isa FrdcError && rethrow()
-        throw(map_exception(ex; op = "structural.estimate"))
     end
 end

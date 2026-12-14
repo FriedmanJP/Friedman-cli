@@ -24,7 +24,7 @@ const FRDC_VERSION = let v = pkgversion(@__MODULE__)
     v === nothing ? "2.0.0" : string(v)
 end
 const MEMS_VERSION = let v = pkgversion(MacroEconometricModels)
-    v === nothing ? "2.0.1" : string(v)
+    v === nothing ? "2.1.1" : string(v)
 end
 
 public FRDC_VERSION, MEMS_VERSION
@@ -35,23 +35,32 @@ public ExecutionContext, child_context, ACTIVE_CTX, current_ctx, with_execution_
 public SchedulerState, GLOBAL_SCHEDULER, with_compute_slot, scheduler_stats
 public CacheEntry, CacheState, ContentAddressableCache, GLOBAL_CACHE
 public cache_get_or_load, cache_put!, cache_get, cache_stats, cache_clear!, cache_evict_to!
+public worker_memory_budget_mb, max_op_memory_mb, estimate_op_memory_mb, check_preflight_guardrails!
+public ComputeDedupCache, GLOBAL_COMPUTE_DEDUP, compute_dedup_key, with_compute_dedup, compute_dedup_stats, compute_dedup_clear!
+public CompiledEconomyCache, GLOBAL_COMPILED_CACHE, compiled_cache_key, compiled_cache_get_or_compile, compiled_cache_stats, compiled_cache_clear!
+public resolve_parallel_mode, check_distributed_budget, distributed_loaded, serve_dist_worker, with_distributed_burst
 public parse_dag_spec, validate_dag, execute_dag
-public FRDIPC_MAGIC, FRDIPC_VERSION, MSG_PING, MSG_PONG, MSG_EXEC_REQ, MSG_EXEC_DONE
-public MSG_CANCEL_REQ, MSG_MCP_CALL, MSG_MCP_RESULT, MSG_SHUTDOWN
+public FRDIPC_MAGIC, FRDIPC_VERSION, FRDIPC_HEADER_SIZE, FRDIPC_VERSION_3, FRDIPC_HEADER_V3_SIZE
+public MSG_PING, MSG_PONG, MSG_EXEC_REQ, MSG_EXEC_DONE, MSG_CANCEL_REQ, MSG_MCP_CALL, MSG_MCP_RESULT, MSG_SHUTDOWN
+public MSG_HELLO, MSG_HELLO_ACK, MSG_JOB_ACCEPTED, MSG_JOB_QUERY, MSG_JOB_STATE, MSG_PROGRESS, MSG_REJECTED
+public MSG_WORKER_HELLO, MSG_WORKER_HEARTBEAT, MSG_WORKER_CONTROL
+public FLAG_ASYNC_ALLOWED, FLAG_DETACHED, FLAG_STREAM_PROGRESS, FLAG_LANE_MASK, FLAG_PRIO_MASK
+public FLAG_NO_COALESCE, FLAG_INTERNAL_WORKER, FLAG_SOLO_PARALLEL
 public IPCFrame, write_frame, read_frame
 public daemon_socket_path, serve_daemon, daemon_ping, daemon_request, daemon_stop
+public serve_worker
 public build_mcp_tools, serve_mcp
 public PILLAR_ORDER, PILLAR_BITS, PILLAR_ALL_MASK, parse_pillar_mask, mask_to_pillars, pillar_enabled
 public ParamSpec, OpSpec, op_json_schema, coerce_and_validate_params
 public register_op!, get_op, get_op_by_path, list_ops, search_ops, clear_registry!
 public HandleRef, parse_handle_ref, resolve_confined_path
 public manifest_to_dict, diff_manifests, export_julia_script
-public save_handle, load_handle, inspect_handle, list_handle_keys
+public save_handle, load_handle, inspect_handle, list_handle_keys, save_bundle_batch!
 public read_csv_columns, write_csv_columns
 public load_timeseries_input, load_panel_input, load_crosssection_input, load_matrix_input, load_vector_input
 public extract_tables, list_views
 public TablePayload, ArtifactPayload, Envelope, slice_columns, ok_envelope, error_envelope, write_json_value
-public render_report, render_output
+public render_report, render_output, apply_output_budget_spill
 public export_plot, describe_plot_target
 public GlobalOpts, ParsedCommand, parse_cli_args, build_schema_response
 public HandlerResult, execute_op, dispatch
@@ -74,12 +83,20 @@ include("io/csv_reader.jl")
 include("output/views.jl")
 include("output/envelope.jl")
 include("output/render.jl")
+include("output/spill.jl")
 
 # 4. Pure JLD2 v2 storage, reproducibility & container loaders
 include("storage/ref.jl")
 include("storage/repro.jl")
+include("storage/file_locks.jl")
 include("storage/jld2_store.jl")
+include("storage/bundle_batch.jl")
 include("io/containers.jl")
+
+# 4b. Dynamic pre-flight guardrails, semantic compute singleflight & optional Distributed burst mode
+include("engine/guardrails.jl")
+include("engine/compute_dedup.jl")
+include("engine/distributed_burst.jl")
 
 # 5. Headless plotting adapter
 include("plotting/plot_adapter.jl")
@@ -90,19 +107,25 @@ include("cli/parser.jl")
 include("cli/schema.jl")
 include("cli/dispatch.jl")
 
-# 7. DAG executor, FRDIPC v2 binary framing, resident daemon & concurrent MCP
+# 7. DAG executor, FRDIPC v2/v3 binary framing, resident daemon, pooled worker & concurrent MCP
 include("engine/dag.jl")
 include("engine/ipc.jl")
 include("engine/daemon.jl")
+include("engine/worker.jl")
 include("engine/mcp.jl")
 
-# 8. Structural Macro v2 zero-eval DSL sandbox, Presets & declarative builders
+# 8. Structural Macro v2 zero-eval DSL sandbox, CompiledEconomy IR cache, Presets & declarative builders
+include("structural/dsl_allowlist.jl")
+include("structural/compiled_cache.jl")
 include("structural/dsl_sandbox.jl")
 include("structural/presets.jl")
 include("structural/builders.jl")
+include("structural/builders_solve_est.jl")
 
 # 9. Econometric, structural, reporting & plotting pillars
 include("pillars/core_handle.jl")
+include("pillars/handle_compare.jl")
+include("pillars/jobs.jl")
 include("pillars/math.jl")
 include("pillars/data.jl")
 include("pillars/data_simulate.jl")
@@ -120,12 +143,16 @@ include("pillars/teststat_panel_diag.jl")
 include("pillars/structural_solve.jl")
 include("pillars/structural_empirical.jl")
 include("pillars/structural_policy.jl")
+include("pillars/structural_analysis.jl")
 include("pillars/io.jl")
 include("pillars/reporting.jl")
 include("pillars/plotting.jl")
+include("pillars/sweep.jl")
 
 function _register_all_ops!()::Nothing
     register_core_ops!()
+    register_handle_compare_ops!()
+    register_job_ops!()
     register_math_ops!()
     register_data_ops!()
     register_data_simulate_ops!()
@@ -143,9 +170,11 @@ function _register_all_ops!()::Nothing
     register_structural_solve_ops!()
     register_structural_empirical_ops!()
     register_structural_policy_ops!()
+    register_structural_analysis_ops!()
     register_io_ops!()
     register_reporting_ops!()
     register_plotting_ops!()
+    register_sweep_ops!()
     return nothing
 end
 
@@ -159,6 +188,32 @@ function __init__()
 end
 
 function (@main)(args::Vector{String})::Cint
+    if !isempty(args) && args[1] == "__worker"
+        pipe_override = _parse_worker_pipe_arg(args)
+        try
+            return Cint(serve_worker(; pipe_path = pipe_override))
+        catch ex
+            err = map_exception(ex)
+            try
+                write(stderr, err.message, '\n')
+                flush(stderr)
+            catch
+            end
+            return Cint(err.exit_code)
+        end
+    elseif !isempty(args) && args[1] == "__dist-worker"
+        try
+            return Cint(serve_dist_worker())
+        catch ex
+            err = map_exception(ex)
+            try
+                write(stderr, err.message, '\n')
+                flush(stderr)
+            catch
+            end
+            return Cint(err.exit_code)
+        end
+    end
     code, out = dispatch(args; stdin_io = stdin)
     if !isempty(out)
         try

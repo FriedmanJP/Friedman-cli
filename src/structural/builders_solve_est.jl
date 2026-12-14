@@ -1,0 +1,355 @@
+# Friedman-cli
+# Copyright (C) 2025-2026 Wookyung Chung <chung@friedman.jp>
+#
+# This file is part of Friedman-cli.
+# Licensed under GPL-3.0-only. See LICENSE for details.
+
+const _SOLVER_CANONICAL_NAMES = (
+    "perturbation", "egm", "two_asset_egm", "dcegm", "howard_vfi", "upwind_hjb",
+    "lifecycle_egm", "ssj", "reiter", "krusell_smith", "projection", "pfi",
+    "vfi", "rational_inattention", "sticky_info", "dispersed_info",
+)
+
+const _ESTIMATOR_CANONICAL_NAMES = (
+    "mle", "rwmh", "hmc", "nuts", "smc", "smc2", "dsge_var", "irf_matching",
+    "smm", "analytical_gmm",
+)
+
+const _NONLINEAR_FILTER_CANONICAL_NAMES = (
+    "inversion", "qkf", "ckf", "tpf",
+)
+
+const _MOMENT_WEIGHTING_SCHEMES = (
+    :identity, :diagonal, :two_step, :optimal, :efficient,
+)
+
+function _jprior_num(item::AbstractDict, ks::Tuple, pvec, idx::Int, field::AbstractString)::Float64
+    for k in ks
+        v = _jget(item, k, nothing)
+        v !== nothing && return _jfloat(v, field)
+    end
+    pvec isa AbstractVector && length(pvec) >= idx && return _jfloat(pvec[idx], field)
+    throw(FrdcError("usage/invalid-prior", "Missing required parameter '$(field)'."; exit_code = 2, field = field))
+end
+
+function _build_univariate_prior(item::AbstractDict, field::AbstractString)
+    dist_raw = _jget(item, :dist, _jget(item, :distribution, nothing))
+    dist_raw === nothing && throw(FrdcError("usage/invalid-prior", "Prior '$(field)' requires a 'dist' field."; exit_code = 2, field = field))
+    dkey = lowercase(replace(strip(string(dist_raw)), "-" => "_"))
+    pvec = _jget(item, :params, nothing)
+    lo_raw, hi_raw = _jget(item, :lower, nothing), _jget(item, :upper, nothing)
+    if _jhas(item, :bounds)
+        lo_b, hi_b = _jbounds(_jget(item, :bounds), -Inf, Inf, "$(field).bounds")
+        lo_raw === nothing && (lo_raw = lo_b)
+        hi_raw === nothing && (hi_raw = hi_b)
+    end
+
+    if dkey in ("normalms", "normal_ms")
+        m, s = _jprior_num(item, (:mean, :mu), pvec, 1, "$(field).mean"), _jprior_num(item, (:std, :sigma), pvec, 2, "$(field).std")
+        return MEM.NormalMS(m, s; lower = lo_raw === nothing ? -Inf : _jfloat(lo_raw, "$(field).lower"), upper = hi_raw === nothing ? Inf : _jfloat(hi_raw, "$(field).upper"))
+    elseif dkey in ("betams", "beta_ms")
+        m, s = _jprior_num(item, (:mean,), pvec, 1, "$(field).mean"), _jprior_num(item, (:std,), pvec, 2, "$(field).std")
+        lo_v = lo_raw === nothing ? 0.0 : _jfloat(lo_raw, "$(field).lower")
+        hi_v = hi_raw === nothing ? 1.0 : _jfloat(hi_raw, "$(field).upper")
+        return (isfinite(lo_v) && isfinite(hi_v) && lo_v < m < hi_v) ? MEM.BetaMS(m, s; lower = lo_v, upper = hi_v) : MEM.BetaMS(m, s)
+    elseif dkey in ("gammams", "gamma_ms")
+        m, s = _jprior_num(item, (:mean,), pvec, 1, "$(field).mean"), _jprior_num(item, (:std,), pvec, 2, "$(field).std")
+        lo_v = (lo_raw === nothing || !isfinite(_jfloat(lo_raw, "$(field).lower"))) ? 0.0 : _jfloat(lo_raw, "$(field).lower")
+        return MEM.GammaMS(m, s; lower = lo_v, upper = hi_raw === nothing ? Inf : _jfloat(hi_raw, "$(field).upper"))
+    elseif dkey in ("invgamma1ms", "inv_gamma1_ms", "inverse_gamma1_ms")
+        return MEM.InvGamma1MS(_jprior_num(item, (:mean,), pvec, 1, "$(field).mean"), _jprior_num(item, (:std,), pvec, 2, "$(field).std"))
+    elseif dkey in ("invgamma2ms", "inv_gamma2_ms", "inverse_gamma2_ms")
+        return MEM.InvGamma2MS(_jprior_num(item, (:mean,), pvec, 1, "$(field).mean"), _jprior_num(item, (:std,), pvec, 2, "$(field).std"))
+    elseif dkey in ("uniformms", "uniform_ms")
+        _jhas(item, :mean) && _jhas(item, :std) && return MEM.UniformMS(; mean = _jfloat(_jget(item, :mean), "$(field).mean"), std = _jfloat(_jget(item, :std), "$(field).std"))
+        return MEM.UniformMS(lo_raw === nothing ? _jprior_num(item, (:a,), pvec, 1, "$(field).lower") : _jfloat(lo_raw, "$(field).lower"), hi_raw === nothing ? _jprior_num(item, (:b,), pvec, 2, "$(field).upper") : _jfloat(hi_raw, "$(field).upper"))
+    elseif dkey == "normal"
+        return _DIST_MOD.Normal(_jprior_num(item, (:mean, :mu), pvec, 1, "$(field).mean"), _jprior_num(item, (:std, :sigma), pvec, 2, "$(field).std"))
+    elseif dkey == "beta"
+        return _DIST_MOD.Beta(_jprior_num(item, (:alpha, :a), pvec, 1, "$(field).alpha"), _jprior_num(item, (:beta, :b), pvec, 2, "$(field).beta"))
+    elseif dkey == "gamma"
+        return _DIST_MOD.Gamma(_jprior_num(item, (:shape, :alpha, :k), pvec, 1, "$(field).shape"), _jprior_num(item, (:scale, :theta), pvec, 2, "$(field).scale"))
+    elseif dkey in ("inversegamma", "inverse_gamma", "inv_gamma")
+        return _DIST_MOD.InverseGamma(_jprior_num(item, (:shape, :alpha), pvec, 1, "$(field).shape"), _jprior_num(item, (:scale, :beta), pvec, 2, "$(field).scale"))
+    elseif dkey in ("inversegamma1", "inverse_gamma1", "inv_gamma1")
+        return MEM.InverseGamma1(_jprior_num(item, (:s, :scale), pvec, 1, "$(field).s"), _jprior_num(item, (:nu, :df), pvec, 2, "$(field).nu"))
+    elseif dkey == "uniform"
+        return _DIST_MOD.Uniform(lo_raw === nothing ? _jprior_num(item, (:a,), pvec, 1, "$(field).lower") : _jfloat(lo_raw, "$(field).lower"), hi_raw === nothing ? _jprior_num(item, (:b,), pvec, 2, "$(field).upper") : _jfloat(hi_raw, "$(field).upper"))
+    elseif dkey in ("lognormal", "log_normal")
+        return _DIST_MOD.LogNormal(_jprior_num(item, (:mu, :mean), pvec, 1, "$(field).mu"), _jprior_num(item, (:sigma, :std), pvec, 2, "$(field).sigma"))
+    elseif dkey == "exponential"
+        return _DIST_MOD.Exponential(_jprior_num(item, (:theta, :scale), pvec, 1, "$(field).theta"))
+    elseif dkey in ("tdist", "t_dist", "t")
+        return _DIST_MOD.TDist(_jprior_num(item, (:df, :nu), pvec, 1, "$(field).df"))
+    end
+    throw(FrdcError("usage/invalid-prior-dist", "Unsupported prior distribution '$(dist_raw)'."; exit_code = 2, field = "$(field).dist", got = string(dist_raw)))
+end
+
+function _build_joint_prior_item(item::AbstractDict, field::AbstractString)::MEM.JointPrior{Float64}
+    raw_ps = _jget(item, :params, _jget(item, :param_names, nothing))
+    (raw_ps isa AbstractVector && !isempty(raw_ps)) || throw(FrdcError("usage/invalid-prior", "Joint prior '$(field)' requires non-empty 'params'."; exit_code = 2, field = "$(field).params"))
+    pnames = Symbol[Symbol(strip(string(x))) for x in raw_ps]
+    dkey = lowercase(replace(strip(string(_jget(item, :dist, _jget(item, :distribution, "MvNormal")))), "-" => "_"))
+    dkey in ("mvnormal", "mv_normal") || throw(FrdcError("usage/invalid-prior-dist", "Unsupported multivariate prior '$(dkey)'."; exit_code = 2, field = "$(field).dist", expected = "MvNormal", got = dkey))
+    mu_raw = _jget(item, :mean, _jget(item, :mu, nothing))
+    mu_raw isa AbstractVector || throw(FrdcError("usage/invalid-prior", "MvNormal prior '$(field)' requires 'mean' vector."; exit_code = 2, field = "$(field).mean"))
+    mu = Float64[_jfloat(x, "$(field).mean") for x in mu_raw]
+    cov_m = _jmatrix_float(_jget(item, :cov, _jget(item, :Sigma, nothing)), "$(field).cov")
+    lo_raw, hi_raw = _jget(item, :lower, nothing), _jget(item, :upper, nothing)
+    lo = lo_raw === nothing ? nothing : (lo_raw isa Real ? fill(Float64(lo_raw), length(pnames)) : Float64[_jfloat(x, "$(field).lower") for x in lo_raw])
+    hi = hi_raw === nothing ? nothing : (hi_raw isa Real ? fill(Float64(hi_raw), length(pnames)) : Float64[_jfloat(x, "$(field).upper") for x in hi_raw])
+    return MEM.JointPrior(pnames, _DIST_MOD.MvNormal(mu, cov_m); lower = lo, upper = hi)
+end
+
+function _record_prior_bounds!(lowers::Dict{Symbol,Float64}, uppers::Dict{Symbol,Float64}, pnm::Symbol, item::AbstractDict, field::AbstractString)::Nothing
+    if _jhas(item, :bounds)
+        lo, hi = _jbounds(_jget(item, :bounds), -Inf, Inf, "$(field).bounds")
+        isfinite(lo) && (lowers[pnm] = lo)
+        isfinite(hi) && (uppers[pnm] = hi)
+    end
+    _jhas(item, :lower) && _jget(item, :lower) !== nothing && (lowers[pnm] = _jfloat(_jget(item, :lower), "$(field).lower"))
+    _jhas(item, :upper) && _jget(item, :upper) !== nothing && (uppers[pnm] = _jfloat(_jget(item, :upper), "$(field).upper"))
+    return nothing
+end
+
+"""
+    build_priors_from_json(spec::AbstractDict) -> MEM.PriorSpec{Float64} (or MEM.JointPrior{Float64})
+
+Construct a `MacroEconometricModels.PriorSpec{Float64}` combining univariate
+marginals (with exact truncation bounds) and optional multivariate `JointPrior`
+blocks from pure JSON. Returns `MEM.JointPrior{Float64}` when `"kind": "joint"`.
+"""
+function build_priors_from_json(spec::AbstractDict)
+    return try
+        lowercase(strip(string(_jget(spec, :kind, "")))) == "joint" && return _build_joint_prior_item(spec, "priors")
+        entries = Pair{Symbol,_DIST_MOD.UnivariateDistribution}[]
+        lowers, uppers = Dict{Symbol,Float64}(), Dict{Symbol,Float64}()
+        joints = MEM.JointPrior{Float64}[]
+        if _jhas(spec, :marginals) || _jhas(spec, :priors) || _jhas(spec, :joints)
+            raw_m = _jget(spec, :marginals, _jget(spec, :priors, Any[]))
+            raw_m isa AbstractVector || throw(FrdcError("usage/invalid-prior", "'marginals'/'priors' must be a JSON array."; exit_code = 2, field = "marginals"))
+            for (i, item) in enumerate(raw_m)
+                item isa AbstractDict || throw(FrdcError("usage/invalid-prior", "Marginal prior #$(i) must be an object."; exit_code = 2, field = "marginals[$(i)]"))
+                pnm = _jreq_sym(item, (:param, :name), "marginals[$(i)].param")
+                push!(entries, pnm => _build_univariate_prior(item, "marginals[$(i)]"))
+                _record_prior_bounds!(lowers, uppers, pnm, item, "marginals[$(i)]")
+            end
+            for (i, jitem) in enumerate(something(_jget(spec, :joints, nothing), Any[]))
+                jitem isa AbstractDict || throw(FrdcError("usage/invalid-prior", "Joint prior #$(i) must be an object."; exit_code = 2, field = "joints[$(i)]"))
+                push!(joints, _build_joint_prior_item(jitem, "joints[$(i)]"))
+            end
+        else
+            for k in sort!(String[string(kk) for kk in keys(spec)])
+                item = haskey(spec, k) ? spec[k] : spec[Symbol(k)]
+                item isa AbstractDict || throw(FrdcError("usage/invalid-prior", "Prior for '$(k)' must be an object."; exit_code = 2, field = "priors.$(k)"))
+                pnm = Symbol(strip(k))
+                push!(entries, pnm => _build_univariate_prior(item, "priors.$(k)"))
+                _record_prior_bounds!(lowers, uppers, pnm, item, "priors.$(k)")
+            end
+        end
+        MEM.PriorSpec(entries; lower = lowers, upper = uppers, joints = joints)
+    catch ex
+        ex isa FrdcError && rethrow()
+        throw(map_exception(ex; op = "structural.priors"))
+    end
+end
+
+function _validate_and_coerce_opts(
+    opts::AbstractDict, valid_kws::Tuple, prefix::AbstractString,
+    sym_keys::Tuple, int_keys::Tuple, bool_keys::Tuple,
+    symvec_keys::Tuple = (), custom_hints::Dict{Symbol,Tuple{String,String}} = Dict{Symbol,Tuple{String,String}}(),
+)::Vector{Pair{Symbol,Any}}
+    out = Pair{Symbol,Any}[]
+    for (raw_k, raw_v) in opts
+        ksym = Symbol(strip(string(raw_k)))
+        if !(ksym in valid_kws)
+            if haskey(custom_hints, ksym)
+                target_kw, hint_msg = custom_hints[ksym]
+                throw(FrdcError("usage/invalid-$(prefix)-option", hint_msg; exit_code = 2, field = "$(prefix)_opts.$(ksym)", expected = target_kw, got = string(ksym), fix_hint = hint_msg, suggested_patch = [Dict{String,Any}("op" => "replace", "path" => "/$(prefix)_opts/$(target_kw)", "value" => raw_v)]))
+            end
+            best = _closest_candidate(string(ksym), valid_kws)
+            patch = best === nothing ? nothing : [Dict{String,Any}("op" => "replace", "path" => "/$(prefix)_opts/$(ksym)", "value" => best)]
+            throw(FrdcError("usage/invalid-$(prefix)-option", "Unsupported $(prefix) option ':$(ksym)'."; exit_code = 2, field = "$(prefix)_opts.$(ksym)", expected = join(string.(valid_kws), ", "), got = string(ksym), fix_hint = "Valid options: $(join(string.(valid_kws), ", ")).", suggested_patch = patch))
+        end
+        val = if raw_v === nothing
+            nothing
+        elseif ksym in sym_keys
+            Symbol(lowercase(replace(strip(string(raw_v)), "-" => "_")))
+        elseif ksym in int_keys
+            _jint(raw_v, "$(prefix)_opts.$(ksym)")
+        elseif ksym in bool_keys
+            _jbool(raw_v, "$(prefix)_opts.$(ksym)")
+        elseif ksym in symvec_keys
+            raw_v isa AbstractVector || throw(FrdcError("usage/invalid-$(prefix)-option", "Option ':$(ksym)' must be an array of strings."; exit_code = 2, field = "$(prefix)_opts.$(ksym)"))
+            Symbol[Symbol(strip(string(x))) for x in raw_v]
+        elseif ksym === :lambda && raw_v isa AbstractString
+            lowercase(strip(String(raw_v))) == "auto" ? :auto : _jfloat(raw_v, "$(prefix)_opts.lambda")
+        else
+            _jfloat(raw_v, "$(prefix)_opts.$(ksym)")
+        end
+        push!(out, ksym => val)
+    end
+    return out
+end
+
+"""
+    build_solver(name::AbstractString, opts::AbstractDict=Dict{String,Any}()) -> MEM.AbstractSolver
+
+Construct one of the 16 exported `MacroEconometricModels` v2.1.1 structural
+solvers with strict option validation.
+"""
+function build_solver(name::AbstractString, opts::AbstractDict = Dict{String,Any}())::MEM.AbstractSolver
+    key = lowercase(replace(strip(String(name)), "-" => "_"))
+    return try
+        if key in ("perturbation", "gensys", "klein", "blanchard_kahn", "bk", "sparse_klein")
+            kws = _validate_and_coerce_opts(opts, (:order, :method), "solver", (:method,), (:order,), ())
+            key != "perturbation" && !any(p -> p.first === :method, kws) && push!(kws, :method => (key == "bk" ? :blanchard_kahn : Symbol(key)))
+            MEM.Perturbation(; kws...)
+        elseif key == "egm"
+            MEM.EGM(; _validate_and_coerce_opts(opts, (:max_iter, :tol), "solver", (), (:max_iter,), ())...)
+        elseif key == "two_asset_egm"
+            MEM.TwoAssetEGM(; _validate_and_coerce_opts(opts, (:max_iter, :tol, :howard_steps), "solver", (), (:max_iter, :howard_steps), ())...)
+        elseif key == "dcegm"
+            MEM.DCEGM(; _validate_and_coerce_opts(opts, (:max_iter, :tol), "solver", (), (:max_iter,), ())...)
+        elseif key == "howard_vfi"
+            MEM.HowardVFI(; _validate_and_coerce_opts(opts, (:max_iter, :tol, :howard_steps), "solver", (), (:max_iter, :howard_steps), ())...)
+        elseif key in ("upwind_hjb", "hjb")
+            MEM.UpwindHJB(; _validate_and_coerce_opts(opts, (:max_iter, :tol, :dt), "solver", (), (:max_iter,), ())...)
+        elseif key == "lifecycle_egm"
+            MEM.LifeCycleEGM(; _validate_and_coerce_opts(opts, (:max_iter, :tol), "solver", (), (:max_iter,), ())...)
+        elseif key == "ssj"
+            MEM.SSJ(; _validate_and_coerce_opts(opts, (:T_horizon, :n_reduced, :unknowns, :targets, :shocks, :eps, :endogenous_gain, :ri_tol, :ri_max_iter), "solver", (), (:T_horizon, :n_reduced, :ri_max_iter), (:endogenous_gain,), (:unknowns, :targets, :shocks))...)
+        elseif key in ("reiter", "winberry")
+            kws = _validate_and_coerce_opts(opts, (:n_reduced, :hh_solver, :distribution, :n_moments, :n_quad), "solver", (:hh_solver, :distribution), (:n_reduced, :n_moments, :n_quad), ())
+            key == "winberry" && !any(p -> p.first === :distribution, kws) && push!(kws, :distribution => :winberry)
+            MEM.Reiter(; kws...)
+        elseif key in ("krusell_smith", "ks")
+            tb_sym = Symbol("T_" * "burn")
+            norm_opts = Dict{Symbol,Any}()
+            for (k, v) in opts
+                ks = Symbol(strip(string(k)))
+                norm_opts[(ks === :burnin || ks === :burn) ? tb_sym : ks] = v
+            end
+            MEM.KrusellSmith(; _validate_and_coerce_opts(norm_opts, (:T_sim, tb_sym, :max_outer, :seed), "solver", (), (:T_sim, tb_sym, :max_outer, :seed), ())...)
+        elseif key in ("projection", "chebyshev")
+            MEM.Projection(; _validate_and_coerce_opts(opts, (:degree, :max_iter, :tol), "solver", (), (:degree, :max_iter), ())...)
+        elseif key in ("pfi", "time_iteration")
+            MEM.PFI(; _validate_and_coerce_opts(opts, (:degree, :damping, :max_iter, :tol), "solver", (), (:degree, :max_iter), ())...)
+        elseif key == "vfi"
+            MEM.VFI(; _validate_and_coerce_opts(opts, (:max_iter, :tol, :howard_steps), "solver", (), (:max_iter, :howard_steps), ())...)
+        elseif key in ("rational_inattention", "ri")
+            MEM.RationalInattention(; _validate_and_coerce_opts(opts, (:strategic_complementarity, :horizon, :method, :ma_trunc, :tol, :max_iter, :anderson_m), "solver", (:method,), (:horizon, :ma_trunc, :max_iter, :anderson_m), ())...)
+        elseif key in ("sticky_info", "stickyinfo")
+            MEM.StickyInfo(; _validate_and_coerce_opts(opts, (:method, :max_lag, :state_trunc, :trunc, :likelihood, :fire_method), "solver", (:method, :likelihood, :fire_method), (:max_lag, :state_trunc, :trunc), ())...)
+        elseif key in ("dispersed_info", "dispersedinfo")
+            MEM.DispersedInfo(; _validate_and_coerce_opts(opts, (:ma_trunc, :tol, :max_iter, :anderson_m, :fire_method), "solver", (:fire_method,), (:ma_trunc, :max_iter, :anderson_m), ())...)
+        else
+            best = _closest_candidate(key, _SOLVER_CANONICAL_NAMES)
+            patch = best === nothing ? nothing : [Dict{String,Any}("op" => "replace", "path" => "/solver", "value" => best)]
+            throw(FrdcError("usage/unknown-solver", "Unknown structural solver '$(name)'."; exit_code = 2, field = "solver", expected = join(_SOLVER_CANONICAL_NAMES, ", "), got = String(name), fix_hint = best === nothing ? "Specify a valid structural solver." : "Did you mean '$(best)'?", suggested_patch = patch))
+        end
+    catch ex
+        ex isa FrdcError && rethrow()
+        throw(map_exception(ex; op = "structural.solve"))
+    end
+end
+
+function _validate_weighting_opt(kws::Vector{Pair{Symbol,Any}})::Nothing
+    for (k, v) in kws
+        if k === :weighting && !(v in _MOMENT_WEIGHTING_SCHEMES)
+            best = _closest_candidate(string(v), _MOMENT_WEIGHTING_SCHEMES)
+            patch = best === nothing ? nothing : [Dict{String,Any}("op" => "replace", "path" => "/estimator_opts/weighting", "value" => best)]
+            throw(FrdcError(
+                "usage/invalid-estimator-option",
+                "Unsupported weighting scheme ':$(v)'.";
+                exit_code = 2,
+                field = "estimator_opts.weighting",
+                expected = join(string.(_MOMENT_WEIGHTING_SCHEMES), ", "),
+                got = string(v),
+                fix_hint = "Valid weighting schemes: $(join(string.(_MOMENT_WEIGHTING_SCHEMES), ", ")).",
+                suggested_patch = patch,
+            ))
+        end
+    end
+    return nothing
+end
+
+"""
+    build_estimator(name::AbstractString, opts::AbstractDict=Dict{String,Any}()) -> MEM.AbstractEstimator
+
+Construct one of the 10 exported `MacroEconometricModels` v2.1.1 structural
+estimators, honoring `HMC` / `NUTS` (`burnin`), `SMC` (`n_smc`), `SMC2`
+(`n_smc`, `n_particles`), and `DSGEVAR` (`n_particles`).
+"""
+function build_estimator(name::AbstractString, opts::AbstractDict = Dict{String,Any}())::MEM.AbstractEstimator
+    key = lowercase(replace(strip(String(name)), "-" => "_"))
+    return try
+        if key == "mle"
+            MEM.MLE(; _validate_and_coerce_opts(opts, (:optimizer, :transform, :f_reltol, :max_iter), "estimator", (:optimizer,), (:max_iter,), (:transform,))...)
+        elseif key in ("rwmh", "mh")
+            MEM.RWMH(; _validate_and_coerce_opts(opts, (:n_draws, :burnin, :n_chains, :keep_burnin, :proposal, :proposal_scale, :adapt_interval, :transform), "estimator", (:proposal,), (:n_draws, :burnin, :n_chains, :adapt_interval), (:keep_burnin, :transform))...)
+        elseif key == "hmc"
+            hints = Dict{Symbol,Tuple{String,String}}(:n_warmup => ("burnin", "HMC uses 'burnin' for warmup draws (replace 'n_warmup' with 'burnin')."))
+            MEM.HMC(; _validate_and_coerce_opts(opts, (:n_draws, :burnin, :n_chains, :step_size, :n_leapfrog, :adapt_step_size, :adapt_delta, :mass_matrix, :keep_burnin), "estimator", (:mass_matrix,), (:n_draws, :burnin, :n_chains, :n_leapfrog), (:adapt_step_size, :keep_burnin), (), hints)...)
+        elseif key == "nuts"
+            hints = Dict{Symbol,Tuple{String,String}}(:n_warmup => ("burnin", "NUTS uses 'burnin' for warmup draws (replace 'n_warmup' with 'burnin')."))
+            MEM.NUTS(; _validate_and_coerce_opts(opts, (:n_draws, :burnin, :n_chains, :step_size, :adapt_delta, :max_tree_depth, :mass_matrix, :keep_burnin), "estimator", (:mass_matrix,), (:n_draws, :burnin, :n_chains, :max_tree_depth), (:keep_burnin,), (), hints)...)
+        elseif key == "smc"
+            hints = Dict{Symbol,Tuple{String,String}}(:n_particles => ("n_smc", "SMC uses 'n_smc' (not 'n_particles'); use 'smc2' for nested particle filtering."))
+            MEM.SMC(; _validate_and_coerce_opts(opts, (:n_smc, :n_mh_steps, :ess_target, :n_blocks, :max_stages, :min_dphi), "estimator", (), (:n_smc, :n_mh_steps, :n_blocks, :max_stages), (), (), hints)...)
+        elseif key == "smc2"
+            MEM.SMC2(; _validate_and_coerce_opts(opts, (:n_smc, :n_particles, :n_mh_steps, :ess_target, :n_blocks, :delayed_acceptance, :n_screen, :max_stages, :min_dphi), "estimator", (), (:n_smc, :n_particles, :n_mh_steps, :n_blocks, :n_screen, :max_stages), (:delayed_acceptance,))...)
+        elseif key in ("dsge_var", "dsgevar")
+            hints = Dict{Symbol,Tuple{String,String}}(:n_smc => ("n_particles", "DSGEVAR uses 'n_particles' (not 'n_smc') when method=:smc."))
+            MEM.DSGEVAR(; _validate_and_coerce_opts(opts, (:p, :lambda, :method, :include_intercept, :measurement_jitter, :n_draws, :burnin, :n_particles, :step_scale), "estimator", (:method,), (:p, :n_draws, :burnin, :n_particles), (:include_intercept,), (), hints)...)
+        elseif key in ("irf_matching", "irfmatching")
+            kws = _validate_and_coerce_opts(opts, (:horizon, :weighting, :optimizer, :max_iter), "estimator", (:weighting, :optimizer), (:horizon, :max_iter), ())
+            _validate_weighting_opt(kws)
+            MEM.IRFMatching(; kws...)
+        elseif key == "smm"
+            kws = _validate_and_coerce_opts(opts, (:n_sim, :T_sim, :n_lags, :burn, :weighting, :optimizer, :max_iter), "estimator", (:weighting, :optimizer), (:n_sim, :T_sim, :n_lags, :burn, :max_iter), ())
+            _validate_weighting_opt(kws)
+            MEM.SMM(; kws...)
+        elseif key in ("analytical_gmm", "analyticalgmm", "gmm")
+            kws = _validate_and_coerce_opts(opts, (:n_lags, :weighting, :optimizer, :max_iter), "estimator", (:weighting, :optimizer), (:n_lags, :max_iter), ())
+            _validate_weighting_opt(kws)
+            MEM.AnalyticalGMM(; kws...)
+        else
+            best = _closest_candidate(key, _ESTIMATOR_CANONICAL_NAMES)
+            patch = best === nothing ? nothing : [Dict{String,Any}("op" => "replace", "path" => "/estimator", "value" => best)]
+            throw(FrdcError("usage/unknown-estimator", "Unknown structural estimator '$(name)'."; exit_code = 2, field = "estimator", expected = join(_ESTIMATOR_CANONICAL_NAMES, ", "), got = String(name), fix_hint = best === nothing ? "Specify a valid structural estimator." : "Did you mean '$(best)'?", suggested_patch = patch))
+        end
+    catch ex
+        ex isa FrdcError && rethrow()
+        throw(map_exception(ex; op = "structural.estimate"))
+    end
+end
+
+"""
+    build_nonlinear_filter(name::AbstractString, opts::AbstractDict=Dict{String,Any}())
+
+Construct one of the 4 exported `MacroEconometricModels` v2.1.1 nonlinear DSGE
+likelihood filters (`InversionFilter`, `QuadraticKalmanFilter`,
+`CubicKalmanFilter`, `TemperedParticleFilter`) with strict option validation.
+"""
+function build_nonlinear_filter(name::AbstractString, opts::AbstractDict = Dict{String,Any}())
+    key = lowercase(replace(strip(String(name)), "-" => "_"))
+    return try
+        if key in ("inversion", "inversion_filter")
+            MEM.InversionFilter(; _validate_and_coerce_opts(opts, (:tol, :max_iter, :damping, :init_state), "filter", (:init_state,), (:max_iter,), ())...)
+        elseif key in ("qkf", "quadratic_kalman", "quadratic_kalman_filter")
+            MEM.QuadraticKalmanFilter(; _validate_and_coerce_opts(opts, (:init, :jitter), "filter", (:init,), (), ())...)
+        elseif key in ("ckf", "cubic_kalman", "cubic_kalman_filter")
+            MEM.CubicKalmanFilter(; _validate_and_coerce_opts(opts, (:init, :n_gh, :jitter), "filter", (:init,), (:n_gh,), ())...)
+        elseif key in ("tpf", "tempered_particle", "tempered_particle_filter")
+            MEM.TemperedParticleFilter(; _validate_and_coerce_opts(opts, (:n_particles, :r_star, :n_mh_steps, :c_init, :target_acc, :max_stages), "filter", (), (:n_particles, :n_mh_steps, :max_stages), ())...)
+        else
+            best = _closest_candidate(key, _NONLINEAR_FILTER_CANONICAL_NAMES)
+            patch = best === nothing ? nothing : [Dict{String,Any}("op" => "replace", "path" => "/filter", "value" => best)]
+            throw(FrdcError("usage/unknown-filter", "Unknown nonlinear DSGE filter '$(name)'."; exit_code = 2, field = "filter", expected = join(_NONLINEAR_FILTER_CANONICAL_NAMES, ", "), got = String(name), fix_hint = best === nothing ? "Specify a valid nonlinear filter (inversion, qkf, ckf, tpf)." : "Did you mean '$(best)'?", suggested_patch = patch))
+        end
+    catch ex
+        ex isa FrdcError && rethrow()
+        throw(map_exception(ex; op = "structural.filter"))
+    end
+end

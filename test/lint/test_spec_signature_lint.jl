@@ -39,6 +39,12 @@ function _lint_op_spec(spec::Friedman.OpSpec)::Vector{String}
         push!(errs, "$(spec.id): invalid pillar :$(spec.pillar)")
     isempty(strip(spec.summary)) &&
         push!(errs, "$(spec.id): summary must be non-empty")
+    spec.cost_class in (:fast, :standard, :heavy) ||
+        push!(errs, "$(spec.id): invalid cost_class :$(spec.cost_class)")
+    spec.base_mem_mb > 0 ||
+        push!(errs, "$(spec.id): base_mem_mb must be > 0 (got $(spec.base_mem_mb))")
+    spec.pure_compute isa Bool ||
+        push!(errs, "$(spec.id): pure_compute must be Bool")
 
     seen_names = Set{Symbol}()
     seen_flags = Set{String}()
@@ -143,6 +149,52 @@ function _lint_pillar_source(rel::String, raw::String)::Vector{String}
     return errs
 end
 
+function _func_call_name(sig)
+    while sig isa Expr && sig.head in (:(::), :where) && !isempty(sig.args)
+        sig = sig.args[1]
+    end
+    return (sig isa Expr && sig.head === :call && !isempty(sig.args)) ? sig.args[1] : nothing
+end
+
+function _lint_fastpath_pack_cost_keys(rel::String, raw::String)::Vector{String}
+    errs = String[]
+    ast = Meta.parseall(raw; filename = rel)
+    found_fn = false
+    emitted = Set{String}()
+
+    function _collect_keys(ex)
+        ex isa Expr || return
+        if ex.head === :call && length(ex.args) == 3 && ex.args[1] === :(=>) && ex.args[2] isa String
+            push!(emitted, ex.args[2])
+        end
+        for a in ex.args
+            _collect_keys(a)
+        end
+    end
+
+    function _find_pack_fn(ex)
+        ex isa Expr || return
+        if ex.head in (:function, :(=)) && length(ex.args) == 2 && _func_call_name(ex.args[1]) === :_pack_op_dict
+            found_fn = true
+            _collect_keys(ex.args[2])
+            return
+        end
+        for a in ex.args
+            _find_pack_fn(a)
+        end
+    end
+
+    _find_pack_fn(ast)
+    if !found_fn
+        push!(errs, "$(rel): missing _pack_op_dict definition")
+        return errs
+    end
+    for req_key in ("cost_class", "base_mem_mb", "pure_compute")
+        req_key in emitted || push!(errs, "$(rel): _pack_op_dict must emit \"$(req_key)\"")
+    end
+    return errs
+end
+
 @testset "Law C2: OpSpec & Handler Signature Bijection Lint" begin
     @testset "2.1 All registered OpSpecs satisfy canonical metadata, flags, schema, and uniqueness" begin
         ops = Friedman.list_ops()
@@ -179,7 +231,14 @@ end
         @test isempty(violations)
     end
 
-    @testset "2.3 Negative-injection self-tests" begin
+    @testset "2.3 tools/gen_fastpath_pack.jl emits cost_class, base_mem_mb, and pure_compute" begin
+        pack_rel = "tools/gen_fastpath_pack.jl"
+        pack_path = joinpath(_repo_root(), pack_rel)
+        @test isfile(pack_path)
+        @test isempty(_lint_fastpath_pack_cost_keys(pack_rel, read(pack_path, String)))
+    end
+
+    @testset "2.4 Negative-injection self-tests" begin
         good_handler(params::Dict{Symbol,Any}, ctx::Friedman.ExecutionContext) = nothing
         slurp_handler(params::Dict{Symbol,Any}, ctx::Friedman.ExecutionContext; kwargs...) = nothing
 
@@ -234,5 +293,18 @@ end
             "function _bad_handler(params::Dict{Symbol,Any}, ctx; kwargs...)\n    return nothing\nend\n",
         )
         @test !isempty(bad_src_kw)
+
+        bad_cost = Friedman.OpSpec(
+            "lint.badcost", ["lint", "badcost"], :core, "Synthetic invalid cost metadata.",
+            Friedman.ParamSpec[], good_handler, nothing, Symbol[], false, false, false,
+            String[], true, :invalid_cost, 0,
+        )
+        @test length(_lint_op_spec(bad_cost)) >= 2
+
+        bad_pack = _lint_fastpath_pack_cost_keys(
+            "tools/gen_fastpath_pack.jl",
+            "function _pack_op_dict(spec)::Dict{String,Any}\n    return Dict{String,Any}(\"id\" => spec.id)\nend\n",
+        )
+        @test length(bad_pack) == 3
     end
 end

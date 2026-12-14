@@ -38,7 +38,16 @@ frdc [global-flags] <op-path> [op-flags]
 | `--log-level` | `warn` | `debug`, `info`, `warn`, `error` (logs go strictly to stderr) |
 | `--view` | *(all)* | Select a single named table view from the returned object |
 | `--params` | *(none)* | JSON object payload: inline `'{...}'`, file `@params.json`, or stdin `-` |
-| `--no-daemon` | `false` | Bypass resident `frdc-engine` daemon for this invocation |
+| `--no-daemon` | `false` | Bypass resident Overwatch supervisor and `frdc-engine` daemon for this invocation |
+| `--no-overwatch` | `false` | Bypass C99 Overwatch supervisor (`FRDC_OVERWATCH=0`) and talk directly to single-process `frdc-engine` |
+| `--unsafe-allow-heavy` | `false` | Bypass pre-flight memory guardrails and distributed worker budget checks |
+| `--max-output-bytes` | *(none / `65536` MCP)* | Byte cap for inline JSON envelopes; oversized tabular responses spill atomically to `.frdc-spill/<agent_id>/` JLD2 (`0` disables) |
+| `--agent-id` | `default` | Caller agent identity for DRR fair scheduling, per-agent quotas/budgets, and `.frdc-spill/<agent_id>/` isolation |
+| `--wait-ms` | *(none)* | Maximum synchronous wait (ms) before promoting an in-flight call to an async job when `--async-fallback` is set |
+| `--async` | `false` | Immediately submit as a detached async job (`FLAG_DETACHED`), returning `job_id`, `state`, and `next_action` |
+| `--async-fallback` | `false` | Allow Overwatch to promote a slow call to an async job (`FLAG_ASYNC_ALLOWED`) if `--wait-ms` elapses |
+| `--budget-wall-ms` | *(none)* | Wall-clock budget in milliseconds (per invocation and cumulative per `agent_id`); breach returns `env/budget-exceeded` |
+| `--budget-ram-mb` | *(none)* | Resident memory budget in MiB; breach returns `env/budget-exceeded` |
 | `--version` | — | Emit CLI, `MacroEconometricModels`, and Julia versions (`FRDCACHE v3` fast path) |
 | `--help` | — | Delegate to progressive `schema` discovery |
 | `--warranty` / `--conditions` | — | Emit `GPL-3.0-only` warranty and redistribution terms |
@@ -79,7 +88,7 @@ Under default `--format json`, stdout emits **strictly one RFC-8259 JSON object*
   "op": "estimate.multivariate.var",
   "meta": {
     "cli_version": "2.0.0",
-    "mems_version": "2.0.1",
+    "mems_version": "2.1.1",
     "julia_version": "1.13.0",
     "request_id": "req-1",
     "elapsed_ms": 14.2,
@@ -92,7 +101,7 @@ Under default `--format json`, stdout emits **strictly one RFC-8259 JSON object*
       "rng_type": "Xoshiro",
       "n_threads": 4,
       "blas_threads": 1,
-      "package_version": "2.0.1"
+      "package_version": "2.1.1"
     }
   },
   "tables": [
@@ -131,14 +140,15 @@ Under default `--format json`, stdout emits **strictly one RFC-8259 JSON object*
 | `op` | Canonical dot-ID (e.g. `"irf"`) | `"run"` |
 | `tables` | Extracted `TablePayload[]` | `[]` (per-node tables live under `nodes[id].tables`) |
 | `reports` | `{"text"|"latex"|"html": "..."}` | Aggregated `{"<node_id>:<backend>": "..."}` |
-| `artifacts` | Saved handles, plots, exports | Flattened artifacts across all completed nodes |
+| `artifacts` | Saved handles, plots, exports, spill archives | Flattened artifacts across all completed nodes |
 | `nodes` | `null` | `{"<node_id>": DagNodeResult}` |
 | `warnings` | Non-fatal diagnostic strings | Aggregated warnings across nodes |
 | `error` | `null` on `"ok"`, `ErrorPayload` on `"error"` | `null` on `"ok"`, first failing `ErrorPayload` otherwise |
 
-### Columnar Default, Slicing & Non-Finite Sentinels
+### Columnar Default, Slicing, Output Auto-Spill & Non-Finite Sentinels
 
 - **Columnar Layout (Default)**: Each `TablePayload` emits `schema` (`float64`, `int64`, `bool`, `string`, `date`, `any`) plus `columns: {"col": [...]}`. Switch to row-major arrays (`rows: [[...]]`) with `--table-layout rows`.
+- **Output Budget Auto-Spill (`--max-output-bytes`)**: When a successful tabular JSON envelope exceeds `max_output_bytes` (default `65536` bytes / `64 KiB` in MCP sessions; opt-in on CLI; `0` disables), `apply_output_budget_spill` persists the complete result atomically to a confined `.frdc-spill/<agent_id>/spill_*.jld2` archive, appends a `"spill"` `ArtifactPayload` with SHA-256 digest and byte size, truncates inline tables to a compact digest guaranteed to fit within budget, and attaches a narrowing warning (`--select`, `--max-rows`, `--horizons`).
 - **Lossless Non-Finite Floats vs Missing Data**:
   - `NaN` serializes strictly as `"NaN"`.
   - `+Inf` serializes strictly as `"Inf"`.
@@ -161,11 +171,24 @@ Every command exits with one of seven stable integer status classes:
 |---:|---|---|
 | `0` | — | Success (`status = "ok"`) |
 | `1` | `internal/*` | Unexpected internal runtime exception |
-| `2` | `usage/*` | CLI syntax error, short flag, invalid parameter/choice/type, unknown op, pillar denial, path confinement, DAG validation, or DSL sandbox denial |
+| `2` | `usage/*` | CLI syntax error, short flag, invalid parameter/choice/type, unknown op, pillar denial, path confinement, DAG validation, DSL sandbox denial, or pre-flight resource guardrail (`usage/resource-limit-exceeded`) |
 | `3` | `data/*` | Missing/unreadable file, non-`.jld2` handle extension, corrupt/tampered JLD2 archive, `DataValidationError`, or `SerializationError` |
 | `4` | `spec/*` | Model specification error, dimension mismatch, incompatible handle type, unplottable target, or `SpecificationError` |
 | `5` | `model/*` | Numerical/econometric failure during estimation or solving (`ConvergenceError`, `IdentificationError`, `SingularSystemError`, `DSGESolveError`, `StochasticSingularityError`) |
-| `6` | `env/*` | Missing optional weak dependency (`NonlinearSolve`, `Ipopt`, `PATHSolver`, `XLSX`, `ZipFile`), `FRDIPC v2` daemon/framing error, or cooperative cancellation (`env/cancelled`) |
+| `6` | `env/*` | Missing optional weak dependency (`NonlinearSolve`, `Ipopt`, `PATHSolver`, `XLSX`, `ZipFile`), `FRDIPC` framing/daemon error, cooperative cancellation (`env/cancelled`), Overwatch admission/RSS/budget/restart faults, or unsupported distributed extension |
+
+### Overwatch, Guardrail, Budget & Distributed Error Codes
+
+| `error.code` | Exit | `retryable` | Trigger & Agent Action |
+|---|---:|---|---|
+| `usage/resource-limit-exceeded` | `2` | `true` | Pre-flight memory guardrail or `--dist-workers` budget exceeded; apply RFC 6902 `suggested_patch` clamps, reduce `--dist-workers`, use `--parallel threads`, or pass `--unsafe-allow-heavy` |
+| `env/queue-full` | `6` | `true` | Overwatch lane queue (`128/256/128`) or `64 MiB` pending buffer cap reached; back off or submit asynchronously via `frdc job submit` |
+| `env/agent-quota-exceeded` | `6` | `true` | Caller `--agent-id` exceeded its `40%` shared queue cap under multi-agent contention; wait for in-flight jobs via `frdc job wait` |
+| `env/memory-pressure` | `6` | `true` | Overwatch entered `T2`/`T3` real-RSS pressure and shed L2/L3 admissions; retry after pool trim or reduce workload size |
+| `env/oom-killed` | `6` | `false` | Overwatch `T4` victim kill terminated a heavy L3 worker to protect host RAM (innocent L1/L2 siblings auto-requeue once); reduce draws/grids or run `--scout` first |
+| `env/budget-exceeded` | `6` | `false` | Invocation or cumulative per-`agent_id` `--budget-wall-ms` or `--budget-ram-mb` cap exceeded; raise budget or use `--scout` / smaller grid |
+| `env/broker-restarted` | `6` | `true` | Overwatch NDJSON WAL startup replay reconciled an orphaned queued/running async job from a prior crashed broker; re-submit the job cleanly |
+| `env/distributed-unsupported` | `6` | `false` | `--parallel distributed` requested when `MacroEconometricModelsDistributedExt` or Julia's `Distributed` stdlib is unavailable; pass `--parallel threads` |
 
 ### Complete 1:1 `MacroEconometricModels.MacroModelError` Mapping
 
@@ -210,8 +233,9 @@ Automatic patches are emitted across:
 - **Unknown parameters** (`usage/unknown-param`): Levenshtein nearest-neighbor `remove` + `add`.
 - **Missing required parameters** (`usage/missing-required`): `add` with type-appropriate placeholder.
 - **Type mismatches** (`usage/invalid-type`): `replace` with typed placeholder.
-- **Invalid enum choices & pillar names** (`usage/invalid-choice`, `usage/invalid-pillar`, `usage/unknown-preset`, `usage/unknown-solver`, `usage/unknown-estimator`): `replace` with Levenshtein nearest valid choice.
+- **Invalid enum choices & catalog names** (`usage/invalid-choice`, `usage/invalid-pillar`, `usage/unknown-preset`, `usage/unknown-solver`, `usage/unknown-estimator`, `usage/unknown-filter`): `replace` with Levenshtein nearest valid choice (plus targeted estimator option repairs such as `n_warmup` -> `burnin` for `hmc`/`nuts`, `n_particles` -> `n_smc` for `smc`, and `n_smc` -> `n_particles` for `dsge-var`).
 - **`--params` vs CLI flag conflict** (`usage/conflicting-options`): `remove` on `/params/<key>`.
+- **Pre-flight memory guardrail** (`usage/resource-limit-exceeded`): `replace` clamps on `/params/n_draws`, `/params/burnin`, `/params/n_boot`, `/params/horizons`, `/params/n_particles`, `/params/n_smc`, or grid dimensions sized to fit `max_op_memory_mb`.
 - **Non-convergence** (`model/convergence`): `replace` on `/max_iter` with `2 * max_iter`.
 
 ---
@@ -222,8 +246,8 @@ Automatic patches are emitted across:
 
 | Handle Reference Form | Backing Store | Behavior |
 |---|---|---|
-| `model.jld2` | Single-object JLD2 v2 file | Atomic temp-stage write + rename (`save_model` / `load_model`) |
-| `workspace.jld2#var2` | Keyed workspace bundle | Zero-deserialization sibling copy on upsert; key matches `^[A-Za-z0-9_.-/]+$` without `..` |
+| `model.jld2` | Single-object JLD2 v2 file | Atomic temp-stage write + POSIX `rename(2)` / Win32 `MoveFileExW` under striped RWLock + OS sidecar lock |
+| `workspace.jld2#var2` | Keyed workspace bundle | Zero-deserialization sibling copy on upsert and single-lock atomic multi-entry `save_bundle_batch!`; key matches `^[A-Za-z0-9_.-/]+$` without `..` |
 | `$fit` | In-memory DAG `ObjectArena` | Zero-copy object reference within a `frdc run` pipeline (see [DAG Pipelines & MCP](@ref dag-and-mcp)) |
 
 ### Handle Lifecycle Operations (`:core` Pillar)
@@ -233,6 +257,7 @@ Automatic patches are emitted across:
 | `handle.info --handle <ref>` | O(1) header, type, `format_version`, and SHA-256 inspection without deserializing arrays |
 | `handle.keys --handle <bundle.jld2>` | O(1) sorted key listing for workspace bundles |
 | `handle.show --handle <ref> [--view <v>]` | Load handle (with `--verify-integrity` default `true`) and extract tabular views |
+| `handle.compare --handles a.jld2,b.jld2 [--metrics ...] [--view <v>]` | Load `>= 2` handles via `GLOBAL_CACHE` and emit one compact columnar comparison table (`metric`, `h1`, `h2`, ..., `delta_2_1`, `pct_diff_2_1`) |
 | `handle.manifest --handle <ref>` | Extract embedded `ReproManifest` provenance record |
 | `handle.diff-manifests --left <a> --right <b>` | Recursive field-level manifest comparison (`--include-timestamp` optional) |
 | `handle.reproduce --handle <ref>` | Bypass RAM cache and re-verify disk SHA-256 payload integrity |
@@ -240,8 +265,8 @@ Automatic patches are emitted across:
 
 ### Workspace Path Confinement & Serialization Exclusions
 
-- **Path Confinement (`FRDC_DATA_ROOT`)**: When `FRDC_DATA_ROOT` is set, every file read/write resolves through `realpath` on the deepest existing ancestor; escaping via `..` or symlinks fails with `usage/path-denied` (exit `2`).
-- **Non-Serializable Types**: Transient or closure-bearing types (`CompiledEconomy`, `LeontiefModel`, `GhoshModel`, `PlotOutput`, `PartitionedLikelihood`) fail cleanly with `data/not-serializable` (exit `3`) and an actionable `fix_hint` identifying the serializable parent object (e.g. persist `Economy` or `IOData`, or export `PlotOutput` via `plot`).
+- **Path Confinement (`FRDC_DATA_ROOT`)**: When `FRDC_DATA_ROOT` is set, every file read/write (including `.frdc-spill/<agent_id>/` archives and estimation checkpoints) resolves through `realpath` on the deepest existing ancestor; escaping via `..` or symlinks fails with `usage/path-denied` (exit `2`).
+- **Non-Serializable Types**: Transient, closure-bearing, or pure-config types (`CompiledEconomy`, `LeontiefModel`, `GhoshModel`, `PlotOutput`, `PartitionedLikelihood`, declarative solver/estimator/filter structs such as `StickyInfo`, `DispersedInfo`, `HMC`, `NUTS`, nonlinear filters, and sub-block primitives such as `TwoStateEmployment` or sovereign cost/lender structs) fail cleanly with `data/not-serializable` (exit `3`) and an actionable `fix_hint` identifying the serializable parent object (e.g. persist `Economy`, `EndogenousPricingBlock`, or `IOData`, pass solver/estimator/filter options declaratively, or export `PlotOutput` via `plot`).
 
 ---
 
@@ -261,5 +286,6 @@ frdc --format text report refs --handle workspace.jld2#var2 --format bibtex
 
 - **`plot`**: Strictly headless rendering through `MacroEconometricModels.plot_result` and atomic `MacroEconometricModels.save_plot` to `.svg`, `.png`, `.pdf`, or `.html`.
   - Use `--describe` to inspect plottability, accepted keyword arguments, formats, themes (`default`, `dark`), and available `views` without writing files.
+  - Use `--var-labels` to supply explicit variable labels (e.g. for `KalmanSmootherResult` state plots; auto-defaults when omitted, and also accepted inside `--batch` entries and DAG `plot` objects).
   - Use `--out <path>` for a single figure, `--batch '[...]'` to render multiple views/formats from one handle load, or global `--save-plot <path>` on any plottable command.
-  - Every rendered plot returns a self-describing `ArtifactPayload` containing `kind = "plot"`, `format`, `path`, `mime_type`, `bytes`, `sha256`, PNG/SVG pixel `dimensions_px`, and structured figure panel metadata (`title`, `subtitle`, `n_panels`, `panels`).
+  - Every rendered plot returns a self-describing `ArtifactPayload` containing `kind = "plot"`, `format`, `path`, `mime_type`, `bytes`, `sha256`, PNG/SVG pixel `dimensions_px`, and structured figure panel metadata (`title`, `subtitle`, `n_panels`, `panels`, plus `var_labels` when applicable).

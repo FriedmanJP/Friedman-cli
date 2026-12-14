@@ -1,6 +1,6 @@
 # [DAG Pipelines & MCP](@id dag-and-mcp)
 
-`Friedman-cli` provides two first-class orchestration interfaces designed to eliminate multi-turn shell round trips and context bloat: single-shot parallel JSON DAG execution (`frdc run`) and a composable pillar-scoped MCP server (`frdc serve --mcp`).
+`Friedman-cli` provides three first-class orchestration interfaces designed to eliminate multi-turn shell round trips and context bloat: single-shot parallel JSON DAG execution (`frdc run`), durable async job management and native parameter sweeps (`frdc job`, `frdc sweep`), and a multiplexed pillar-scoped MCP server (`frdc serve --mcp`).
 
 ---
 
@@ -34,7 +34,7 @@ Each entry in `nodes` declares:
 | `depends_on` | No (`[]`) | Explicit ordering edges in addition to implicit `"$step"` parameter references |
 | `persist` | No (`null`) | Explicit checkpoint path (`file.jld2` or `workspace.jld2#key`); never writes temp files implicitly |
 | `report` | No (`null`) | `true`, `"text"\|"latex"\|"html"`, or `{backend, conf_level, repro, max_rows}` |
-| `plot` | No (`null`) | Output path string or `{out, theme, var, shock, vars, view, width, height, dpi, title}` |
+| `plot` | No (`null`) | Output path string or `{out, theme, var, shock, vars, var_labels, view, width, height, dpi, title}` |
 | `emit` | No (`true`) | `false` to omit intermediate tables, or `{view, select, horizons, shocks, vars, max_rows, detail, table_layout}` |
 
 ### Execution Guarantees
@@ -100,35 +100,79 @@ Wave 1 runs `denmark`; Wave 2 runs `fit` and releases `$denmark` from the arena;
 
 ---
 
+## [Async Jobs & Native Parameter Sweeps (`frdc job`, `frdc sweep`)](@id async-jobs-and-sweeps)
+
+### Durable Async Job Lifecycle (`frdc job`)
+
+Long-running MCMC, SMC, HANK, or sweep workloads execute asynchronously under Overwatch with zero polling and an async-only NDJSON write-ahead log (synchronous L1/L2 calls incur zero WAL disk I/O):
+
+| Command | L0 Action | Behavior |
+|---|---|---|
+| `frdc job submit` | `submit` | Enqueue a detached async job into Overwatch's DRR queue; returns time-ordered `job_<hex_ms>_<hex_seq>`, `state`, `lane`, `queue_position`, and `next_action` |
+| `frdc job status` | `status` | Inspect job metadata (`state`: `queued\|running\|succeeded\|failed\|cancelled`, timestamps, `exit_code`, `error_code`) in `< 1 ms` |
+| `frdc job wait` | `wait` | Zero-polling event-driven wait across one or more `job_ids` with `--all` or `--any`, `--timeout-ms` (default `30000`), and optional `--emit-result` |
+| `frdc job result` | `result` | Fetch completed Envelope v2 payload from memory or atomic `results/<job_id>.json` (`env/job-not-ready` if still running) |
+| `frdc job cancel` | `cancel` | Cancel queued or running job (forwards `MSG_CANCEL_REQ` to the owning worker), append to WAL, and wake parked waiters immediately |
+| `frdc job list` | `list` | List recent jobs (up to `1024` tracked) filtered by optional `--status`, `--agent-id`, and `--limit` |
+
+- **Sync-to-Async Promotion (`--wait-ms` + `--async-fallback`)**: Any CLI command can pass `--wait-ms 5000 --async-fallback` (`FLAG_ASYNC_ALLOWED` + `deadline_ms`). Fast calls return inline Envelope v2 directly; if the request is still queued or running when `deadline_ms` elapses, Overwatch promotes it seamlessly to a detached async job, logs it to `journal.wal`, and returns `job_id` + `next_action` without interrupting the worker. Passing `--async` (`FLAG_DETACHED`) submits asynchronously immediately.
+- **Durable NDJSON WAL & Crash Recovery**: Overwatch stores `journal.wal` and atomic `results/<job_id>.json` files (LRU-pruned to `<= 256 MiB` or `1 h`) under `FRDC_STATE_DIR` -> `$XDG_STATE_HOME/frdc/jobs` -> `$HOME/.local/state/frdc/jobs` (Windows `%LOCALAPPDATA%\frdc\jobs`). On restart, Overwatch replays `journal.wal` in `< 5 ms` and reconciles any orphaned `queued` or `running` job from a prior crashed broker to `state = "failed"`, `error_code = "env/broker-restarted"`.
+
+### Native Parameter Sweeps (`frdc sweep`)
+
+`frdc sweep` evaluates multi-point grids in a single call and returns one compact columnar summary table instead of N separate envelopes:
+
+```bash
+# General econometric op sweep (e.g. VAR lag selection grid)
+frdc sweep --op estimate.multivariate.var \
+  --base-params '{"data":":denmark"}' \
+  --grid '{"lags":[1,2,3]}'
+
+# Structural DSGE homotopy sweep reusing CompiledEconomy IR and committing one atomic bundle
+frdc sweep --preset caldara_ez_rbc \
+  --grid '{"beta":{"min":0.985,"max":0.995,"steps":4}}' \
+  --grid-mode cartesian --homotopy true \
+  --save-bundle sweep_out.jld2
+```
+
+- **Grid Generators (`--grid-mode`)**: `cartesian` (with boustrophedon snake ordering when `--homotopy true`), `zip`, or deterministic low-discrepancy `sobol` seeded by `--seed`. Numeric ranges also accept `{"min": a, "max": b, "steps": n}` objects.
+- **Zero Redundant Compilation & Atomic Storage**: Structural sweeps compile the economy IR once through `GLOBAL_COMPILED_CACHE` and chain previous steady states as `initial_guess` when `--homotopy true`. General op sweeps load shared datasets once into `ObjectArena`. Passing `--save-bundle out.jld2` persists every point result under one exclusive file lock and one atomic rename via `save_bundle_batch!`.
+- **Sharding & Bounds**: Honors `--max-points` (default `512`), `--shard auto|local|broker`, `--metrics` scalar dot-path extraction, pre-flight memory guardrails, and live `MSG_PROGRESS` streaming.
+
+---
+
 ## [Composable Pillar-Scoped MCP Server (`frdc serve --mcp`)](@id mcp-server)
 
 `frdc serve --mcp` implements the Model Context Protocol (`protocolVersion: "2024-11-05"`) over newline-delimited JSON-RPC `2.0` on stdio.
 
 ### Orthogonal Composition: `--mode` × `--pillars` × `--ops`
 
-Tool exposure is controlled independently by topology (`--mode`) and domain visibility (the 12-bit `--pillars` bitmask; see [11-Pillar + Control Map](@ref pillar-map)):
+Tool exposure is controlled independently by topology (`--mode`) and domain visibility (the 12-bit `--pillars` bitmask; see [11-Pillar + Control Map](@ref pillar-map)). Seven control tools (`frdc_discover`, `frdc_exec`, `frdc_run_dag`, `frdc_handle`, `frdc_schema`, `frdc_job`, `frdc_sweep`) keep discovery, DAGs, handles, async jobs, and sweeps first-class across every topology:
 
 | `--mode` | `--pillars` | Exposed Tools | Catalog Composition |
 |---|---|---:|---|
-| `all` *(default)* | `all` *(default)* | **`16`** | `5` control (`frdc_discover`, `frdc_exec`, `frdc_run_dag`, `frdc_handle`, `frdc_schema`) + `11` pillar routers (`frdc_core` .. `frdc_plotting`) |
-| `all` | `structural` | **`4`** | `3` control (`frdc_discover`, `frdc_run_dag`, `frdc_handle`) + `frdc_structural` |
-| `all` | `multivariate,structural` | **`5`** | `3` control + `frdc_multivariate` + `frdc_structural` |
-| `minimal` | `all` or subset | **`4`** | `frdc_discover`, `frdc_exec`, `frdc_run_dag`, `frdc_handle` (domain calls still enforced by `pillar_mask`) |
-| `flat` | scoped subset / `--ops` | **`<= 64`** | `3` control (`frdc_discover`, `frdc_run_dag`, `frdc_handle`) + direct `frdc_<op_id>` leaf tools (dots/hyphens replaced with `_`). Exceeding `64` tools returns JSON-RPC `-32602` (`usage/mcp-flat-cap`) |
+| `all` *(default)* | `all` *(default)* | **`18`** | `7` control (`frdc_discover`, `frdc_exec`, `frdc_run_dag`, `frdc_handle`, `frdc_schema`, `frdc_job`, `frdc_sweep`) + `11` pillar routers (`frdc_core` .. `frdc_plotting`) |
+| `all` | `structural` | **`6`** | `5` core control (`frdc_discover`, `frdc_run_dag`, `frdc_handle`, `frdc_job`, `frdc_sweep`) + `frdc_structural` |
+| `all` | `multivariate,structural` | **`7`** | `5` core control + `frdc_multivariate` + `frdc_structural` |
+| `minimal` | `all` or subset | **`6`** | `frdc_discover`, `frdc_exec`, `frdc_run_dag`, `frdc_handle`, `frdc_job`, `frdc_sweep` (domain calls still enforced by `pillar_mask`) |
+| `flat` | scoped subset / `--ops` | **`<= 64`** | `5` core control (`frdc_discover`, `frdc_run_dag`, `frdc_handle`, `frdc_job`, `frdc_sweep`) + direct non-`:control` `frdc_<op_id>` leaf tools (dots/hyphens replaced with `_`; e.g. `--pillars structural` exposes **`39`** = `5 + 34` tools). Exceeding `64` tools returns JSON-RPC `-32602` (`usage/mcp-flat-cap`) |
 
-The `--ops` filter (used with `--mode flat`) accepts comma-separated exact IDs, dot prefixes (`estimate.multivariate`), or trailing wildcards (`structural.*`). Any attempt to invoke an operation outside the active 12-bit `--pillars` mask fails deterministically with `usage/pillar-denied` (exit `2`) in both `frdc_exec` / pillar routers and nested `frdc_run_dag` nodes.
+The `--ops` filter (used with `--mode flat`) accepts comma-separated exact IDs, dot prefixes (`estimate.multivariate`), or trailing wildcards (`structural.*`). Any attempt to invoke an operation outside the active 12-bit `--pillars` mask fails deterministically with `usage/pillar-denied` (exit `2`) in `frdc_exec`, pillar routers, `frdc_sweep`, and nested `frdc_run_dag` nodes.
 
-### `< 2 ms` C99 Discovery & Concurrent Multiplexing
+### Multiplexed MCP Proxy v2 (`< 2 ms` Discovery, 128 Slots, Progress & `64 KiB` Auto-Spill)
 
-In standalone builds, `bin/frdc serve --mcp` runs the native C99 proxy (`packaging/thin_wrapper/mcp_proxy.c`) backed directly by `FRDCACHE v3`:
+In standalone builds, `bin/frdc serve --mcp` runs the native non-blocking C99 Multiplexed MCP Proxy v2 (`packaging/thin_wrapper/mcp_proxy.c`) backed directly by `FRDCACHE v3` and Overwatch `FRDIPC v3`:
 
-1. **Zero-Julia Control Plane (`< 2 ms`)**: `initialize`, `notifications/initialized`, `ping`, `tools/list`, and `tools/call` for `frdc_discover` or `frdc_schema` (including full 3-depth lookup and BM25 search) execute entirely inside C99 with zero Julia startup (`5.44 ms` median end-to-end cold spawn + `initialize` + `tools/list`).
-2. **Resident Compute Forwarding (`FRDIPC v2`)**: Compute `tools/call` requests (`frdc_exec`, `frdc_run_dag`, `frdc_handle`, `frdc_<pillar>`, or flat leaf tools) forward over `FRDIPC v2` (`MSG_MCP_CALL` -> `MSG_MCP_RESULT`) to the resident `frdc-engine` daemon, falling back automatically to a lazy `frdc-engine serve --mcp` child process if `--no-daemon` is set or the daemon is disabled.
-3. **Concurrent JSON-RPC Multiplexing & Cancellation**: Inside `src/engine/mcp.jl`, each `tools/call` spawns concurrently on `Threads.@spawn` while outbound responses synchronize through a `Base.Lockable` writer, allowing fast calls to complete out-of-order ahead of long-running MCMC or DSGE jobs. Sending `notifications/cancelled` with `params.requestId` triggers cooperative cancellation on the matching in-flight `CancellationToken`.
+1. **Zero-Julia Control Plane (`< 2 ms`)**: `initialize`, `notifications/initialized`, `ping`, `tools/list`, and `tools/call` for `frdc_discover` or `frdc_schema` (including full 3-depth lookup and BM25 search) execute entirely inside C99 with zero Julia startup.
+2. **128-Slot Non-Blocking Multiplexing**: Up to **`128`** concurrent in-flight JSON-RPC `tools/call` requests stream concurrently over `FRDIPC v3` (`MSG_MCP_CALL` -> `MSG_MCP_RESULT`) to Overwatch (or fall back automatically to a lazy `frdc-engine serve --mcp` child when `--no-daemon` is set), allowing fast calls to return out-of-order ahead of heavy MCMC/DSGE jobs.
+3. **Live Progress & Cancellation**:
+   - `notifications/cancelled` with `params.requestId` forwards `MSG_CANCEL_REQ` immediately over `FRDIPC v3` for the matching slot's 64-bit `stream_id`, triggering cooperative cancellation on the worker's `CancellationToken`.
+   - When a client passes `_meta.progressToken`, worker `MSG_PROGRESS` frames relay back as MCP `notifications/progress` notifications (throttled `>= 250 ms` per slot to avoid stdout flooding).
+4. **Automatic `64 KiB` Context-Window Protection**: MCP compute calls default to `max_output_bytes = 65536` (`64 KiB`, overridable per call; `0` disables). Oversized tables spill atomically to `.frdc-spill/<agent_id>/` JLD2 handles while returning a compact summary table and spill artifact reference.
 
 ### Client Configuration Examples
 
-Full 16-tool econometric workstation (default):
+Full 18-tool econometric workstation (default):
 
 ```json
 {
@@ -141,7 +185,7 @@ Full 16-tool econometric workstation (default):
 }
 ```
 
-Focused 5-tool structural + empirical macro agent:
+Focused 7-tool structural + empirical macro agent:
 
 ```json
 {
@@ -154,7 +198,7 @@ Focused 5-tool structural + empirical macro agent:
 }
 ```
 
-Direct flat leaf tools for structural macro (`28` tools, well under the `64`-tool cap):
+Direct flat leaf tools for structural macro (`39` tools = `5` control + `34` structural leaf tools, well under the `64`-tool cap):
 
 ```json
 {

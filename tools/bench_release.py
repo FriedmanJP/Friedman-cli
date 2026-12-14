@@ -79,8 +79,8 @@ def _validate_mcp_all(stdout: str, _stderr: str) -> None:
     if init_resp.get("id") != 1 or init_resp.get("result", {}).get("protocolVersion") != "2024-11-05":
         sys.exit(f"FAIL: unexpected MCP initialize response: {_clip(lines[0], 500)}")
     tools = list_resp.get("result", {}).get("tools", [])
-    if len(tools) != 16:
-        sys.exit(f"FAIL: expected 16 MCP tools in --mode all, got {len(tools)}")
+    if len(tools) != 18:
+        sys.exit(f"FAIL: expected 18 MCP tools in --mode all, got {len(tools)}")
 
 
 def _validate_data_example(stdout: str, _stderr: str) -> None:
