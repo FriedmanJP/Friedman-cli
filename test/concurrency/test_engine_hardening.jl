@@ -310,7 +310,7 @@ end
             @test length(payload) > Friedman.FRDIPC_CHUNKED_THRESHOLD
             tx = Friedman.IPCFrame(Friedman.MSG_EXEC_DONE, payload; flags = UInt16(0x0005), req_id = UInt32(4242))
 
-            pipe = Base.BufferStream()
+            pipe = TestLockedStream()
             writer = Threads.@spawn try Friedman.write_frame(pipe, tx) finally close(pipe) end
             rx = Friedman.read_frame(pipe)
             wait(writer)

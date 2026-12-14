@@ -22,7 +22,8 @@ export fixture_ts_data,
        fixture_bvar_fit,
        fixture_panel_data,
        fixture_io_data,
-       fixture_rbc_economy
+       fixture_rbc_economy,
+       TestLockedStream
 
 const _MEM = MacroEconometricModels
 
@@ -180,5 +181,147 @@ end
 Canonical 4-equation RBC `Economy` compiled with `MacroEconometricModels.@model`.
 """
 fixture_rbc_economy() = _RBC_ECONOMY()
+
+"""
+    TestLockedStream() <: IO
+
+Thread-safe in-memory FIFO byte stream backed by a `Threads.Condition`-guarded buffer.
+Unlike `Base.BufferStream` (whose internal `IOBuffer` compaction is unsynchronized across
+OS threads), every read, write, EOF check, and close acquires `cond` so concurrent
+`Threads.@spawn` producers and consumers never shear lines or corrupt frames.
+"""
+mutable struct TestLockedStream <: IO
+    buf::Vector{UInt8}
+    pos::Int
+    closed::Bool
+    cond::Threads.Condition
+end
+TestLockedStream() = TestLockedStream(UInt8[], 1, false, Threads.Condition())
+
+function _tls_compact!(s::TestLockedStream)::Nothing
+    if s.pos > length(s.buf)
+        empty!(s.buf)
+        s.pos = 1
+    elseif s.pos > 65536
+        deleteat!(s.buf, 1:(s.pos - 1))
+        s.pos = 1
+    end
+    return nothing
+end
+
+Base.isopen(s::TestLockedStream)::Bool = lock(() -> !s.closed, s.cond)
+Base.flush(::TestLockedStream) = nothing
+Base.bytesavailable(s::TestLockedStream)::Int = lock(() -> max(0, length(s.buf) - s.pos + 1), s.cond)
+
+function Base.close(s::TestLockedStream)
+    lock(s.cond) do
+        s.closed = true
+        notify(s.cond; all = true)
+    end
+    return nothing
+end
+
+function Base.write(s::TestLockedStream, b::UInt8)::Int
+    return lock(s.cond) do
+        s.closed && throw(ArgumentError("Cannot write to closed TestLockedStream"))
+        push!(s.buf, b)
+        notify(s.cond; all = true)
+        return 1
+    end
+end
+
+function Base.unsafe_write(s::TestLockedStream, p::Ptr{UInt8}, n::UInt)::UInt
+    n == 0 && return UInt(0)
+    return lock(s.cond) do
+        s.closed && throw(ArgumentError("Cannot write to closed TestLockedStream"))
+        buf = s.buf
+        old_len = length(buf)
+        resize!(buf, old_len + Int(n))
+        GC.@preserve buf unsafe_copyto!(pointer(buf, old_len + 1), p, n)
+        notify(s.cond; all = true)
+        return n
+    end
+end
+
+function Base.eof(s::TestLockedStream)::Bool
+    return lock(s.cond) do
+        while s.pos > length(s.buf) && !s.closed
+            wait(s.cond)
+        end
+        return s.pos > length(s.buf) && s.closed
+    end
+end
+
+function Base.read(s::TestLockedStream, ::Type{UInt8})::UInt8
+    return lock(s.cond) do
+        while s.pos > length(s.buf)
+            s.closed && throw(EOFError())
+            wait(s.cond)
+        end
+        b = s.buf[s.pos]
+        s.pos += 1
+        _tls_compact!(s)
+        return b
+    end
+end
+
+function Base.unsafe_read(s::TestLockedStream, p::Ptr{UInt8}, n::UInt)::Nothing
+    rem = Int(n)
+    dst = p
+    lock(s.cond) do
+        while rem > 0
+            avail = length(s.buf) - s.pos + 1
+            if avail <= 0
+                s.closed && throw(EOFError())
+                wait(s.cond)
+                continue
+            end
+            take = min(avail, rem)
+            buf = s.buf
+            GC.@preserve buf unsafe_copyto!(dst, pointer(buf, s.pos), take)
+            s.pos += take
+            dst += take
+            rem -= take
+            _tls_compact!(s)
+        end
+    end
+    return nothing
+end
+
+function Base.readbytes!(s::TestLockedStream, b::AbstractVector{UInt8}, nb = length(b))::Int
+    want = Int(nb)
+    want <= 0 && return 0
+    length(b) < want && resize!(b, want)
+    got = 0
+    lock(s.cond) do
+        while got < want
+            avail = length(s.buf) - s.pos + 1
+            if avail <= 0
+                s.closed && break
+                wait(s.cond)
+                continue
+            end
+            take = min(avail, want - got)
+            copyto!(b, got + 1, s.buf, s.pos, take)
+            s.pos += take
+            got += take
+            _tls_compact!(s)
+        end
+    end
+    return got
+end
+
+function Base.readavailable(s::TestLockedStream)::Vector{UInt8}
+    return lock(s.cond) do
+        while s.pos > length(s.buf)
+            s.closed && return UInt8[]
+            wait(s.cond)
+        end
+        out = s.buf[s.pos:end]
+        empty!(s.buf)
+        s.pos = 1
+        return out
+    end
+end
 
 end # module TestFixtures

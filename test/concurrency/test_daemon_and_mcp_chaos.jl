@@ -93,7 +93,7 @@ function _dm_build_cancel_dag(data_file::String)::Dict{String,Any}
 end
 
 function _dm_mcp_write!(io::IO, obj)::Nothing
-    write(io, JSON3.write(obj), '\n')
+    write(io, JSON3.write(obj) * "\n")
     flush(io)
     return nothing
 end
@@ -123,8 +123,8 @@ function _dm_run_mcp_session(
     pillar_mask::UInt16 = Friedman.PILLAR_ALL_MASK,
     ops_filter = nothing,
 )
-    in_pipe = Base.BufferStream()
-    out_pipe = Base.BufferStream()
+    in_pipe = TestLockedStream()
+    out_pipe = TestLockedStream()
     server_task = Threads.@spawn begin
         try
             Friedman.serve_mcp(

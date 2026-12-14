@@ -111,7 +111,7 @@ function _mm_read_until_terminal(io::IO, terminal_type::UInt8)
 end
 
 function _mm_mcp_write!(io::IO, obj)::Nothing
-    write(io, JSON3.write(obj), '\n')
+    write(io, JSON3.write(obj) * "\n")
     flush(io)
     return nothing
 end
@@ -302,8 +302,8 @@ end
             ws_ctx = Friedman.ExecutionContext(; cwd = dir, data_root = dir, agent_id = "mux-session", seed = UInt64(8200))
             Friedman.save_handle(fixture_ts_data(), "mux_ts.jld2"; ctx = ws_ctx)
 
-            in_pipe = Base.BufferStream()
-            out_pipe = Base.BufferStream()
+            in_pipe = TestLockedStream()
+            out_pipe = TestLockedStream()
             server_task = Threads.@spawn begin
                 try
                     Friedman.with_execution_context(ws_ctx) do
