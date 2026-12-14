@@ -87,7 +87,7 @@ function _rp_json_mat(raw, field::String)::Matrix{Float64}
     return M
 end
 
-function _rp_find_col(names::Vector{String}, sel::String, field::String)::Int
+function _rp_find_col(names::Vector{String}, sel::AbstractString, field::String)::Int
     idx = findfirst(==(sel), names)
     idx !== nothing && return idx
     p = tryparse(Int, strip(sel))
@@ -296,8 +296,15 @@ function _handle_marginal_effects(params::Dict{Symbol,Any}, ctx::ExecutionContex
     obj = load_handle(params[:handle]; ctx = ctx)
     cl = params[:conf_level]
     at_dict = if params[:at] !== nothing
-        params[:at] isa AbstractDict || _rp_err("usage/invalid-type", "Parameter '--at' must be a JSON object mapping variable names to values."; field = "at")
-        Dict{String,Float64}(string(k) => Float64(v) for (k, v) in pairs(params[:at]))
+        params[:at] isa AbstractDict || _rp_err("usage/invalid-type", "Parameter '--at' must be a JSON object mapping variable names or 1-based indices to values."; field = "at")
+        vnames = hasproperty(obj, :varnames) ? String[String(v) for v in getproperty(obj, :varnames)] : String[]
+        d_int = Dict{Int,Float64}()
+        for (k, v) in pairs(params[:at])
+            ks = string(k)
+            idx = isempty(vnames) ? (let p = tryparse(Int, strip(ks)); p === nothing ? _rp_err("usage/invalid-type", "Key '$(ks)' in '--at' must be a 1-based column index."; field = "at") : p end) : _rp_find_col(vnames, ks, "at")
+            d_int[idx] = Float64(v)
+        end
+        d_int
     else
         nothing
     end

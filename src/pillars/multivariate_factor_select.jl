@@ -318,6 +318,12 @@ function _handle_sel_vecm_rank(params::Dict{Symbol,Any}, ctx::ExecutionContext)
         significance = params[:significance], deterministic = string(params[:deterministic]))
 end
 
+function _mvf_cell_float(x)::Float64
+    x isa Real && return Float64(x)
+    v = tryparse(Float64, strip(string(x)))
+    return v === nothing ? NaN : v
+end
+
 function _handle_sel_pvar_lags(params::Dict{Symbol,Any}, ctx::ExecutionContext)
     pd = _mvf_panel(params, ctx)
     sel = MEM.select_pvar_lags(pd, params[:max_lags]; dependent_vars = params[:dependent_vars])
@@ -326,10 +332,10 @@ function _handle_sel_pvar_lags(params::Dict{Symbol,Any}, ctx::ExecutionContext)
     rows_view = (
         name = "criteria",
         columns = (
-            lags = Int[Int(tbl[i, 1]) for i in 1:nr],
-            bic = Float64[Float64(tbl[i, 2]) for i in 1:nr],
-            aic = Float64[Float64(tbl[i, 3]) for i in 1:nr],
-            hqic = Float64[Float64(tbl[i, 4]) for i in 1:nr],
+            lags = Int[Int(round(_mvf_cell_float(tbl[i, 1]))) for i in 1:nr],
+            bic = Float64[_mvf_cell_float(tbl[i, 2]) for i in 1:nr],
+            aic = Float64[_mvf_cell_float(tbl[i, 3]) for i in 1:nr],
+            hqic = Float64[_mvf_cell_float(tbl[i, 4]) for i in 1:nr],
         ),
     )
     best_view = (

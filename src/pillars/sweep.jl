@@ -334,7 +334,7 @@ function _sw_eval_op_point(
 end
 
 function _sw_broker_shard_op(
-    op_str::String, base_p::Dict{String,Any}, pnames::Vector{String}, pts::Vector{Vector{Any}},
+    op_str::AbstractString, base_p::Dict{String,Any}, pnames::Vector{String}, pts::Vector{Vector{Any}},
     metrics::Vector{String}, ctx::ExecutionContext,
 )::Union{Nothing,Vector{Any}}
     eff_sock = get(ctx.env, "FRDC_SOCKET", nothing)
@@ -385,7 +385,7 @@ function _sw_run_general_op(
     params::Dict{Symbol,Any}, pnames::Vector{String}, pts::Vector{Vector{Any}},
     metrics::Vector{String}, done_cnt::Threads.Atomic{Int}, ctx::ExecutionContext,
 )::Vector{Any}
-    op_str = strip(String(params[:op]))
+    op_str = String(strip(String(params[:op])))
     spec = get_op(op_str)
     spec === nothing && _sw_err("usage/unknown-op", "Unknown sweep target operation '$(op_str)'.", "op"; got = op_str)
     pillar_enabled(spec.pillar, ctx.pillar_mask) || _sw_err("usage/pillar-denied", "Operation '$(op_str)' belongs to disabled pillar '$(spec.pillar)'.", "op"; got = op_str)

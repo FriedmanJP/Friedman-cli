@@ -28,7 +28,7 @@ function _rc_reg!(
     return nothing
 end
 
-function _rc_find_col(names::Vector{String}, sel::String, field::String)::Int
+function _rc_find_col(names::Vector{String}, sel::AbstractString, field::String)::Int
     idx = findfirst(==(sel), names)
     idx !== nothing && return idx
     p = tryparse(Int, strip(sel))

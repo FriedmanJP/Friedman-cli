@@ -64,7 +64,7 @@ function _tu_load_vec_dates(params::Dict{Symbol,Any}, ctx::ExecutionContext; wan
     return (y, dts)
 end
 
-function _tu_find_col(names::Vector{String}, sel::String, field::String)::Int
+function _tu_find_col(names::Vector{String}, sel::AbstractString, field::String)::Int
     idx = findfirst(==(sel), names)
     idx !== nothing && return idx
     p = tryparse(Int, strip(sel))
@@ -179,7 +179,7 @@ function _handle_unit_root_summary(params::Dict{Symbol,Any}, ctx::ExecutionConte
 end
 
 _handle_stationarity_summary(params::Dict{Symbol,Any}, ctx::ExecutionContext) =
-    MEM.stationarity_summary(load_handle(params[:handle]; ctx = ctx))
+    MEM.stationarity_summary(_load_source_object(params[:handle], ctx))
 
 function _handle_johansen(params::Dict{Symbol,Any}, ctx::ExecutionContext)
     mat, _ = load_matrix_input(params[:data]; ctx = ctx, cols = params[:cols])
