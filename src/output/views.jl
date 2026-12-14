@@ -695,19 +695,19 @@ function _all_tables_for(obj)::Vector{_TableView}
         return _TableView[(name = "result", columns = NamedTuple{Tuple(syms)}(Tuple(vecs)))]
     end
 
-    if obj isa AbstractVector{<:MEM.LPModel}
-        sh_col, h_col, v_col, b_col, se_col = Int[], Int[], String[], Float64[], Float64[]
+    if obj isa AbstractVector{<:MEM.LPModel} && !isempty(obj)
+        cnames = propertynames(Tables.columns(obj[1]))
+        sh_col = Int[]
+        acc = Dict{Symbol,Vector{Any}}(c => Any[] for c in cnames)
         for (si, m) in enumerate(obj)
-            B_arr, se_arr, vns = _safe_getprop(m, :B, nothing), _safe_getprop(m, :se, nothing), _safe_getprop(m, :varnames, String[])
-            B_arr isa AbstractMatrix || continue
-            nv_b, nh_b = size(B_arr)
-            has_se = se_arr isa AbstractMatrix && size(se_arr) == (nv_b, nh_b)
-            for h in 1:nh_b, v in 1:nv_b
-                push!(sh_col, si); push!(h_col, h - 1); push!(v_col, v <= length(vns) ? String(vns[v]) : "var_$(v)")
-                push!(b_col, Float64(B_arr[v, h])); push!(se_col, has_se ? Float64(se_arr[v, h]) : NaN)
+            cols = Tables.columns(m)
+            n_m = isempty(cnames) ? 0 : length(getproperty(cols, cnames[1]))
+            append!(sh_col, fill(Int(_safe_getprop(m, :shock_var, si)), n_m))
+            for c in cnames
+                append!(acc[c], getproperty(cols, c))
             end
         end
-        isempty(sh_col) || return _TableView[(name = "lp_cholesky", columns = (shock = sh_col, horizon = h_col, variable = v_col, response = b_col, std_error = se_col))]
+        isempty(sh_col) || return _TableView[(name = "lp_cholesky", columns = NamedTuple{(:shock, cnames...)}((sh_col, (_sanitize_column_vec(acc[c]) for c in cnames)...)))]
     end
 
     if obj isa AbstractVector

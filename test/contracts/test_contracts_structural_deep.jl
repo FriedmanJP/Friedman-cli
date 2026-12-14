@@ -428,5 +428,123 @@ const _SD2_MEM = MacroEconometricModels
             ), ctx)
             @test env_sw4.status == "ok" && env_sw4.tables[1].nrows_total == 2
         end
+
+        @testset "5. Model Average, LP Policy Causal Effects, Observe/Priors Resolution & Multi-Block Shock Paths" begin
+            # structural.policy.model-average: compare-svar + average (members vector, single handle, wrong handle, missing)
+            @test Friedman.execute_op("structural.policy.model-average", Dict{String,Any}(
+                "action" => "compare-svar", "handle" => "rbc.jld2",
+                "observables" => ["Y"], "lags" => 2, "horizon" => 6,
+            ), ctx).status == "ok"
+            @test Friedman.execute_op("structural.policy.model-average", Dict{String,Any}(
+                "action" => "compare-svar", "handle" => "rbc_sol.jld2",
+                "lags" => 2, "horizon" => 6,
+            ), ctx).status == "ok"
+            @test Friedman.execute_op("structural.policy.model-average", Dict{String,Any}(
+                "action" => "compare-svar",
+            ), ctx).error.code == "usage/missing-required"
+
+            ce_news = _SD2_MEM.policy_news_matrix(econ_rbc, :ε_a, [:Y => :Y], [:K => :K]; H = 4)
+            mb1 = _SD2_MEM.ModelBankMember("m1", [:ρ], reshape([0.9, 0.92], 2, 1), [-10.0, -9.8], -10.5, [ce_news, ce_news], 0.35, ce_news.H, nothing)
+            mb2 = _SD2_MEM.ModelBankMember("m2", [:ρ], reshape([0.88, 0.94], 2, 1), [-11.0, -10.5], -11.5, [ce_news, ce_news], 0.30, ce_news.H, nothing)
+            Friedman.save_handle(mb1, "mb1.jld2"; ctx = ctx)
+            Friedman.save_handle(mb2, "mb2.jld2"; ctx = ctx)
+            @test Friedman.execute_op("structural.policy.model-average", Dict{String,Any}(
+                "action" => "average", "members" => ["mb1.jld2", "mb2.jld2"], "n_pool" => 4,
+            ), ctx).status == "ok"
+            @test Friedman.execute_op("structural.policy.model-average", Dict{String,Any}(
+                "action" => "average", "handle" => "mb1.jld2", "n_pool" => 2,
+            ), ctx).status == "ok"
+            @test Friedman.execute_op("structural.policy.model-average", Dict{String,Any}(
+                "action" => "average", "members" => ["rbc_y.jld2"],
+            ), ctx).error.code == "spec/wrong-handle-type"
+            @test Friedman.execute_op("structural.policy.model-average", Dict{String,Any}(
+                "action" => "average", "handle" => "rbc_y.jld2",
+            ), ctx).error.code == "spec/wrong-handle-type"
+            @test Friedman.execute_op("structural.policy.model-average", Dict{String,Any}(
+                "action" => "average",
+            ), ctx).error.code == "usage/missing-required"
+
+            # structural.policy.causal-effects on LPModel & StructuralLP
+            lp_d = _SD2_MEM.TimeSeriesData(randn(Random.Xoshiro(77), 60, 2); varnames = ["y1", "y2"])
+            Friedman.save_handle(lp_d, "lp_d2.jld2"; ctx = ctx)
+            @test Friedman.execute_op("estimate.multivariate.lp", Dict{String,Any}(
+                "data" => "lp_d2.jld2", "shock" => "y1", "horizons" => 3, "lags" => 1,
+            ), ctx; save = "lp_m2.jld2").status == "ok"
+            @test Friedman.execute_op("structural.policy.causal-effects", Dict{String,Any}(
+                "handle" => "lp_m2.jld2", "outcomes" => ["y2"], "instruments" => ["y1"], "horizon" => 3, "n_draws" => 10,
+            ), ctx).status == "ok"
+            @test Friedman.execute_op("estimate.multivariate.structural-lp", Dict{String,Any}(
+                "data" => "lp_d2.jld2", "horizons" => 3, "lags" => 1, "var_lags" => 1, "n_boot" => 10,
+            ), ctx; save = "slp_m2.jld2").status == "ok"
+            @test Friedman.execute_op("structural.policy.causal-effects", Dict{String,Any}(
+                "handle" => "slp_m2.jld2", "policy_shocks" => ["1"], "outcomes" => ["y2"], "instruments" => ["y1"], "horizon" => 3, "n_draws" => 10,
+            ), ctx).status == "ok"
+
+            # structural_analysis.jl _sa_resolve_observation / _sa_resolve_priors / _sa_load_json_file / _sa_unwrap_typed
+            obs_json = "{\"observables\":[\"Y\"],\"measurement_error\":[0.01]}"
+            obs_file = joinpath(dir, "obs_sa.json")
+            write(obs_file, obs_json)
+            obs_jl = joinpath(dir, "obs_sa.jl")
+            write(obs_jl, "om = @observe begin\n    Y_obs = Y + 0.01\nend\n")
+            pr_json = "{\"rho\":{\"dist\":\"Beta\",\"params\":[2.0,2.0]}}"
+            pr_file = joinpath(dir, "pr_sa.json")
+            write(pr_file, pr_json)
+            pr_jl = joinpath(dir, "pr_sa.jl")
+            write(pr_jl, "pr = @priors begin\n    ρ ~ Beta(2.0, 2.0)\nend\n")
+            pr_rbc_json = "{\"ρ\":{\"dist\":\"Beta\",\"params\":[2.0,2.0]}}"
+            pr_rbc_file = joinpath(dir, "pr_rbc.json")
+            write(pr_rbc_file, pr_rbc_json)
+            obs_obj = Friedman.build_observation_from_json(Dict{String,Any}("observables" => ["Y"], "measurement_error" => [0.01]))
+            pr_obj = Friedman.build_priors_from_json(Dict{String,Any}("ρ" => Dict{String,Any}("dist" => "Beta", "params" => [2.0, 2.0])))
+            Friedman.save_handle(obs_obj, "obs_sa.jld2"; ctx = ctx)
+            Friedman.save_handle(pr_obj, "pr_sa.jld2"; ctx = ctx)
+
+            for (obs_arg, pr_arg) in (
+                (obs_json, pr_rbc_json),
+                ("obs_sa.json", "pr_rbc.json"),
+                ("obs_sa.jld2", "pr_sa.jld2"),
+                ("Y", "pr_sa.jl"),
+            )
+                @test Friedman.execute_op("structural.likelihood", Dict{String,Any}(
+                    "handle" => "rbc.jld2", "method" => "kalman-gradient",
+                    "data" => "rbc_y.jld2", "observe" => obs_arg, "priors" => pr_arg, "solver" => "perturbation",
+                ), ctx).status == "ok"
+            end
+            @test Friedman._sa_unwrap_typed(Dict(:a => obs_obj), _SD2_MEM.ObservationModel, "ObservationModel", "observe") === obs_obj
+            @test_throws Friedman.FrdcError Friedman._sa_unwrap_typed(Dict(:a => 1), _SD2_MEM.ObservationModel, "ObservationModel", "observe")
+            @test_throws Friedman.FrdcError Friedman._sa_load_json_file("missing_sa.json", ctx, "observe")
+            bad_json = joinpath(dir, "bad_sa.json")
+            write(bad_json, "{invalid")
+            @test_throws Friedman.FrdcError Friedman._sa_load_json_file("bad_sa.json", ctx, "observe")
+            @test_throws Friedman.FrdcError Friedman._sa_resolve_observation("{bad", ["Y"], ctx)
+            @test_throws Friedman.FrdcError Friedman._sa_resolve_observation("rbc_y.jld2", ["Y"], ctx)
+            @test_throws Friedman.FrdcError Friedman._sa_resolve_priors("{bad", ctx)
+            @test_throws Friedman.FrdcError Friedman._sa_resolve_priors("rbc_y.jld2", ctx)
+
+            # structural_solve.jl: multi-block Economy shock-path collection, --spec-file, EconomySteadyState unwrap, shock errors
+            @test Friedman.execute_op("structural.preset", Dict{String,Any}(
+                "name" => "one_asset_hank", "overrides" => Dict("n_a" => 12, "n_e" => 2),
+            ), ctx; save = "h1_mb.jld2").status == "ok"
+            h1_econ = Friedman.load_handle("h1_mb.jld2"; ctx = ctx)
+            sp_mb = Friedman._ss_parse_shock_path(nothing, h1_econ, nothing, 1.0, 5)
+            @test size(sp_mb, 1) == 5 && sp_mb[1, 1] == 1.0
+            @test_throws Friedman.FrdcError Friedman._ss_parse_shock_path("bad_scalar", h1_econ, nothing, 1.0, 5)
+            @test_throws Friedman.FrdcError Friedman._ss_parse_shock_path(nothing, h1_econ, "999", 1.0, 5)
+            @test_throws Friedman.FrdcError Friedman._ss_parse_shock_path(nothing, h1_econ, "nonexistent_shock", 1.0, 5)
+            @test Friedman._ss_parse_shock_id("2") == 2 && Friedman._ss_parse_shock_id("eps") === :eps
+
+            @test Friedman._ss_load_economy("rbc_ss.jld2", ctx, "structural.solve") isa _SD2_MEM.Economy
+            @test_throws Friedman.FrdcError Friedman._ss_load_economy("rbc_y.jld2", ctx, "structural.solve")
+            spec_f = joinpath(dir, "slv_opts.json")
+            write(spec_f, "{\"order\":1}")
+            @test Friedman._ss_load_json_dict(nothing, "slv_opts.json", ctx, "solver_opts")["order"] == 1
+            @test_throws Friedman.FrdcError Friedman._ss_load_json_dict(nothing, "missing_slv.json", ctx, "solver_opts")
+            @test_throws Friedman.FrdcError Friedman._ss_load_json_dict(nothing, "bad_sa.json", ctx, "solver_opts")
+
+            # structural_empirical.jl: _se_extract_scout_loglik non-Bayesian fallback (loglik field + kalman fallback)
+            prob_obj = Friedman.load_handle("prob.jld2"; ctx = ctx)
+            @test Friedman._se_extract_scout_loglik((loglik = -12.34,), prob_obj) == -12.34
+            @test isfinite(Friedman._se_extract_scout_loglik((other = 1,), prob_obj))
+        end
     end
 end

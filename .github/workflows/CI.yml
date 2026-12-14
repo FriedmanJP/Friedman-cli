@@ -136,9 +136,15 @@ jobs:
           - os: windows-latest
             arch: x64
             version: "1.13"
-            suite: contracts-windows
+            suite: contracts-windows-core
             coverage: false
-            test_args: "--contracts --jobs=2"
+            test_args: "--jobs=2 contracts/test_contracts_data_math_io contracts/test_contracts_data_math_io_full contracts/test_contracts_timeseries contracts/test_contracts_timeseries_full contracts/test_jobs_sweep_distributed contracts/test_contracts_multivariate contracts/test_contracts_multivariate_est_full contracts/test_contracts_multivariate_id_post_full"
+          - os: windows-latest
+            arch: x64
+            version: "1.13"
+            suite: contracts-windows-deep
+            coverage: false
+            test_args: "--jobs=2 contracts/test_contracts_regression_teststat contracts/test_contracts_regression_full contracts/test_contracts_teststat_full contracts/test_contracts_post_est_and_diag_edges contracts/test_contracts_structural_dag contracts/test_contracts_structural_v21 contracts/test_contracts_structural_full contracts/test_contracts_structural_deep"
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
 

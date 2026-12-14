@@ -123,7 +123,9 @@ end
             _mvef_ok("estimate.multivariate.doubly-robust-lp", Dict{String,Any}("data" => "var2.jld2", "treatment" => "treat.jld2", "covariates" => "covs.jld2", "horizons" => 3, "lags" => 1), ctx)
             _mvef_err("estimate.multivariate.propensity-lp", Dict{String,Any}("data" => "var2.jld2", "treatment" => "treat.jld2", "covariates" => "covs.jld2", "trimming" => [0.8, 0.2]), ctx, "usage/invalid-type")
             _mvef_ok("estimate.multivariate.structural-lp", Dict{String,Any}("data" => "var2.jld2", "horizons" => 3, "lags" => 1, "var_lags" => 1, "n_boot" => 15), ctx)
-            _mvef_ok("estimate.multivariate.lp-cholesky", Dict{String,Any}("data" => "var2.jld2", "horizons" => 3, "lags" => 1), ctx)
+            env_lpc = _mvef_ok("estimate.multivariate.lp-cholesky", Dict{String,Any}("data" => "var2.jld2", "horizons" => 3, "lags" => 1), ctx)
+            @test !isempty(env_lpc.tables) && env_lpc.tables[1].name == "lp_cholesky" &&
+                  hasproperty(env_lpc.tables[1].columns, :shock) && hasproperty(env_lpc.tables[1].columns, :std_error)
             _mvef_ok("estimate.multivariate.lp-gmm", Dict{String,Any}("data" => "var2.jld2", "shock" => "1", "horizons" => 3, "lags" => 1), ctx)
             _mvef_ok("estimate.multivariate.lp-multi", Dict{String,Any}("data" => "var3.jld2", "shocks" => ["y1", "y2"], "horizons" => 3, "lags" => 1), ctx)
         end

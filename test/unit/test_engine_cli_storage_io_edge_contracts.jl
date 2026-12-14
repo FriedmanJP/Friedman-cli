@@ -77,11 +77,26 @@ using Friedman
             ec, out = Friedman.dispatch(["serve", "--mcp", "--pillars", "core"]; ctx = ctx_m, stdin_io = mcp_in)
             @test ec == 0 && occursin("\"result\"", out)
 
-            ec_b, out_b = Friedman.dispatch(["data", "example", "--list", "--budget-wall-ms", "5000"]; ctx = ctx_m)
+            # Warm up data.example before measuring wall-clock budget under coverage instrumentation
+            @test Friedman.dispatch(["data", "example", "--list"]; ctx = ctx_m)[1] == 0
+            ec_b, out_b = Friedman.dispatch(["data", "example", "--list", "--budget-wall-ms", "60000"]; ctx = ctx_m)
             @test ec_b == 0 && occursin("\"status\":\"ok\"", out_b)
 
             ec_err, out_err = Friedman.dispatch(["-x"]; ctx = ctx_m)
             @test ec_err == 2 && occursin("usage/short-flag-unsupported", out_err)
+
+            # Top-level Friedman.main & julia_main entrypoints + worker arg errors
+            @test Friedman.main(["--version"]) == Cint(0)
+            @test Friedman.main(["-x"]) == Cint(2)
+            @test Friedman.main(["__worker"]) == Cint(6)
+            @test Friedman.main(["__worker", "--pipe=/nonexistent_frdc_worker_pipe_xyz"]) == Cint(6)
+            saved_args = copy(ARGS)
+            try
+                empty!(ARGS); push!(ARGS, "--version")
+                @test Friedman.julia_main() == Cint(0)
+            finally
+                empty!(ARGS); append!(ARGS, saved_args)
+            end
         end
     end
 
@@ -330,6 +345,39 @@ using Friedman
                 rtask = Threads.@spawn Friedman.serve_daemon(; socket = sock_rss, idle_seconds = 2, soft_rss_mb = 1, hard_rss_mb = 1)
                 @test timedwait(() -> istaskdone(rtask), 5.0; pollint = 0.05) == :ok
                 wait(rtask)
+
+                # core_handle serve + daemon.start / status / stop / restart & helpers
+                env_srv = Friedman.execute_op("serve", Dict{String,Any}("mcp" => true, "mode" => "all", "pillars" => "core"), ctx)
+                @test env_srv.status == "ok"
+                sock_ops = joinpath(dir, "ops.sock")
+                @test Friedman._daemon_socket_connectable(sock_ops) === false
+                @test Friedman._posix_pid_alive(Int(getpid())) === true
+                @test Friedman._posix_pid_alive(0) === false
+                env_st0 = Friedman.execute_op("daemon.status", Dict{String,Any}("socket" => sock_ops), ctx)
+                @test env_st0.status == "ok" && env_st0.tables[1].columns[:value][1] !== nothing
+
+                t_start = Threads.@spawn Friedman.execute_op("daemon.start", Dict{String,Any}(
+                    "socket" => sock_ops, "idle_seconds" => 10, "soft_rss_mb" => 0, "hard_rss_mb" => 0,
+                ), ctx)
+                @test timedwait(() -> Friedman._daemon_socket_connectable(sock_ops), 8.0; pollint = 0.05) == :ok
+                env_st1 = Friedman.execute_op("daemon.status", Dict{String,Any}("socket" => sock_ops), ctx)
+                @test env_st1.status == "ok"
+                env_stp = Friedman.execute_op("daemon.stop", Dict{String,Any}("socket" => sock_ops), ctx)
+                @test env_stp.status == "ok"
+                @test timedwait(() -> istaskdone(t_start), 8.0; pollint = 0.05) == :ok
+                @test fetch(t_start).status == "ok"
+                Friedman._wait_for_daemon_exit(sock_ops, nothing; timeout_s = 0.2, poll_s = 0.02)
+
+                sock_rst = joinpath(dir, "rst.sock")
+                t_r1 = Threads.@spawn Friedman.serve_daemon(; socket = sock_rst, idle_seconds = 10, soft_rss_mb = 0, hard_rss_mb = 0)
+                @test timedwait(() -> Friedman._daemon_socket_connectable(sock_rst), 8.0; pollint = 0.05) == :ok
+                t_rst = Threads.@spawn Friedman.execute_op("daemon.restart", Dict{String,Any}(
+                    "socket" => sock_rst, "idle_seconds" => 1, "soft_rss_mb" => 1, "hard_rss_mb" => 1,
+                ), ctx)
+                @test timedwait(() -> istaskdone(t_r1), 8.0; pollint = 0.05) == :ok
+                wait(t_r1)
+                @test timedwait(() -> istaskdone(t_rst), 8.0; pollint = 0.05) == :ok
+                @test fetch(t_rst).status == "ok"
             end
         end
     end
@@ -360,10 +408,16 @@ using Friedman
             Friedman.write_json_value(io4, env_small; precision = 4)
             @test occursin("\"repro_manifest\"", String(take!(io4)))
 
-            # Views: Economy, NamedTuple aggregate, Dict of equal-length vectors, scalar, unknown-view
+            # Views: Economy (incl. parameters/variables/shocks), NamedTuple steady-state aggregate, Dict, scalar, unknown-view
             ew = MEM.Presets.woodford_2003()
             vw_e = Friedman.extract_tables(ew)
             @test length(vw_e) >= 2
+            erbc = fixture_rbc_economy()
+            vw_rbc = Friedman._views_for_economy(erbc.blocks[1])
+            @test any(v -> v.name == "parameters", vw_rbc) && any(v -> v.name == "variables", vw_rbc) && any(v -> v.name == "shocks", vw_rbc)
+            nt_ss = (aggregates = (Y = 1.0, K = 10.0), prices = Dict(:r => 0.04))
+            vw_ss = Friedman._views_for_steady_state(nt_ss)
+            @test any(v -> v.name == "aggregates", vw_ss) && any(v -> v.name == "prices", vw_ss)
             vw_d = Friedman.extract_tables(Dict("a" => [1, 2], "b" => [3, 4]))
             @test length(vw_d) == 1 && length(vw_d[1].columns[:a]) == 2
             vw_s = Friedman.extract_tables(42.5)
