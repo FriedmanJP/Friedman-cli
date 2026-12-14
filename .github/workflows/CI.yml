@@ -164,8 +164,11 @@ jobs:
         shell: bash
         run: echo "JULIA_OBJCACHE=0" >> "$GITHUB_ENV"
 
-      # Keep default include-matrix: true so concurrent matrix shards never collide on cache keys.
+      # Scope cache keys explicitly by matrix identity (omitting long test_args to stay under the 512-char cache key limit).
       - uses: julia-actions/cache@d10a6fd8f31b12404a54613ebad242900567f2b9 # v2
+        with:
+          cache-name: julia-cache;workflow=CI;job=unit-and-contracts;os=${{ matrix.os }};arch=${{ matrix.arch }};v=${{ matrix.version }};suite=${{ matrix.suite }}
+          include-matrix: false
 
       - name: Install dependencies
         shell: bash
