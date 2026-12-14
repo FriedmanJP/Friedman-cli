@@ -1857,7 +1857,7 @@ static char *ow_build_envelope_v2_error_str(
     yyjson_mut_doc_set_root(doc, root);
 
     const char *cli_v = (ow->pack && ow->pack->cli_version) ? ow->pack->cli_version : "2.0.0";
-    const char *mems_v = (ow->pack && ow->pack->mems_version) ? ow->pack->mems_version : "2.1.0";
+    const char *mems_v = (ow->pack && ow->pack->mems_version) ? ow->pack->mems_version : "2.1.1";
     const char *jl_v = (ow->pack && ow->pack->julia_version) ? ow->pack->julia_version : "1.13";
 
     yyjson_mut_obj_add_int(doc, root, "schema_version", 2);

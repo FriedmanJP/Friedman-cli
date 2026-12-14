@@ -369,7 +369,8 @@ static inline void frdc_compute_pool_plan(
         gc_overridden = 1;
     }
 
-    int default_t_def = (req_threads > 0) ? req_threads : frdc_hw_clamp_int(c_cores, 1, 4);
+    int max_auto_t = (profile == FRDC_PROFILE_LARGE && c_cores >= 64 && eff_ram_mb >= 196608ULL) ? 8 : 4;
+    int default_t_def = (req_threads > 0) ? req_threads : frdc_hw_clamp_int(c_cores, 1, max_auto_t);
     int default_t_int = 1;
 
     for (int i = 0; i < FRDC_OW_MAX_WORKERS; i++) {

@@ -348,7 +348,7 @@ int frdc_pack_load(const char *path, frdc_pack_t *out) {
     yyjson_val *v_mcp = yyjson_obj_get(root, "mcp_protocol_version");
 
     out->cli_version = (v_cli && yyjson_is_str(v_cli)) ? yyjson_get_str(v_cli) : "2.0.0";
-    out->mems_version = (v_mems && yyjson_is_str(v_mems)) ? yyjson_get_str(v_mems) : "2.1.0";
+    out->mems_version = (v_mems && yyjson_is_str(v_mems)) ? yyjson_get_str(v_mems) : "2.1.1";
     out->julia_version = (v_jl && yyjson_is_str(v_jl)) ? yyjson_get_str(v_jl) : "1.13";
     out->mcp_protocol_version =
         (v_mcp && yyjson_is_str(v_mcp)) ? yyjson_get_str(v_mcp) : "2024-11-05";
@@ -1151,7 +1151,7 @@ static yyjson_mut_val *build_envelope_meta(
     double elapsed_ms)
 {
     const char *cli_v = (pack && pack->cli_version) ? pack->cli_version : "2.0.0";
-    const char *mems_v = (pack && pack->mems_version) ? pack->mems_version : "2.1.0";
+    const char *mems_v = (pack && pack->mems_version) ? pack->mems_version : "2.1.1";
     const char *jl_v = (pack && pack->julia_version) ? pack->julia_version : "1.13";
     if (elapsed_ms < 0.0) elapsed_ms = 0.0;
 

@@ -195,7 +195,7 @@ end
 """
     build_solver(name::AbstractString, opts::AbstractDict=Dict{String,Any}()) -> MEM.AbstractSolver
 
-Construct one of the 16 exported `MacroEconometricModels` v2.1.0 structural
+Construct one of the 16 exported `MacroEconometricModels` v2.1.1 structural
 solvers with strict option validation.
 """
 function build_solver(name::AbstractString, opts::AbstractDict = Dict{String,Any}())::MEM.AbstractSolver
@@ -277,7 +277,7 @@ end
 """
     build_estimator(name::AbstractString, opts::AbstractDict=Dict{String,Any}()) -> MEM.AbstractEstimator
 
-Construct one of the 10 exported `MacroEconometricModels` v2.1.0 structural
+Construct one of the 10 exported `MacroEconometricModels` v2.1.1 structural
 estimators, honoring `HMC` / `NUTS` (`burnin`), `SMC` (`n_smc`), `SMC2`
 (`n_smc`, `n_particles`), and `DSGEVAR` (`n_particles`).
 """
@@ -328,7 +328,7 @@ end
 """
     build_nonlinear_filter(name::AbstractString, opts::AbstractDict=Dict{String,Any}())
 
-Construct one of the 4 exported `MacroEconometricModels` v2.1.0 nonlinear DSGE
+Construct one of the 4 exported `MacroEconometricModels` v2.1.1 nonlinear DSGE
 likelihood filters (`InversionFilter`, `QuadraticKalmanFilter`,
 `CubicKalmanFilter`, `TemperedParticleFilter`) with strict option validation.
 """

@@ -88,7 +88,7 @@ Under default `--format json`, stdout emits **strictly one RFC-8259 JSON object*
   "op": "estimate.multivariate.var",
   "meta": {
     "cli_version": "2.0.0",
-    "mems_version": "2.1.0",
+    "mems_version": "2.1.1",
     "julia_version": "1.13.0",
     "request_id": "req-1",
     "elapsed_ms": 14.2,
@@ -101,7 +101,7 @@ Under default `--format json`, stdout emits **strictly one RFC-8259 JSON object*
       "rng_type": "Xoshiro",
       "n_threads": 4,
       "blas_threads": 1,
-      "package_version": "2.1.0"
+      "package_version": "2.1.1"
     }
   },
   "tables": [
@@ -188,7 +188,7 @@ Every command exits with one of seven stable integer status classes:
 | `env/oom-killed` | `6` | `false` | Overwatch `T4` victim kill terminated a heavy L3 worker to protect host RAM (innocent L1/L2 siblings auto-requeue once); reduce draws/grids or run `--scout` first |
 | `env/budget-exceeded` | `6` | `false` | Invocation or cumulative per-`agent_id` `--budget-wall-ms` or `--budget-ram-mb` cap exceeded; raise budget or use `--scout` / smaller grid |
 | `env/broker-restarted` | `6` | `true` | Overwatch NDJSON WAL startup replay reconciled an orphaned queued/running async job from a prior crashed broker; re-submit the job cleanly |
-| `env/distributed-unsupported` | `6` | `false` | `--parallel distributed` requested when `MacroEconometricModelsDistributedExt` is unavailable (e.g. MEMs `2.1.0`); use `--parallel threads` or upgrade MEMs to `2.1.1+` |
+| `env/distributed-unsupported` | `6` | `false` | `--parallel distributed` requested when `MacroEconometricModelsDistributedExt` or Julia's `Distributed` stdlib is unavailable; pass `--parallel threads` |
 
 ### Complete 1:1 `MacroEconometricModels.MacroModelError` Mapping
 

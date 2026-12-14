@@ -199,9 +199,9 @@ function _lint_src_for_retired_upstream(rel::String, raw::String)::Vector{String
     return hits
 end
 
-@testset "Law C1: Upstream MacroEconometricModels v2.1.0 Parity Lint" begin
-    @testset "1.1 MacroEconometricModels pinned version == 2.1.0" begin
-        @test pkgversion(_MEM) == v"2.1.0"
+@testset "Law C1: Upstream MacroEconometricModels v2.1.1 Parity Lint" begin
+    @testset "1.1 MacroEconometricModels pinned version == 2.1.1" begin
+        @test pkgversion(_MEM) == v"2.1.1"
     end
 
     @testset "1.2 All 8 MacroModelError subtypes explicitly mapped in Friedman.map_exception" begin

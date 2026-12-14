@@ -88,7 +88,7 @@ function _v21_assert_tri_report_parity(handle_ref::String, obj, ctx::Friedman.Ex
     return nothing
 end
 
-@testset "Contracts & Oracles: Structural Macro v2.1.0 End-to-End Suites" begin
+@testset "Contracts & Oracles: Structural Macro v2.1.1 End-to-End Suites" begin
     mktempdir() do dir
         ctx = Friedman.ExecutionContext(;
             cwd = dir,

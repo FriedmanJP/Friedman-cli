@@ -373,13 +373,9 @@ end
             env = Dict{String,String}("FRDC_WORKER_MEM_BUDGET_MB" => "4096"),
             unsafe_allow_heavy = true,
         )
-        if Base.get_extension(MacroEconometricModels, :MacroEconometricModelsDistributedExt) === nothing
-            err_ext = try Friedman.resolve_parallel_mode(:distributed, 2, big_budget_ctx); nothing catch ex; ex end
-            @test err_ext isa Friedman.FrdcError && err_ext.code == "env/distributed-unsupported" && err_ext.exit_code == 6
-        else
-            r_dist = Friedman.resolve_parallel_mode(:distributed, 2, big_budget_ctx)
-            @test r_dist.mode === :distributed && r_dist.workers == 2 && r_dist.mems_ext_available === true
-        end
+        r_dist = Friedman.resolve_parallel_mode(:distributed, 2, big_budget_ctx)
+        @test r_dist.mode === :distributed && r_dist.workers == 2 && r_dist.mems_ext_available === true
+        @test Base.get_extension(MacroEconometricModels, :MacroEconometricModelsDistributedExt) !== nothing
     end
 
     @testset "5. Live Overwatch Async Job Lifecycle & WAL Replay" begin

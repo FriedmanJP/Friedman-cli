@@ -4,7 +4,7 @@ All notable changes to Friedman-cli (`frdc`) are documented in this file.
 
 ## [2.0.0] - 2026-12-13
 
-Clean-slate agent-native econometric runtime targeting `MacroEconometricModels.jl` `v2.1.0` and Julia `1.13+`.
+Clean-slate agent-native econometric runtime targeting `MacroEconometricModels.jl` `v2.1.1` and Julia `1.13+`.
 
 ### Architecture & Capabilities
 - **11-Pillar Verb-First Command Surface (`401` Operations)**: Canonical long-only `--kebab-case` grammar (`--params` Draft 2020-12 JSON Schema input) mirroring `MacroEconometricModels.jl` across all 11 pillars (`core`, `math`, `data`, `timeseries`, `multivariate`, `regression`, `teststat`, `structural`, `io`, `reporting`, `plotting`) plus `control`, with static per-op resource metadata (`cost_class`, `base_mem_mb`, `pure_compute`), multi-handle `handle.compare`, and pure generic handle-based post-estimation (`irf` including `--from deterministic_ss|stochastic_ss` and `--sss-method`, `fevd`, `hd`, `forecast`, `nowcast`, `predict`, `residuals`, `report`, `plot` including `--var-labels`).

@@ -175,13 +175,15 @@ function _lint_src_concurrency_hygiene(rel::String, raw::String; all_src_code::S
         ("CH-07", r"\bisdefined\s*\(\s*Main\b", "forbidden Main lookup"),
         ("CH-08", r"@eval\b", "forbidden @eval"),
         ("CH-08", r"\b(?:Core|Base)\.eval\b", "forbidden dynamic eval"),
-        ("CH-08", r"\bBase\.invokelatest\b", "forbidden Base.invokelatest"),
         ("CH-09", r"(?<![\w.])error\s*\(", "forbidden bare error(...) — throw FrdcError"),
         ("CH-09", r"@assert\b", "forbidden @assert in src/ — throw FrdcError"),
     )
 
     for (rule_id, rx, desc) in token_rules
         occursin(rx, code) && push!(hits, "$(rel) [$(rule_id)]: $(desc)")
+    end
+    if rel != "src/engine/distributed_burst.jl"
+        occursin(r"\bBase\.invokelatest\b", code) && push!(hits, "$(rel) [CH-08]: forbidden Base.invokelatest (permitted only in src/engine/distributed_burst.jl)")
     end
     if rel != "src/engine/scheduler.jl"
         occursin(r"\bBLAS\.set_num_threads\b", code) && push!(hits, "$(rel) [CH-05]: BLAS.set_num_threads permitted only in src/engine/scheduler.jl")

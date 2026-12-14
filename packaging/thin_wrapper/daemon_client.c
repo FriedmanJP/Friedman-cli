@@ -1304,7 +1304,7 @@ static void ipc_emit_job_accepted_envelope(const frdc_ipc_frame_t *reply) {
         yyjson_mut_obj_add_str(doc, meta, "detail", "full");
         yyjson_mut_obj_add_real(doc, meta, "elapsed_ms", 0.0);
         yyjson_mut_obj_add_str(doc, meta, "julia_version", "1.13");
-        yyjson_mut_obj_add_str(doc, meta, "mems_version", "2.1.0");
+        yyjson_mut_obj_add_str(doc, meta, "mems_version", "2.1.1");
         yyjson_mut_obj_add_str(doc, meta, "request_id", "overwatch");
         yyjson_mut_obj_add_int(doc, meta, "seed", 42);
         yyjson_mut_obj_add_str(doc, meta, "table_layout", "columnar");

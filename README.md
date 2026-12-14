@@ -5,7 +5,7 @@
 [![codecov](https://codecov.io/gh/FriedmanJP/Friedman-cli/graph/badge.svg)](https://app.codecov.io/gh/FriedmanJP/Friedman-cli)
 [![License: GPL v3](https://img.shields.io/badge/License-GPLv3-blue.svg)](https://www.gnu.org/licenses/gpl-3.0)
 
-`frdc` (**v2.0.0**) is an agent-native econometric runtime for [MacroEconometricModels.jl](https://github.com/FriedmanJP/MacroEconometricModels.jl) (`=2.1.0`, Julia `1.13+`). It exposes **401 canonical operations** across **11 econometric pillars plus control** through a pure-C99 thin frontend and Zero-GC Overwatch supervisor (`bin/frdc`), an elastic pool of concurrent Julia workers (`frdc-engine`), durable async jobs (`frdc job`), native parameter sweeps (`frdc sweep`), single-shot parallel JSON DAG pipelines (`frdc run`), and a multiplexed pillar-scoped MCP server (`frdc serve --mcp`).
+`frdc` (**v2.0.0**) is an agent-native econometric runtime for [MacroEconometricModels.jl](https://github.com/FriedmanJP/MacroEconometricModels.jl) (`=2.1.1`, Julia `1.13+`). It exposes **401 canonical operations** across **11 econometric pillars plus control** through a pure-C99 thin frontend and Zero-GC Overwatch supervisor (`bin/frdc`), an elastic pool of concurrent Julia workers (`frdc-engine`), durable async jobs (`frdc job`), native parameter sweeps (`frdc sweep`), single-shot parallel JSON DAG pipelines (`frdc run`), and a multiplexed pillar-scoped MCP server (`frdc serve --mcp`).
 
 Full documentation lives at [api.friedman.jp/Friedman-cli/stable/](https://api.friedman.jp/Friedman-cli/stable/).
 

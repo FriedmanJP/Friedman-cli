@@ -1,6 +1,6 @@
 # [Friedman-cli (`frdc`)](@id home)
 
-`Friedman-cli` (`frdc` **v2.0.0**) is an agent-native econometric runtime built directly on [MacroEconometricModels.jl](https://github.com/FriedmanJP/MacroEconometricModels.jl) (`=2.1.0`) and Julia `1.13+`. Every estimation, diagnostic test, structural macro solver, parameter sweep, policy counterfactual, publication report, and headless visualization is exposed through a deterministic machine interface with zero global mutable state.
+`Friedman-cli` (`frdc` **v2.0.0**) is an agent-native econometric runtime built directly on [MacroEconometricModels.jl](https://github.com/FriedmanJP/MacroEconometricModels.jl) (`=2.1.1`) and Julia `1.13+`. Every estimation, diagnostic test, structural macro solver, parameter sweep, policy counterfactual, publication report, and headless visualization is exposed through a deterministic machine interface with zero global mutable state.
 
 ---
 

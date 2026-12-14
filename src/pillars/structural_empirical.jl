@@ -396,7 +396,7 @@ function _se_extract_scout_loglik(res, prob::MEM.EstimationProblem)::Float64
 end
 
 function _handle_structural_estimate(params::Dict{Symbol,Any}, ctx::ExecutionContext)
-    resolve_parallel_mode(params[:parallel], params[:dist_workers], ctx)
+    par_info = resolve_parallel_mode(params[:parallel], params[:dist_workers], ctx)
     resume_theta = if params[:resume_from] !== nothing && !isempty(strip(String(params[:resume_from])))
         rf = strip(String(params[:resume_from]))
         startswith(rf, "\$") || resolve_confined_path(split(rf, "#")[1], ctx)
@@ -457,7 +457,17 @@ function _handle_structural_estimate(params::Dict{Symbol,Any}, ctx::ExecutionCon
                        (params[:block_strategy] !== nothing) || (params[:fixed_blocks] !== nothing)
     ctx.progress_cb !== nothing && try ctx.progress_cb(0, 1, is_scout ? "scout started" : "estimation started") catch; end
     t0 = time_ns()
-    res = use_bayes_direct ? _se_run_estimate_dsge_bayes(prob, est, params, ctx) : MEM.estimate(prob, est; rng = ctx.rng)
+    dist_ok = par_info.mode === :distributed && !use_bayes_direct &&
+              (est isa Union{MEM.RWMH,MEM.HMC,MEM.NUTS,MEM.SMC,MEM.SMC2})
+    res = if dist_ok
+        with_distributed_burst(par_info.workers, ctx) do pids
+            MEM.estimate(prob, est; rng = ctx.rng, parallel = :distributed, workers = pids)
+        end
+    elseif use_bayes_direct
+        _se_run_estimate_dsge_bayes(prob, est, params, ctx)
+    else
+        MEM.estimate(prob, est; rng = ctx.rng)
+    end
     dt_ms = Float64(time_ns() - t0) / 1.0e6
     arts = ArtifactPayload[]
     ckpt_to = params[:checkpoint_to]

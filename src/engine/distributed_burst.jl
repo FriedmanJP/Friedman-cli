@@ -6,6 +6,8 @@
 
 const _DISTRIBUTED_UUID = Base.UUID("8ba89e20-285c-5b6f-9357-94700520ee1b")
 const _DISTRIBUTED_PKGID = Base.PkgId(_DISTRIBUTED_UUID, "Distributed")
+const _MEMS_UUID = Base.UUID("14a6ec33-bcac-448e-845f-2fb6769698f1")
+const _MEMS_PKGID = Base.PkgId(_MEMS_UUID, "MacroEconometricModels")
 const _DIST_MIN_HOST_RAM_MB = 32768.0
 const _DIST_PER_WORKER_MB = 750.0
 
@@ -178,12 +180,6 @@ function resolve_parallel_mode(
     return (mode = :distributed, workers = eff_workers, mems_ext_available = true)
 end
 
-function _call_in_fresh_world(fn::Function)
-    t = Task(fn)
-    schedule(t)
-    return fetch(t)
-end
-
 """
     serve_dist_worker() -> Int
 
@@ -192,11 +188,8 @@ starts a Julia distributed worker loop serving the parent burst coordinator.
 """
 function serve_dist_worker()::Int
     dist_mod = _load_distributed_module()
-    _call_in_fresh_world() do
-        start_fn = getproperty(dist_mod, :start_worker)
-        start_fn()
-        return nothing
-    end
+    start_fn = getproperty(dist_mod, :start_worker)
+    Base.invokelatest(start_fn)
     return 0
 end
 
@@ -216,27 +209,26 @@ function with_distributed_burst(
     info = resolve_parallel_mode(:distributed, dist_workers, ctx)
     dist_mod = _load_distributed_module()
     eff_flags = isempty(exeflags) ?
-        String["--threads=1", "--project=$(Base.active_project())"] :
+        String["--startup-file=no", "--threads=1", "--project=$(Base.active_project())"] :
         copy(exeflags)
     worker_env = Pair{String,String}[
         "OPENBLAS_NUM_THREADS" => "1",
         "JULIA_NUM_THREADS" => "1",
         "JULIA_OBJCACHE" => "0",
     ]
-    pids = _call_in_fresh_world() do
-        add_fn = getproperty(dist_mod, :addprocs)
-        return Int[Int(p) for p in add_fn(info.workers; exeflags = eff_flags, env = worker_env)]
-    end
+    add_fn = getproperty(dist_mod, :addprocs)
+    pids = Int[Int(p) for p in Base.invokelatest(add_fn, info.workers; exeflags = eff_flags, env = worker_env)]
     try
-        return applicable(f, pids) ? f(pids) : f()
+        rc_fn = getproperty(dist_mod, :remotecall_fetch)
+        for pid in pids
+            Base.invokelatest(rc_fn, Base.require, pid, _MEMS_PKGID)
+        end
+        return applicable(f, pids) ? Base.invokelatest(f, pids) : Base.invokelatest(f)
     finally
         if !isempty(pids)
             try
-                _call_in_fresh_world() do
-                    rm_fn = getproperty(dist_mod, :rmprocs)
-                    rm_fn(pids)
-                    return nothing
-                end
+                rm_fn = getproperty(dist_mod, :rmprocs)
+                Base.invokelatest(rm_fn, pids)
             catch
             end
         end

@@ -1,6 +1,6 @@
 # [Structural Macro & DSL](@id structural-dsl)
 
-Pillar 8 (`structural`, bitmask `0x0080`, **34 operations**) wraps the complete `MacroEconometricModels v2.1.0` structural macroeconomics suite: representative-agent DSGE, Epstein–Zin macro-finance, sticky/dispersed information and general-equilibrium rational inattention (GE-RI), DMP/SAM search-and-matching labor markets, sovereign default, heterogeneous-agent economies (HANK, HANK-RI, HANK-SAM, Huggett, Krusell–Smith, Khan–Thomas, OLG, continuous-time HJB–KFE), Bayesian & moment-based structural estimation with nonlinear DSGE filters, and policy counterfactuals.
+Pillar 8 (`structural`, bitmask `0x0080`, **34 operations**) wraps the complete `MacroEconometricModels v2.1.1` structural macroeconomics suite: representative-agent DSGE, Epstein–Zin macro-finance, sticky/dispersed information and general-equilibrium rational inattention (GE-RI), DMP/SAM search-and-matching labor markets, sovereign default, heterogeneous-agent economies (HANK, HANK-RI, HANK-SAM, Huggett, Krusell–Smith, Khan–Thomas, OLG, continuous-time HJB–KFE), Bayesian & moment-based structural estimation with nonlinear DSGE filters, and policy counterfactuals.
 
 Models can be specified in two fully supported, zero-`eval` modes:
 
@@ -202,7 +202,7 @@ Moment-specified priors (`NormalMS`, `BetaMS`, `GammaMS`, `InvGamma1MS`, `InvGam
 - **Optional Overwatch-Budgeted `Distributed` L3 Burst (`--parallel`, `--dist-workers`)**:
   - Supported on `structural.estimate`, `structural.sovereign-moments`, and `structural.asset-pricing` via `--parallel auto|threads|distributed` (default `auto`) and `--dist-workers N`.
   - `Distributed` is **excluded from `Project.toml` `[deps]`** and stays completely unloaded under `auto` and `threads` (zero cold-start or small-host RAM penalty).
-  - Under `--parallel distributed`, `check_distributed_budget` enforces host CPU and RAM caps (requiring `>= 32 GiB` host RAM or sufficient `FRDC_WORKER_MEM_BUDGET_MB`, otherwise throwing `usage/resource-limit-exceeded` with exit `2` unless `--unsafe-allow-heavy` is set), dynamically loads `Distributed`, and checks for `MacroEconometricModelsDistributedExt` — emitting `env/distributed-unsupported` (exit `6`) on MEMs `2.1.0` and executing across `frdc-engine __dist-worker` processes when MEMs `2.1.1+` is installed.
+  - Under `--parallel distributed`, `check_distributed_budget` enforces host CPU and RAM caps (requiring `>= 32 GiB` host RAM or sufficient `FRDC_WORKER_MEM_BUDGET_MB`, otherwise throwing `usage/resource-limit-exceeded` with exit `2` unless `--unsafe-allow-heavy` is set), dynamically loads `Distributed`, activates `MacroEconometricModelsDistributedExt` (MEMs `2.1.1+`), and executes `RWMH`/`HMC`/`NUTS`/`SMC`/`SMC2` across spawned multi-process workers via `with_distributed_burst` (or emits `env/distributed-unsupported` with exit `6` if unavailable).
 
 ```bash
 # 1. Fast scout pilot + checkpoint before production estimation
