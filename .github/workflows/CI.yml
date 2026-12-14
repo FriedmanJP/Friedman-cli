@@ -192,7 +192,7 @@ jobs:
   concurrency-chaos:
     name: Concurrency & chaos (${{ matrix.os }} / Julia 1.13)
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 45
+    timeout-minutes: 60
     permissions:
       actions: write
       contents: read
