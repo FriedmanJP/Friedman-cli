@@ -376,6 +376,12 @@ end
         r_dist = Friedman.resolve_parallel_mode(:distributed, 2, big_budget_ctx)
         @test r_dist.mode === :distributed && r_dist.workers == 2 && r_dist.mems_ext_available === true
         @test Base.get_extension(MacroEconometricModels, :MacroEconometricModelsDistributedExt) !== nothing
+
+        # Live 1-worker Distributed burst round-trip + deterministic worker teardown
+        burst_n = Friedman.with_distributed_burst(1, big_budget_ctx) do pids
+            return length(pids)
+        end
+        @test burst_n == 1
     end
 
     @testset "5. Live Overwatch Async Job Lifecycle & WAL Replay" begin

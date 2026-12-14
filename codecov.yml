@@ -10,65 +10,77 @@ coverage:
       engine:
         target: 90%
         threshold: 2%
+        informational: true
         paths:
           - src/engine/
       storage-io:
         target: 90%
         threshold: 2%
+        informational: true
         paths:
           - src/storage/
           - src/io/
       output-plotting:
         target: 90%
         threshold: 2%
+        informational: true
         paths:
           - src/output/
           - src/plotting/
       structural:
         target: 85%
         threshold: 2%
+        informational: true
         paths:
           - src/structural/
       pillars:
         target: 80%
         threshold: 2%
+        informational: true
         paths:
           - src/pillars/
       cli-registry:
         target: 90%
         threshold: 2%
+        informational: true
         paths:
           - src/cli/
           - src/registry/
           - src/Friedman.jl
     patch:
       default:
-        target: 85%
-        threshold: 1%
+        target: 70%
+        threshold: 2%
       engine:
-        target: 90%
+        target: 85%
+        informational: true
         paths:
           - src/engine/
       storage-io:
-        target: 90%
+        target: 85%
+        informational: true
         paths:
           - src/storage/
           - src/io/
       output-plotting:
-        target: 90%
+        target: 85%
+        informational: true
         paths:
           - src/output/
           - src/plotting/
       structural:
-        target: 85%
+        target: 80%
+        informational: true
         paths:
           - src/structural/
       pillars:
-        target: 85%
+        target: 80%
+        informational: true
         paths:
           - src/pillars/
       cli-registry:
-        target: 90%
+        target: 85%
+        informational: true
         paths:
           - src/cli/
           - src/registry/

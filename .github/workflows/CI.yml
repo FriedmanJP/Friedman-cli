@@ -219,10 +219,32 @@ jobs:
         env:
           OPENBLAS_NUM_THREADS: "1"
         run: |
-          julia --project=. --check-bounds=yes -e '
-            using Pkg
-            Pkg.test(; julia_args=["--check-bounds=yes"], test_args=["--concurrency", "--jobs=1", "--worker-threads=4"])
-          '
+          if [ "${{ matrix.os }}" = "ubuntu-latest" ]; then
+            julia --project=. --check-bounds=yes -e '
+              using Pkg
+              Pkg.test(; coverage=true, julia_args=["--check-bounds=yes"], test_args=["--concurrency", "--jobs=1", "--worker-threads=4"])
+            '
+          else
+            julia --project=. --check-bounds=yes -e '
+              using Pkg
+              Pkg.test(; coverage=false, julia_args=["--check-bounds=yes"], test_args=["--concurrency", "--jobs=1", "--worker-threads=4"])
+            '
+          fi
+
+      - name: Process coverage
+        if: matrix.os == 'ubuntu-latest'
+        uses: julia-actions/julia-processcoverage@03114f09f119417c3242a9fb6e0b722676aedf38 # v1
+        with:
+          directories: src
+
+      - name: Upload coverage to Codecov
+        if: matrix.os == 'ubuntu-latest'
+        uses: codecov/codecov-action@0fb7174895f61a3b6b78fc075e0cd60383518dac # v5
+        with:
+          token: ${{ secrets.CODECOV_TOKEN }}
+          files: lcov.info
+          name: concurrency-chaos
+          fail_ci_if_error: true
 
   docs-check:
     name: Docs lint & strict build (Julia 1.13 / ubuntu-latest)
