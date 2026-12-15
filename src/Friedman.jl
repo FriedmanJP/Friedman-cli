@@ -50,6 +50,9 @@ public IPCFrame, write_frame, read_frame
 public daemon_socket_path, serve_daemon, daemon_ping, daemon_request, daemon_stop
 public serve_worker
 public build_mcp_tools, serve_mcp
+public MCP_BOOTSTRAP_INSTRUCTIONS, DOC_RESOURCE_SPECS, SKILL_BUNDLE_FILES
+public list_doc_resources, list_doc_resource_templates, read_doc_resource
+public skill_bundle_files, read_skill_file, install_skill_bundle
 public PILLAR_ORDER, PILLAR_BITS, PILLAR_ALL_MASK, parse_pillar_mask, mask_to_pillars, pillar_enabled
 public ParamSpec, OpSpec, op_json_schema, coerce_and_validate_params
 public register_op!, get_op, get_op_by_path, list_ops, search_ops, clear_registry!
@@ -112,6 +115,7 @@ include("engine/dag.jl")
 include("engine/ipc.jl")
 include("engine/daemon.jl")
 include("engine/worker.jl")
+include("engine/embedded_docs.jl")
 include("engine/mcp.jl")
 
 # 8. Structural Macro v2 zero-eval DSL sandbox, CompiledEconomy IR cache, Presets & declarative builders

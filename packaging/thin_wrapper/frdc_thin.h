@@ -146,10 +146,13 @@ typedef struct {
     yyjson_val *ops;
     yyjson_val *mcp_control;
     yyjson_val *mcp_pillars;
+    yyjson_val *mcp_resources;
+    yyjson_val *skill_bundle;
     const char *cli_version;
     const char *mems_version;
     const char *julia_version;
     const char *mcp_protocol_version;
+    const char *mcp_instructions;
 } frdc_pack_t;
 
 typedef struct {

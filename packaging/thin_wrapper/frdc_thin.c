@@ -346,12 +346,18 @@ int frdc_pack_load(const char *path, frdc_pack_t *out) {
     yyjson_val *v_mems = yyjson_obj_get(root, "mems_version");
     yyjson_val *v_jl = yyjson_obj_get(root, "julia_version");
     yyjson_val *v_mcp = yyjson_obj_get(root, "mcp_protocol_version");
+    yyjson_val *v_res = yyjson_obj_get(root, "mcp_resources");
+    yyjson_val *v_skill = yyjson_obj_get(root, "skill_bundle");
+    yyjson_val *v_inst = yyjson_obj_get(root, "mcp_instructions");
 
     out->cli_version = (v_cli && yyjson_is_str(v_cli)) ? yyjson_get_str(v_cli) : "2.0.0";
     out->mems_version = (v_mems && yyjson_is_str(v_mems)) ? yyjson_get_str(v_mems) : "2.1.1";
     out->julia_version = (v_jl && yyjson_is_str(v_jl)) ? yyjson_get_str(v_jl) : "1.13";
     out->mcp_protocol_version =
         (v_mcp && yyjson_is_str(v_mcp)) ? yyjson_get_str(v_mcp) : "2024-11-05";
+    out->mcp_resources = (v_res && yyjson_is_arr(v_res)) ? v_res : NULL;
+    out->skill_bundle = (v_skill && yyjson_is_obj(v_skill)) ? v_skill : NULL;
+    out->mcp_instructions = (v_inst && yyjson_is_str(v_inst)) ? yyjson_get_str(v_inst) : NULL;
 
     return 0;
 }
@@ -1179,7 +1185,7 @@ static void write_mut_doc_stdout(yyjson_mut_doc *doc) {
     }
 }
 
-void frdc_emit_error_envelope(
+static void emit_error_envelope_ex(
     const frdc_pack_t *pack,
     const char *op,
     const char *code,
@@ -1190,6 +1196,11 @@ void frdc_emit_error_envelope(
     const char *expected,
     const char *got,
     const char *fix_hint,
+    const char *schema_ref,
+    const char *patch_op,
+    const char *patch_path,
+    int patch_has_bool_val,
+    int patch_bool_val,
     double elapsed_ms)
 {
     yyjson_mut_doc *doc = yyjson_mut_doc_new(NULL);
@@ -1218,10 +1229,43 @@ void frdc_emit_error_envelope(
     if (expected && expected[0] != '\0') yyjson_mut_obj_add_str(doc, err, "expected", expected);
     if (got && got[0] != '\0') yyjson_mut_obj_add_str(doc, err, "got", got);
     if (fix_hint && fix_hint[0] != '\0') yyjson_mut_obj_add_str(doc, err, "fix_hint", fix_hint);
+    if (patch_op && patch_op[0] != '\0' && patch_path && patch_path[0] != '\0') {
+        yyjson_mut_val *patches = yyjson_mut_arr(doc);
+        yyjson_mut_val *po = yyjson_mut_obj(doc);
+        yyjson_mut_obj_add_str(doc, po, "op", patch_op);
+        yyjson_mut_obj_add_str(doc, po, "path", patch_path);
+        if (patch_has_bool_val) {
+            yyjson_mut_obj_add_bool(doc, po, "value", patch_bool_val != 0);
+        }
+        yyjson_mut_arr_append(patches, po);
+        yyjson_mut_obj_add_val(doc, err, "suggested_patch", patches);
+    }
+    if (schema_ref && schema_ref[0] != '\0') {
+        yyjson_mut_obj_add_str(doc, err, "schema_ref", schema_ref);
+    }
 
     yyjson_mut_obj_add_val(doc, root, "error", err);
     write_mut_doc_stdout(doc);
     yyjson_mut_doc_free(doc);
+}
+
+void frdc_emit_error_envelope(
+    const frdc_pack_t *pack,
+    const char *op,
+    const char *code,
+    int exit_code,
+    int retryable,
+    const char *message,
+    const char *field,
+    const char *expected,
+    const char *got,
+    const char *fix_hint,
+    double elapsed_ms)
+{
+    emit_error_envelope_ex(
+        pack, op, code, exit_code, retryable,
+        message, field, expected, got, fix_hint,
+        NULL, NULL, NULL, 0, 0, elapsed_ms);
 }
 
 static void emit_version_envelope(const frdc_pack_t *pack, int text_mode, double elapsed_ms) {
@@ -1604,6 +1648,7 @@ static int is_known_bool_flag(const char *flag) {
         strcmp(flag, "--version") == 0 ||
         strcmp(flag, "--warranty") == 0 ||
         strcmp(flag, "--conditions") == 0 ||
+        strcmp(flag, "--force") == 0 ||
         strcmp(flag, "--mcp") == 0 ||
         strcmp(flag, "--no-mcp") == 0) {
         return 1;
@@ -3142,6 +3187,926 @@ static int handle_job_cli(
 }
 
 /* -------------------------------------------------------------------------
+ * Zero-Julia C99 fast-path for `frdc skill print` & `frdc skill install`
+ * ------------------------------------------------------------------------- */
+
+static int skill_path_join(char *out, size_t cap, const char *a, const char *b) {
+    if (!out || cap < 2U || !a || !b) return -1;
+#ifdef _WIN32
+    const char sep = '\\';
+#else
+    const char sep = '/';
+#endif
+    size_t alen = strlen(a);
+    size_t blen = strlen(b);
+    while (alen > 1U && (a[alen - 1U] == '/' || a[alen - 1U] == '\\')) {
+#ifdef _WIN32
+        if (alen == 3U && isalpha((unsigned char)a[0]) && a[1] == ':') break;
+#endif
+        alen--;
+    }
+    while (blen > 0U && (b[0] == '/' || b[0] == '\\')) {
+        b++;
+        blen--;
+    }
+    int need_sep = (alen > 0U && blen > 0U && a[alen - 1U] != '/' && a[alen - 1U] != '\\') ? 1 : 0;
+    if (alen + (size_t)need_sep + blen + 1U > cap) return -1;
+    if (alen > 0U) memcpy(out, a, alen);
+    size_t pos = alen;
+    if (need_sep) out[pos++] = sep;
+    for (size_t i = 0U; i < blen; i++) {
+#ifdef _WIN32
+        out[pos++] = (b[i] == '/') ? '\\' : b[i];
+#else
+        out[pos++] = b[i];
+#endif
+    }
+    out[pos] = '\0';
+    return 0;
+}
+
+static int skill_rel_path_safe(const char *rel) {
+    if (!rel || rel[0] == '\0') return 0;
+    if (rel[0] == '/' || rel[0] == '\\') return 0;
+    const char *p = rel;
+    while (*p != '\0') {
+        const char *seg_start = p;
+        while (*p != '\0' && *p != '/') {
+            if (*p == '\\' || *p == ':') return 0;
+            p++;
+        }
+        size_t slen = (size_t)(p - seg_start);
+        if (slen == 0U) return 0;
+        if (slen == 1U && seg_start[0] == '.') return 0;
+        if (slen == 2U && seg_start[0] == '.' && seg_start[1] == '.') return 0;
+        if (*p == '/') {
+            p++;
+            if (*p == '\0') return 0;
+        }
+    }
+    return 1;
+}
+
+static int skill_mkdir_p(const char *dir_path) {
+    if (!dir_path || dir_path[0] == '\0') return -1;
+    size_t len = strlen(dir_path);
+    if (len >= FRDC_PATH_MAX) return -1;
+    char tmp[FRDC_PATH_MAX];
+    memcpy(tmp, dir_path, len + 1U);
+
+#ifdef _WIN32
+    for (size_t i = 0U; i < len; i++) {
+        if (tmp[i] == '/') tmp[i] = '\\';
+    }
+    while (len > 1U && tmp[len - 1U] == '\\') {
+        if (len == 3U && isalpha((unsigned char)tmp[0]) && tmp[1] == ':') break;
+        tmp[--len] = '\0';
+    }
+    size_t start = 0U;
+    if (len >= 3U && isalpha((unsigned char)tmp[0]) && tmp[1] == ':' && tmp[2] == '\\') {
+        start = 3U;
+    } else if (len >= 2U && tmp[0] == '\\' && tmp[1] == '\\') {
+        start = 2U;
+        while (start < len && tmp[start] != '\\') start++;
+        if (start < len) start++;
+        while (start < len && tmp[start] != '\\') start++;
+        if (start < len) start++;
+    } else if (tmp[0] == '\\') {
+        start = 1U;
+    }
+
+    wchar_t wtmp[FRDC_PATH_MAX];
+    for (size_t i = start; i <= len; i++) {
+        if (tmp[i] == '\\' || tmp[i] == '\0') {
+            char saved = tmp[i];
+            tmp[i] = '\0';
+            if (tmp[0] != '\0') {
+                if (MultiByteToWideChar(CP_UTF8, 0, tmp, -1, wtmp, (int)FRDC_PATH_MAX) <= 0) {
+                    return -1;
+                }
+                DWORD cur_attrs = GetFileAttributesW(wtmp);
+                if (cur_attrs == INVALID_FILE_ATTRIBUTES ||
+                    (cur_attrs & FILE_ATTRIBUTE_DIRECTORY) == 0UL) {
+                    if (!CreateDirectoryW(wtmp, NULL)) {
+                        DWORD err = GetLastError();
+                        if (err != ERROR_ALREADY_EXISTS) return -1;
+                    }
+                }
+            }
+            tmp[i] = saved;
+        }
+    }
+    if (MultiByteToWideChar(CP_UTF8, 0, tmp, -1, wtmp, (int)FRDC_PATH_MAX) <= 0) return -1;
+    DWORD attrs = GetFileAttributesW(wtmp);
+    return (attrs != INVALID_FILE_ATTRIBUTES && (attrs & FILE_ATTRIBUTE_DIRECTORY) != 0UL) ? 0 : -1;
+#else
+    while (len > 1U && tmp[len - 1U] == '/') {
+        tmp[--len] = '\0';
+    }
+    for (size_t i = 1U; i <= len; i++) {
+        if (tmp[i] == '/' || tmp[i] == '\0') {
+            char saved = tmp[i];
+            tmp[i] = '\0';
+            if (tmp[0] != '\0') {
+                struct stat cur_st;
+                memset(&cur_st, 0, sizeof(cur_st));
+                if (!(stat(tmp, &cur_st) == 0 && S_ISDIR(cur_st.st_mode))) {
+                    if (mkdir(tmp, 0755) != 0 && errno != EEXIST) {
+                        return -1;
+                    }
+                }
+            }
+            tmp[i] = saved;
+        }
+    }
+    struct stat st;
+    memset(&st, 0, sizeof(st));
+    return (stat(tmp, &st) == 0 && S_ISDIR(st.st_mode)) ? 0 : -1;
+#endif
+}
+
+static int skill_write_file(const char *path, const char *data, size_t len) {
+    if (!path || path[0] == '\0') return -1;
+#ifdef _WIN32
+    wchar_t wpath[FRDC_PATH_MAX];
+    if (MultiByteToWideChar(CP_UTF8, 0, path, -1, wpath, (int)FRDC_PATH_MAX) <= 0) return -1;
+    HANDLE h = CreateFileW(
+        wpath, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+    if (h == INVALID_HANDLE_VALUE) return -1;
+    size_t sent = 0U;
+    while (sent < len) {
+        DWORD chunk = (len - sent > 65536U) ? 65536U : (DWORD)(len - sent);
+        DWORD written = 0UL;
+        if (!WriteFile(h, data + sent, chunk, &written, NULL) || written == 0UL) {
+            CloseHandle(h);
+            return -1;
+        }
+        sent += (size_t)written;
+    }
+    CloseHandle(h);
+    return 0;
+#else
+    FILE *fp = fopen(path, "wb");
+    if (!fp) return -1;
+    if (len > 0U && fwrite(data, 1U, len, fp) != len) {
+        (void)fclose(fp);
+        return -1;
+    }
+    return (fclose(fp) == 0) ? 0 : -1;
+#endif
+}
+
+#ifndef _WIN32
+static int skill_norm_posix(const char *abs_in, char *out, size_t cap) {
+    if (!abs_in || abs_in[0] != '/' || !out || cap < 2U) return -1;
+    const char *seg_ptr[512];
+    size_t seg_len[512];
+    size_t depth = 0U;
+
+    const char *p = abs_in;
+    while (*p != '\0') {
+        while (*p == '/') p++;
+        if (*p == '\0') break;
+        const char *end = p;
+        while (*end != '\0' && *end != '/') end++;
+        size_t slen = (size_t)(end - p);
+        if (slen == 1U && p[0] == '.') {
+            /* skip */
+        } else if (slen == 2U && p[0] == '.' && p[1] == '.') {
+            if (depth > 0U) depth--;
+        } else {
+            if (depth >= 512U) return -1;
+            seg_ptr[depth] = p;
+            seg_len[depth] = slen;
+            depth++;
+        }
+        p = end;
+    }
+
+    if (depth == 0U) {
+        out[0] = '/';
+        out[1] = '\0';
+        return 0;
+    }
+    size_t w = 0U;
+    for (size_t i = 0U; i < depth; i++) {
+        if (w + 1U + seg_len[i] >= cap) return -1;
+        out[w++] = '/';
+        memcpy(out + w, seg_ptr[i], seg_len[i]);
+        w += seg_len[i];
+    }
+    out[w] = '\0';
+    return 0;
+}
+
+static int skill_make_abs_norm_posix(const char *raw, char *out, size_t cap) {
+    if (!raw || raw[0] == '\0' || !out || cap < 2U) return -1;
+    char joined[FRDC_PATH_MAX];
+    if (raw[0] == '/') {
+        size_t rlen = strlen(raw);
+        if (rlen >= sizeof(joined)) return -1;
+        memcpy(joined, raw, rlen + 1U);
+    } else {
+        char cwd[FRDC_PATH_MAX];
+        if (!getcwd(cwd, sizeof(cwd))) return -1;
+        if (skill_path_join(joined, sizeof(joined), cwd, raw) != 0) return -1;
+    }
+    return skill_norm_posix(joined, out, cap);
+}
+#endif
+
+static int skill_canonicalize_path(const char *raw, char *out, size_t cap) {
+    if (!raw || raw[0] == '\0' || !out || cap < 2U) return -1;
+#ifdef _WIN32
+    wchar_t wraw[FRDC_PATH_MAX];
+    wchar_t wfull[FRDC_PATH_MAX];
+    if (MultiByteToWideChar(CP_UTF8, 0, raw, -1, wraw, (int)FRDC_PATH_MAX) <= 0) return -1;
+    DWORD flen = GetFullPathNameW(wraw, (DWORD)FRDC_PATH_MAX, wfull, NULL);
+    if (flen == 0UL || flen >= (DWORD)FRDC_PATH_MAX) return -1;
+    int ulen = WideCharToMultiByte(CP_UTF8, 0, wfull, -1, out, (int)cap, NULL, NULL);
+    if (ulen <= 0) return -1;
+    size_t olen = strlen(out);
+    while (olen > 1U && out[olen - 1U] == '\\') {
+        if (olen == 3U && isalpha((unsigned char)out[0]) && out[1] == ':') break;
+        out[--olen] = '\0';
+    }
+    return 0;
+#else
+    char norm[FRDC_PATH_MAX];
+    if (skill_make_abs_norm_posix(raw, norm, sizeof(norm)) != 0) return -1;
+    size_t cur_len = strlen(norm);
+    if (cur_len >= FRDC_PATH_MAX) return -1;
+
+    char cur[FRDC_PATH_MAX];
+    memcpy(cur, norm, cur_len + 1U);
+
+    size_t tail_off[512];
+    size_t tail_len[512];
+    size_t ntail = 0U;
+
+    for (;;) {
+        char *rp = realpath(cur, NULL);
+        if (rp) {
+            size_t rlen = strlen(rp);
+            if (rlen >= cap) {
+                free(rp);
+                return -1;
+            }
+            memcpy(out, rp, rlen + 1U);
+            free(rp);
+            size_t w = rlen;
+            for (size_t k = ntail; k > 0U; k--) {
+                size_t toff = tail_off[k - 1U];
+                size_t tlen = tail_len[k - 1U];
+                int need_slash = (w > 0U && out[w - 1U] != '/') ? 1 : 0;
+                if (w + (size_t)need_slash + tlen >= cap) return -1;
+                if (need_slash) out[w++] = '/';
+                memcpy(out + w, norm + toff, tlen);
+                w += tlen;
+                out[w] = '\0';
+            }
+            return 0;
+        }
+        if (cur_len <= 1U) break;
+        size_t slash_idx = cur_len - 1U;
+        while (slash_idx > 0U && cur[slash_idx] != '/') slash_idx--;
+        size_t seg_start = slash_idx + 1U;
+        size_t seg_l = cur_len - seg_start;
+        if (ntail >= 512U) return -1;
+        tail_off[ntail] = seg_start;
+        tail_len[ntail] = seg_l;
+        ntail++;
+        cur_len = (slash_idx == 0U) ? 1U : slash_idx;
+        cur[cur_len] = '\0';
+    }
+    return -1;
+#endif
+}
+
+static int skill_path_within_root(const char *target, const char *root) {
+    if (!target || !root || root[0] == '\0') return 0;
+    size_t tlen = strlen(target);
+    size_t rlen = strlen(root);
+    if (tlen < rlen) return 0;
+#ifdef _WIN32
+    for (size_t i = 0U; i < rlen; i++) {
+        if (tolower((unsigned char)target[i]) != tolower((unsigned char)root[i])) return 0;
+    }
+    if (tlen == rlen) return 1;
+    if (root[rlen - 1U] == '\\') return 1;
+    return (target[rlen] == '\\') ? 1 : 0;
+#else
+    if (memcmp(target, root, rlen) != 0) return 0;
+    if (tlen == rlen) return 1;
+    if (root[rlen - 1U] == '/') return 1;
+    return (target[rlen] == '/') ? 1 : 0;
+#endif
+}
+
+static int skill_resolve_target_dir(
+    const char *raw_target,
+    char *out,
+    size_t cap,
+    int *denied_out,
+    char *root_out,
+    size_t root_cap)
+{
+    if (denied_out) *denied_out = 0;
+    if (root_out && root_cap > 0U) root_out[0] = '\0';
+    if (!raw_target || raw_target[0] == '\0' || !out || cap < 2U) return -1;
+
+    const char *env_root = getenv("FRDC_DATA_ROOT");
+    char trimmed_root[FRDC_PATH_MAX];
+    trimmed_root[0] = '\0';
+    if (env_root) {
+        const char *s = env_root;
+        while (*s == ' ' || *s == '\t' || *s == '\r' || *s == '\n') s++;
+        size_t slen = strlen(s);
+        while (slen > 0U && (s[slen - 1U] == ' ' || s[slen - 1U] == '\t' ||
+                             s[slen - 1U] == '\r' || s[slen - 1U] == '\n')) {
+            slen--;
+        }
+        if (slen > 0U && slen < sizeof(trimmed_root)) {
+            memcpy(trimmed_root, s, slen);
+            trimmed_root[slen] = '\0';
+        }
+    }
+
+    if (trimmed_root[0] != '\0') {
+        char root_real[FRDC_PATH_MAX];
+        char target_real[FRDC_PATH_MAX];
+        if (skill_canonicalize_path(trimmed_root, root_real, sizeof(root_real)) != 0 ||
+            skill_canonicalize_path(raw_target, target_real, sizeof(target_real)) != 0) {
+            return -1;
+        }
+        if (!skill_path_within_root(target_real, root_real)) {
+            if (denied_out) *denied_out = 1;
+            if (root_out && root_cap > 0U) {
+                size_t rn = strlen(trimmed_root);
+                if (rn >= root_cap) rn = root_cap - 1U;
+                memcpy(root_out, trimmed_root, rn);
+                root_out[rn] = '\0';
+            }
+            return -1;
+        }
+        size_t trlen = strlen(target_real);
+        if (trlen >= cap) return -1;
+        memcpy(out, target_real, trlen + 1U);
+        return 0;
+    }
+
+#ifdef _WIN32
+    return skill_canonicalize_path(raw_target, out, cap);
+#else
+    return skill_make_abs_norm_posix(raw_target, out, cap);
+#endif
+}
+
+static const char *skill_resolve_file_alias(const char *raw) {
+    char low[128];
+    str_trim_lower(raw ? raw : "", low, sizeof(low));
+    if (strcmp(low, "skill.md") == 0 || strcmp(low, "skill") == 0) {
+        return "SKILL.md";
+    }
+    if (strcmp(low, "recipes") == 0 || strcmp(low, "references/recipes.md") == 0) {
+        return "references/recipes.md";
+    }
+    if (strcmp(low, "structural-dsl") == 0 || strcmp(low, "references/structural-dsl.md") == 0) {
+        return "references/structural-dsl.md";
+    }
+    if (strcmp(low, "error-recovery") == 0 || strcmp(low, "references/error-recovery.md") == 0) {
+        return "references/error-recovery.md";
+    }
+    if (strcmp(low, "overwatch-env") == 0 || strcmp(low, "references/overwatch-env.md") == 0) {
+        return "references/overwatch-env.md";
+    }
+    return NULL;
+}
+
+static void emit_skill_print_envelope(
+    const frdc_pack_t *pack,
+    const char *rel_file,
+    const char *content,
+    size_t content_len,
+    double elapsed_ms)
+{
+    yyjson_mut_doc *doc = yyjson_mut_doc_new(NULL);
+    if (!doc) return;
+
+    yyjson_mut_val *root = yyjson_mut_obj(doc);
+    yyjson_mut_doc_set_root(doc, root);
+    yyjson_mut_obj_add_int(doc, root, "schema_version", 2);
+    yyjson_mut_obj_add_str(doc, root, "mode", "single");
+    yyjson_mut_obj_add_str(doc, root, "status", "ok");
+    yyjson_mut_obj_add_str(doc, root, "op", "skill.print");
+    yyjson_mut_obj_add_val(doc, root, "meta", build_envelope_meta(doc, pack, elapsed_ms));
+
+    yyjson_mut_val *tables = yyjson_mut_arr(doc);
+    yyjson_mut_val *tbl = yyjson_mut_obj(doc);
+    yyjson_mut_obj_add_str(doc, tbl, "name", "result");
+    yyjson_mut_obj_add_str(doc, tbl, "layout", "columnar");
+
+    yyjson_mut_val *schema = yyjson_mut_arr(doc);
+    add_schema_col(doc, schema, "file", "string");
+    add_schema_col(doc, schema, "bytes", "int64");
+    add_schema_col(doc, schema, "content", "string");
+    yyjson_mut_obj_add_val(doc, tbl, "schema", schema);
+    yyjson_mut_obj_add_int(doc, tbl, "nrows_total", 1);
+    yyjson_mut_obj_add_int(doc, tbl, "nrows_returned", 1);
+    yyjson_mut_obj_add_bool(doc, tbl, "truncated", false);
+
+    yyjson_mut_val *cols = yyjson_mut_obj(doc);
+    yyjson_mut_val *c_file = yyjson_mut_arr(doc);
+    yyjson_mut_val *c_bytes = yyjson_mut_arr(doc);
+    yyjson_mut_val *c_content = yyjson_mut_arr(doc);
+    yyjson_mut_arr_add_str(doc, c_file, rel_file);
+    yyjson_mut_arr_add_uint(doc, c_bytes, (uint64_t)content_len);
+    yyjson_mut_arr_add_strncpy(doc, c_content, content ? content : "", content_len);
+    yyjson_mut_obj_add_val(doc, cols, "file", c_file);
+    yyjson_mut_obj_add_val(doc, cols, "bytes", c_bytes);
+    yyjson_mut_obj_add_val(doc, cols, "content", c_content);
+    yyjson_mut_obj_add_val(doc, tbl, "columns", cols);
+    yyjson_mut_arr_append(tables, tbl);
+
+    yyjson_mut_obj_add_val(doc, root, "tables", tables);
+    yyjson_mut_obj_add_val(doc, root, "reports", yyjson_mut_obj(doc));
+    yyjson_mut_obj_add_val(doc, root, "artifacts", yyjson_mut_arr(doc));
+    yyjson_mut_obj_add_null(doc, root, "nodes");
+    yyjson_mut_obj_add_val(doc, root, "warnings", yyjson_mut_arr(doc));
+    yyjson_mut_obj_add_null(doc, root, "error");
+
+    write_mut_doc_stdout(doc);
+    yyjson_mut_doc_free(doc);
+}
+
+static void emit_skill_install_envelope(
+    const frdc_pack_t *pack,
+    const char *dest,
+    const char *agent,
+    size_t files_written,
+    size_t total_bytes,
+    double elapsed_ms)
+{
+    yyjson_mut_doc *doc = yyjson_mut_doc_new(NULL);
+    if (!doc) return;
+
+    yyjson_mut_val *root = yyjson_mut_obj(doc);
+    yyjson_mut_doc_set_root(doc, root);
+    yyjson_mut_obj_add_int(doc, root, "schema_version", 2);
+    yyjson_mut_obj_add_str(doc, root, "mode", "single");
+    yyjson_mut_obj_add_str(doc, root, "status", "ok");
+    yyjson_mut_obj_add_str(doc, root, "op", "skill.install");
+    yyjson_mut_obj_add_val(doc, root, "meta", build_envelope_meta(doc, pack, elapsed_ms));
+
+    yyjson_mut_val *tables = yyjson_mut_arr(doc);
+    yyjson_mut_val *tbl = yyjson_mut_obj(doc);
+    yyjson_mut_obj_add_str(doc, tbl, "name", "result");
+    yyjson_mut_obj_add_str(doc, tbl, "layout", "columnar");
+
+    yyjson_mut_val *schema = yyjson_mut_arr(doc);
+    add_schema_col(doc, schema, "dest", "string");
+    add_schema_col(doc, schema, "agent", "string");
+    add_schema_col(doc, schema, "files_written", "int64");
+    add_schema_col(doc, schema, "total_bytes", "int64");
+    yyjson_mut_obj_add_val(doc, tbl, "schema", schema);
+    yyjson_mut_obj_add_int(doc, tbl, "nrows_total", 1);
+    yyjson_mut_obj_add_int(doc, tbl, "nrows_returned", 1);
+    yyjson_mut_obj_add_bool(doc, tbl, "truncated", false);
+
+    yyjson_mut_val *cols = yyjson_mut_obj(doc);
+    yyjson_mut_val *c_dest = yyjson_mut_arr(doc);
+    yyjson_mut_val *c_agent = yyjson_mut_arr(doc);
+    yyjson_mut_val *c_files = yyjson_mut_arr(doc);
+    yyjson_mut_val *c_bytes = yyjson_mut_arr(doc);
+    yyjson_mut_arr_add_strcpy(doc, c_dest, dest);
+    yyjson_mut_arr_add_strcpy(doc, c_agent, agent);
+    yyjson_mut_arr_add_uint(doc, c_files, (uint64_t)files_written);
+    yyjson_mut_arr_add_uint(doc, c_bytes, (uint64_t)total_bytes);
+    yyjson_mut_obj_add_val(doc, cols, "dest", c_dest);
+    yyjson_mut_obj_add_val(doc, cols, "agent", c_agent);
+    yyjson_mut_obj_add_val(doc, cols, "files_written", c_files);
+    yyjson_mut_obj_add_val(doc, cols, "total_bytes", c_bytes);
+    yyjson_mut_obj_add_val(doc, tbl, "columns", cols);
+    yyjson_mut_arr_append(tables, tbl);
+
+    yyjson_mut_obj_add_val(doc, root, "tables", tables);
+    yyjson_mut_obj_add_val(doc, root, "reports", yyjson_mut_obj(doc));
+    yyjson_mut_obj_add_val(doc, root, "artifacts", yyjson_mut_arr(doc));
+    yyjson_mut_obj_add_null(doc, root, "nodes");
+    yyjson_mut_obj_add_val(doc, root, "warnings", yyjson_mut_arr(doc));
+    yyjson_mut_obj_add_null(doc, root, "error");
+
+    write_mut_doc_stdout(doc);
+    yyjson_mut_doc_free(doc);
+}
+
+/* Fast-path `skill print` and `skill install` CLI handler.
+ * Returns >= 0 (process exit code) if handled locally, or -1 to fall back to engine. */
+static int handle_skill_cli(
+    const frdc_pack_t *pack,
+    int argc,
+    char **argv,
+    int first_cmd_idx,
+    double t0_ms)
+{
+    if (!pack || !pack->skill_bundle || !yyjson_is_obj(pack->skill_bundle)) return -1;
+    if (first_cmd_idx < 1 || first_cmd_idx >= argc || !argv[first_cmd_idx]) return -1;
+
+    const char *cmd = argv[first_cmd_idx];
+    int is_install = 0;
+    int cmd_end_idx = first_cmd_idx;
+
+    if (strcmp(cmd, "skill.print") == 0) {
+        is_install = 0;
+        cmd_end_idx = first_cmd_idx;
+    } else if (strcmp(cmd, "skill.install") == 0) {
+        is_install = 1;
+        cmd_end_idx = first_cmd_idx;
+    } else if (strcmp(cmd, "skill") == 0 &&
+               first_cmd_idx + 1 < argc &&
+               argv[first_cmd_idx + 1]) {
+        if (strcmp(argv[first_cmd_idx + 1], "print") == 0) {
+            is_install = 0;
+            cmd_end_idx = first_cmd_idx + 1;
+        } else if (strcmp(argv[first_cmd_idx + 1], "install") == 0) {
+            is_install = 1;
+            cmd_end_idx = first_cmd_idx + 1;
+        } else {
+            return -1;
+        }
+    } else {
+        return -1;
+    }
+
+    const char *op_name = is_install ? "skill.install" : "skill.print";
+    const char *schema_ref = is_install ? "frdc://schema/skill.install" : "frdc://schema/skill.print";
+    const char *file_arg = "SKILL.md";
+    const char *target_arg = NULL;
+    const char *agent_arg = "generic";
+    int force_flag = 0;
+    int format_text = 0;
+
+    for (int i = 1; i < argc; i++) {
+        if (i >= first_cmd_idx && i <= cmd_end_idx) continue;
+        const char *tok = argv[i];
+        if (!tok) continue;
+        if (strncmp(tok, "--", 2) != 0) {
+            return -1;
+        }
+
+        char flag[64];
+        const char *inline_val = split_flag_val(tok, flag, sizeof(flag));
+
+        if (strcmp(flag, "--no-daemon") == 0) {
+            if (inline_val) {
+                int bv = 0;
+                if (parse_bool_str_local(inline_val, &bv) != 0) return -1;
+            }
+            continue;
+        } else if (strcmp(flag, "--format") == 0) {
+            const char *val = inline_val;
+            if (!val) {
+                if (i + 1 >= argc || i + 1 == first_cmd_idx ||
+                    !argv[i + 1] || strncmp(argv[i + 1], "--", 2) == 0) {
+                    emit_error_envelope_ex(
+                        pack, op_name, "usage/missing-value", 2, 1,
+                        "Flag '--format' requires a value.", "--format", NULL, NULL,
+                        "Provide a value after --format.", schema_ref,
+                        NULL, NULL, 0, 0, frdc_monotonic_ms() - t0_ms);
+                    return 2;
+                }
+                val = argv[++i];
+            }
+            char fl[32];
+            str_trim_lower(val, fl, sizeof(fl));
+            if (strcmp(fl, "json") == 0) {
+                format_text = 0;
+            } else if (strcmp(fl, "text") == 0 && !is_install) {
+                format_text = 1;
+            } else {
+                return -1;
+            }
+        } else if (!is_install && strcmp(flag, "--file") == 0) {
+            const char *val = inline_val;
+            if (!val) {
+                if (i + 1 >= argc || i + 1 == first_cmd_idx ||
+                    !argv[i + 1] || strncmp(argv[i + 1], "--", 2) == 0) {
+                    emit_error_envelope_ex(
+                        pack, op_name, "usage/missing-value", 2, 1,
+                        "Flag '--file' requires a value.", "--file",
+                        "SKILL.md, recipes, structural-dsl, error-recovery, overwatch-env", NULL,
+                        "Provide a skill file name after --file.", schema_ref,
+                        NULL, NULL, 0, 0, frdc_monotonic_ms() - t0_ms);
+                    return 2;
+                }
+                val = argv[++i];
+            }
+            file_arg = val;
+        } else if (is_install && strcmp(flag, "--target") == 0) {
+            const char *val = inline_val;
+            if (!val) {
+                if (i + 1 >= argc || i + 1 == first_cmd_idx ||
+                    !argv[i + 1] || strncmp(argv[i + 1], "--", 2) == 0) {
+                    emit_error_envelope_ex(
+                        pack, op_name, "usage/missing-value", 2, 1,
+                        "Flag '--target' requires a value.", "--target", NULL, NULL,
+                        "Provide a directory path after --target.", schema_ref,
+                        NULL, NULL, 0, 0, frdc_monotonic_ms() - t0_ms);
+                    return 2;
+                }
+                val = argv[++i];
+            }
+            target_arg = val;
+        } else if (is_install && strcmp(flag, "--agent") == 0) {
+            const char *val = inline_val;
+            if (!val) {
+                if (i + 1 >= argc || i + 1 == first_cmd_idx ||
+                    !argv[i + 1] || strncmp(argv[i + 1], "--", 2) == 0) {
+                    emit_error_envelope_ex(
+                        pack, op_name, "usage/missing-value", 2, 1,
+                        "Flag '--agent' requires a value.", "--agent",
+                        "generic, claude, codex, antigravity, cursor", NULL,
+                        "Provide an agent target after --agent.", schema_ref,
+                        NULL, NULL, 0, 0, frdc_monotonic_ms() - t0_ms);
+                    return 2;
+                }
+                val = argv[++i];
+            }
+            agent_arg = val;
+        } else if (is_install && strcmp(flag, "--force") == 0) {
+            if (inline_val) {
+                int bv = 1;
+                if (parse_bool_str_local(inline_val, &bv) != 0) return -1;
+                force_flag = bv;
+            } else if (i + 1 < argc && i + 1 != first_cmd_idx && argv[i + 1]) {
+                int bv = 1;
+                if (parse_bool_str_local(argv[i + 1], &bv) == 0) {
+                    force_flag = bv;
+                    i++;
+                } else {
+                    force_flag = 1;
+                }
+            } else {
+                force_flag = 1;
+            }
+        } else if (is_install && strcmp(flag, "--no-force") == 0) {
+            if (inline_val) {
+                int bv = 1;
+                if (parse_bool_str_local(inline_val, &bv) != 0) return -1;
+                force_flag = !bv;
+            } else {
+                force_flag = 0;
+            }
+        } else {
+            return -1;
+        }
+    }
+
+    if (!is_install) {
+        const char *canon = skill_resolve_file_alias(file_arg);
+        if (!canon) {
+            char msg[320];
+            snprintf(msg, sizeof(msg), "Unknown skill file '%.200s'.", file_arg ? file_arg : "");
+            emit_error_envelope_ex(
+                pack, "skill.print", "usage/invalid-choice", 2, 1,
+                msg, "file",
+                "SKILL.md, skill, recipes, structural-dsl, error-recovery, overwatch-env",
+                file_arg,
+                "Use --file SKILL.md, recipes, structural-dsl, error-recovery, or overwatch-env.",
+                "frdc://schema/skill.print",
+                NULL, NULL, 0, 0, frdc_monotonic_ms() - t0_ms);
+            return 2;
+        }
+
+        yyjson_val *val = yyjson_obj_get(pack->skill_bundle, canon);
+        if (!val || !yyjson_is_str(val)) return -1;
+
+        const char *content = yyjson_get_str(val);
+        size_t content_len = yyjson_get_len(val);
+
+        if (format_text) {
+            if (content_len > 0U) {
+                (void)fwrite(content, 1U, content_len, stdout);
+                if (content[content_len - 1U] != '\n') {
+                    (void)fputc('\n', stdout);
+                }
+            }
+            (void)fflush(stdout);
+            return 0;
+        }
+
+        emit_skill_print_envelope(
+            pack, canon, content, content_len, frdc_monotonic_ms() - t0_ms);
+        return 0;
+    }
+
+    /* skill.install */
+    char agent_low[32];
+    str_trim_lower(agent_arg ? agent_arg : "generic", agent_low, sizeof(agent_low));
+    const char *agent_rel = NULL;
+    if (strcmp(agent_low, "generic") == 0 ||
+        strcmp(agent_low, "antigravity") == 0 ||
+        strcmp(agent_low, "codex") == 0) {
+        agent_rel = ".agents/skills/friedman-cli";
+    } else if (strcmp(agent_low, "claude") == 0) {
+        agent_rel = ".claude/skills/friedman-cli";
+    } else if (strcmp(agent_low, "cursor") == 0) {
+        agent_rel = ".cursor/skills/friedman-cli";
+    } else {
+        char msg[320];
+        snprintf(msg, sizeof(msg), "Invalid agent target '%.200s'.", agent_arg ? agent_arg : "");
+        emit_error_envelope_ex(
+            pack, "skill.install", "usage/invalid-choice", 2, 1,
+            msg, "agent", "generic, claude, codex, antigravity, cursor", agent_arg,
+            "Use --agent generic, claude, codex, antigravity, or cursor.",
+            "frdc://schema/skill.install",
+            NULL, NULL, 0, 0, frdc_monotonic_ms() - t0_ms);
+        return 2;
+    }
+
+    char target_trimmed[FRDC_PATH_MAX];
+    target_trimmed[0] = '\0';
+    if (target_arg) {
+        const char *ts = target_arg;
+        while (*ts == ' ' || *ts == '\t' || *ts == '\r' || *ts == '\n') ts++;
+        size_t tlen = strlen(ts);
+        while (tlen > 0U && (ts[tlen - 1U] == ' ' || ts[tlen - 1U] == '\t' ||
+                             ts[tlen - 1U] == '\r' || ts[tlen - 1U] == '\n')) {
+            tlen--;
+        }
+        if (tlen >= sizeof(target_trimmed)) return -1;
+        if (tlen > 0U) {
+            memcpy(target_trimmed, ts, tlen);
+            target_trimmed[tlen] = '\0';
+        }
+    }
+
+    char dest[FRDC_PATH_MAX];
+    dest[0] = '\0';
+    if (target_trimmed[0] != '\0') {
+        char resolved[FRDC_PATH_MAX];
+        char root_str[256];
+        int denied = 0;
+        if (skill_resolve_target_dir(
+                target_trimmed, resolved, sizeof(resolved),
+                &denied, root_str, sizeof(root_str)) != 0) {
+            if (denied) {
+                char msg[600];
+                char exp[320];
+                snprintf(msg, sizeof(msg),
+                         "Path '%.200s' resolves outside configured data root '%.200s'.",
+                         target_trimmed, root_str);
+                snprintf(exp, sizeof(exp), "path inside %.200s", root_str);
+                emit_error_envelope_ex(
+                    pack, "skill.install", "usage/path-denied", 2, 0,
+                    msg, "path", exp, target_trimmed,
+                    "Specify a path inside FRDC_DATA_ROOT or unset FRDC_DATA_ROOT.",
+                    "frdc://schema/skill.install",
+                    NULL, NULL, 0, 0, frdc_monotonic_ms() - t0_ms);
+                return 2;
+            }
+            return -1;
+        }
+
+        const char *slash = strrchr(resolved, '/');
+#ifdef _WIN32
+        const char *bslash = strrchr(resolved, '\\');
+        if (bslash && (!slash || bslash > slash)) slash = bslash;
+#endif
+        const char *base = slash ? (slash + 1) : resolved;
+        char cand[FRDC_PATH_MAX];
+        if (strcmp(base, "friedman-cli") == 0) {
+            size_t rlen = strlen(resolved);
+            if (rlen >= sizeof(cand)) return -1;
+            memcpy(cand, resolved, rlen + 1U);
+        } else {
+            if (skill_path_join(cand, sizeof(cand), resolved, "friedman-cli") != 0) return -1;
+        }
+        denied = 0;
+        root_str[0] = '\0';
+        if (skill_resolve_target_dir(
+                cand, dest, sizeof(dest),
+                &denied, root_str, sizeof(root_str)) != 0) {
+            if (denied) {
+                char msg[600];
+                char exp[320];
+                snprintf(msg, sizeof(msg),
+                         "Path '%.200s' resolves outside configured data root '%.200s'.",
+                         cand, root_str);
+                snprintf(exp, sizeof(exp), "path inside %.200s", root_str);
+                emit_error_envelope_ex(
+                    pack, "skill.install", "usage/path-denied", 2, 0,
+                    msg, "path", exp, cand,
+                    "Specify a path inside FRDC_DATA_ROOT or unset FRDC_DATA_ROOT.",
+                    "frdc://schema/skill.install",
+                    NULL, NULL, 0, 0, frdc_monotonic_ms() - t0_ms);
+                return 2;
+            }
+            return -1;
+        }
+    } else {
+#ifdef _WIN32
+        const char *home = getenv("USERPROFILE");
+        if (!home || home[0] == '\0') home = getenv("HOME");
+#else
+        const char *home = getenv("HOME");
+#endif
+        if (!home || home[0] == '\0') return -1;
+        if (skill_path_join(dest, sizeof(dest), home, agent_rel) != 0) return -1;
+    }
+
+    char skill_md_path[FRDC_PATH_MAX];
+    if (skill_path_join(skill_md_path, sizeof(skill_md_path), dest, "SKILL.md") != 0) return -1;
+    if (file_exists(skill_md_path) && !force_flag) {
+        char msg[512];
+        snprintf(msg, sizeof(msg),
+                 "Skill already installed at '%.380s' (SKILL.md exists).", dest);
+        emit_error_envelope_ex(
+            pack, "skill.install", "data/already-exists", 3, 1,
+            msg, "force", "true", "false",
+            "Pass --force to overwrite the existing skill installation.",
+            "frdc://schema/skill.install",
+            "add", "/params/force", 1, 1,
+            frdc_monotonic_ms() - t0_ms);
+        return 3;
+    }
+
+    if (skill_mkdir_p(dest) != 0) {
+        char msg[512];
+        snprintf(msg, sizeof(msg), "Failed to create destination directory '%.380s'.", dest);
+        emit_error_envelope_ex(
+            pack, "skill.install", "data/io-error", 3, 0,
+            msg, "target", NULL, dest,
+            "Verify directory permissions and parent path accessibility.",
+            "frdc://schema/skill.install",
+            NULL, NULL, 0, 0, frdc_monotonic_ms() - t0_ms);
+        return 3;
+    }
+
+    size_t files_written = 0U;
+    size_t total_bytes = 0U;
+    size_t idx = 0U;
+    size_t max = 0U;
+    yyjson_val *k = NULL;
+    yyjson_val *v = NULL;
+    yyjson_obj_foreach(pack->skill_bundle, idx, max, k, v) {
+        if (!k || !yyjson_is_str(k) || !v || !yyjson_is_str(v)) continue;
+        const char *rel = yyjson_get_str(k);
+        if (!skill_rel_path_safe(rel)) return -1;
+
+        char out_path[FRDC_PATH_MAX];
+        if (skill_path_join(out_path, sizeof(out_path), dest, rel) != 0) return -1;
+
+        char parent[FRDC_PATH_MAX];
+        size_t olen = strlen(out_path);
+        memcpy(parent, out_path, olen + 1U);
+        char *sep = strrchr(parent, '/');
+#ifdef _WIN32
+        char *bsep = strrchr(parent, '\\');
+        if (bsep && (!sep || bsep > sep)) sep = bsep;
+#endif
+        if (sep && sep != parent) {
+            *sep = '\0';
+            if (skill_mkdir_p(parent) != 0) {
+                char msg[512];
+                snprintf(msg, sizeof(msg),
+                         "Failed to create skill subdirectory '%.380s'.", parent);
+                emit_error_envelope_ex(
+                    pack, "skill.install", "data/io-error", 3, 0,
+                    msg, "target", NULL, parent,
+                    "Verify directory permissions for the destination path.",
+                    "frdc://schema/skill.install",
+                    NULL, NULL, 0, 0, frdc_monotonic_ms() - t0_ms);
+                return 3;
+            }
+        }
+
+        const char *fcontent = yyjson_get_str(v);
+        size_t flen = yyjson_get_len(v);
+        if (skill_write_file(out_path, fcontent, flen) != 0) {
+            char msg[512];
+            snprintf(msg, sizeof(msg), "Failed to write skill file '%.380s'.", out_path);
+            emit_error_envelope_ex(
+                pack, "skill.install", "data/io-error", 3, 0,
+                msg, "target", NULL, out_path,
+                "Verify write permissions and available disk space.",
+                "frdc://schema/skill.install",
+                NULL, NULL, 0, 0, frdc_monotonic_ms() - t0_ms);
+            return 3;
+        }
+        files_written++;
+        total_bytes += flen;
+    }
+
+    if (files_written == 0U) return -1;
+
+    emit_skill_install_envelope(
+        pack, dest, agent_low, files_written, total_bytes,
+        frdc_monotonic_ms() - t0_ms);
+    return 0;
+}
+
+/* -------------------------------------------------------------------------
  * Top-level entry point
  * ------------------------------------------------------------------------- */
 
@@ -3371,7 +4336,7 @@ static int frdc_run_main(int argc, char **argv) {
         return 0;
     }
 
-    /* 5. Fast-path `schema`, `serve --mcp`, and `daemon status`/`daemon stop` */
+    /* 5. Fast-path `schema`, `serve --mcp`, `skill print|install`, and `daemon status`/`daemon stop` */
     if (first_cmd_idx >= 0 && !saw_warranty_or_cond && !saw_version && !saw_help) {
         const char *cmd = eff_argv[first_cmd_idx];
         if (pack_ok && strcmp(cmd, "schema") == 0 && !format_text && !format_other) {
@@ -3383,6 +4348,16 @@ static int frdc_run_main(int argc, char **argv) {
             }
         } else if (pack_ok && strcmp(cmd, "serve") == 0) {
             int rc = handle_serve_cli(&pack, engine_path, eff_argc, eff_argv, first_cmd_idx, saw_no_daemon, t0);
+            if (rc >= 0) {
+                frdc_pack_free(&pack);
+                free(filtered_argv);
+                return rc;
+            }
+        } else if (pack_ok && pack.skill_bundle != NULL && !format_other &&
+                   (strcmp(cmd, "skill") == 0 ||
+                    strcmp(cmd, "skill.print") == 0 ||
+                    strcmp(cmd, "skill.install") == 0)) {
+            int rc = handle_skill_cli(&pack, eff_argc, eff_argv, first_cmd_idx, t0);
             if (rc >= 0) {
                 frdc_pack_free(&pack);
                 free(filtered_argv);

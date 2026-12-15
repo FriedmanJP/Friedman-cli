@@ -220,6 +220,23 @@ function _build_catalog()::Dict{String,Any}
     length(mcp_pillar_tools) == length(expected_pillars) ||
         error("Expected $(length(expected_pillars)) MCP pillar tools, got $(length(mcp_pillar_tools))")
 
+    mcp_resources = Dict{String,Any}[]
+    for meta in Friedman.list_doc_resources()
+        uri = String(meta["uri"])
+        res = Friedman.read_doc_resource(uri)
+        (res === nothing || isempty(res["contents"])) &&
+            error("Missing embedded MCP doc resource '$(uri)' during FRDCACHE pack generation")
+        txt = String(res["contents"][1]["text"])
+        push!(mcp_resources, Dict{String,Any}(
+            "uri" => uri,
+            "name" => String(meta["name"]),
+            "description" => String(meta["description"]),
+            "mimeType" => String(meta["mimeType"]),
+            "text" => txt,
+        ))
+    end
+    skill_bundle = Friedman.skill_bundle_files()
+
     return Dict{String,Any}(
         "cli_version" => String(Friedman.FRDC_VERSION),
         "mems_version" => String(Friedman.MEMS_VERSION),
@@ -230,6 +247,9 @@ function _build_catalog()::Dict{String,Any}
         "ops" => ops_payload,
         "mcp_control_tools" => mcp_control_tools,
         "mcp_pillar_tools" => mcp_pillar_tools,
+        "mcp_instructions" => Friedman.MCP_BOOTSTRAP_INSTRUCTIONS,
+        "mcp_resources" => mcp_resources,
+        "skill_bundle" => skill_bundle,
     )
 end
 
@@ -314,6 +334,8 @@ function generate_fastpath_pack(
         pillar_count = pillar_count,
         mcp_control_count = length(catalog["mcp_control_tools"]),
         mcp_pillar_count = length(catalog["mcp_pillar_tools"]),
+        mcp_resource_count = length(catalog["mcp_resources"]),
+        skill_file_count = length(catalog["skill_bundle"]),
     )
 end
 
@@ -367,6 +389,7 @@ if abspath(PROGRAM_FILE) == @__FILE__
         "raw=$(round(stats.raw_bytes / 1024; digits = 1)) KiB, ratio=$(ratio)x, " *
         "ops=$(stats.op_count), pillars=$(stats.pillar_count), " *
         "mcp=$(stats.mcp_control_count)+$(stats.mcp_pillar_count), " *
+        "resources=$(stats.mcp_resource_count), skill_files=$(stats.skill_file_count), " *
         "crc32=0x$(string(stats.crc32; base = 16, pad = 8)))",
     )
 end

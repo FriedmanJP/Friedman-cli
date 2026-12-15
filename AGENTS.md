@@ -10,7 +10,7 @@ Dual agent contract: **Part 1** operates `frdc` v2.0.0 (`MacroEconometricModels.
 - **Shadowing**: Trailing op flags shadow same-named global flags (`--horizons` on 27 ops, `--agent-id` on `job.submit`/`job.list`, `--format` on `report.refs`, `--view` on 4 ops). Put colliding global flags **before** the op: `frdc --horizons 0,1,4 irf --handle ws.jld2#var2 --horizons 20`.
 - **`--params` conflict**: Passing a key in both `--params` and CLI fails (`usage/conflicting-options` + RFC 6902 patch).
 - **6 positional shorthands only**: `run <spec>`, `schema [<pillar>|<op>]`, `job.{status,result,cancel} <id>`, `job.wait <id>...`.
-- **Discovery (`< 2 ms` C99)**: `frdc schema` -> `frdc schema --search "<kw>"` -> `frdc schema --op <id>` (`structural.preset --list`, `plot --describe`). Never dump all 401 schemas.
+- **Discovery & Offline Skill (`< 2 ms` C99)**: `frdc schema` -> `frdc schema --search "<kw>"` -> `frdc schema --op <id>` (`structural.preset --list`, `plot --describe`); `frdc skill install` / `frdc --format text skill print`; MCP `frdc://docs/*` & `frdc://schema/{op_id}`. Never dump all 403 schemas.
 
 ### JLD2 v2 Handles & Confinement
 - `m.jld2` (single handle; rejects `#key`), `ws.jld2#key` (bundle; requires `#key`, list via `handle.keys`), `$step_id` / `$step_id.field` (DAG arena).
@@ -44,7 +44,7 @@ Pointers: [docs/src/quickref.md](docs/src/quickref.md) | [skills/friedman-cli/SK
 - **C3**: Request state in `ExecutionContext` (`Base.ScopedValues`); zero `redirect_std*`, `Random.seed!`, runtime `ENV` writes, `threadid()`, `@eval`/`Core.eval`/`invokelatest`, bare `error`/`@assert`, or unlocked globals. Caps: **`<= 800 LOC`** (`src/`/`test/`), **`<= 750 LOC`** (`docs/`).
 - **C4**: Direct `MEM.report()`, columnar `Tables.jl` (`"NaN"`/`"Inf"`/`"-Inf"` vs `null`), headless `plot_result`/`save_plot` only.
 - **C5**: Exactly **4** non-stdlib `[deps]` (`MacroEconometricModels`, `JLD2`, `JSON3`, `Tables`) — **zero `Distributed`**, **zero MKL** (`[FFTW] provider = "fftw"`). Exact **5-line `GPL-3.0-only` header** + blank line on every `.jl`. Zero banned legacy tokens.
-- **C6**: Zero mocks (real MEMs fixtures), no early `return` in `@testset`, zero-drift docs generator, 2-phase docs linter, 18-task eval.
+- **C6**: Zero mocks (real MEMs fixtures), no early `return` in `@testset`, zero-drift docs generator, 2-phase docs linter, 19-task eval.
 
 ### Verification Commands (Run Sequentially)
 ```bash

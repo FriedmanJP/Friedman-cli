@@ -204,15 +204,22 @@ using Friedman
             ctx_json = Friedman.ExecutionContext(; request_id = "d-j", cwd = dir, data_root = dir, format = :json)
             ctx_text = Friedman.ExecutionContext(; request_id = "d-t", cwd = dir, data_root = dir, format = :text)
 
-            for flag in ("--version", "--warranty", "--conditions", "--help")
+            for flag in ("--version", "--warranty", "--conditions")
                 ec_j, out_j = Friedman.dispatch(String[flag]; ctx = ctx_json)
                 @test ec_j == 0 && JSON3.read(out_j)["status"] == "ok"
                 ec_t, out_t = Friedman.dispatch(String[flag]; ctx = ctx_text)
                 @test ec_t == 0 && !isempty(strip(out_t))
             end
 
+            ec_hj, out_hj = Friedman.dispatch(String["--help"]; ctx = ctx_json)
+            hj = JSON3.read(out_hj)
+            @test ec_hj == 0 && Int(hj["depth"]) == 0 && hj["pillars"] isa AbstractVector && !isempty(hj["pillars"])
+            ec_ht, out_ht = Friedman.dispatch(String["--help"]; ctx = ctx_text)
+            @test ec_ht == 0 && !isempty(strip(out_ht))
+
             ec_h, out_h = Friedman.dispatch(String["estimate", "multivariate", "var", "--help"]; ctx = ctx_json)
-            @test ec_h == 0 && JSON3.read(out_h)["status"] == "ok"
+            jh = JSON3.read(out_h)
+            @test ec_h == 0 && Int(jh["depth"]) == 2 && String(jh["op"]) == "estimate.multivariate.var" && jh["json_schema"] isa AbstractDict
 
             # Unknown op fuzzy hint & pillar denial
             env_unk = Friedman.execute_op("estimate.multivariate.var_typo", Dict{String,Any}(), ctx_json)

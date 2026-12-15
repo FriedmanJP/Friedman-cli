@@ -2,9 +2,9 @@
 
 Thirteen empirically verified recipes covering all 11 econometric pillars plus DAG orchestration, homotopy sweeps, async jobs, and MCP configuration. Tagged commands execute directly in CI (`# frdc-op-smoke` in Julia, `frdc-dag-smoke` JSON DAG validation/execution, and `# frdc-c99-smoke` against the compiled C99 binary).
 
-## 1. Progressive Zero-Julia Discovery (`control`)
+## 1. Progressive Zero-Julia Discovery & Offline Skill (`control`)
 
-Query live contracts in `< 2 ms` from C99 `FRDCACHE v3` before running unfamiliar operations:
+Query live contracts and embedded Agent Skill docs in `< 2 ms` from C99 `FRDCACHE v3` (zero repo checkout) before running unfamiliar operations:
 
 ```bash
 frdc --version                                # frdc-c99-smoke
@@ -12,6 +12,10 @@ frdc schema                                   # frdc-c99-smoke
 frdc schema --pillar multivariate             # frdc-c99-smoke
 frdc schema --search "cointegration"          # frdc-c99-smoke
 frdc schema --op estimate.multivariate.var    # frdc-c99-smoke
+frdc --format text skill print --file SKILL.md  # frdc-c99-smoke
+frdc skill print --file recipes                 # frdc-op-smoke
+# Install all 5 offline skill files (~/.agents/skills/friedman-cli or --target <dir>):
+# frdc skill install --agent generic
 ```
 
 ## 2. Data Loading, Simulation & Multi-Handle Comparison (`data`, `core`)
@@ -199,4 +203,4 @@ Pick the leanest tool topology for your agent's context budget: `minimal` (6 too
 }
 ```
 
-Alternative args: `["serve", "--mcp", "--mode", "all", "--pillars", "multivariate,structural"]` (`7` tools) or `["serve", "--mcp", "--mode", "flat", "--ops", "estimate.multivariate.var,irf,forecast.run"]` (`8` tools).
+Alternative args: `["serve", "--mcp", "--mode", "all", "--pillars", "multivariate,structural"]` (`7` tools) or `["serve", "--mcp", "--mode", "flat", "--ops", "estimate.multivariate.var,irf,forecast.run"]` (`8` tools). On `initialize`, the server automatically delivers `instructions` plus zero-Julia `resources/read` for `frdc://docs/{quickref,footguns,recipes,skill}` and `frdc://schema/{op_id}`.

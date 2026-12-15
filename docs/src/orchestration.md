@@ -97,7 +97,7 @@ Long-running MCMC, SMC, HANK, or sweep jobs execute asynchronously under Overwat
 
 ## Multiplexed Pillar-Scoped MCP Server (`frdc serve --mcp`)
 
-`frdc serve --mcp` serves Model Context Protocol **`protocolVersion: "2024-11-05"`** over newline-delimited JSON-RPC 2.0 on stdio. In standalone C99 builds (`bin/frdc`), `mcp_proxy.c` answers `initialize`, `ping`, `tools/list`, `frdc_discover`, and `frdc_schema` in `< 2 ms` from `FRDCACHE v3` with zero Julia spawn, and multiplexes up to **`128`** concurrent out-of-order `tools/call` streams over `FRDIPC v3` to Overwatch.
+`frdc serve --mcp` serves Model Context Protocol **`protocolVersion: "2024-11-05"`** over newline-delimited JSON-RPC 2.0 on stdio. In standalone C99 builds (`bin/frdc`), `mcp_proxy.c` answers `initialize`, `ping`, `tools/list`, `resources/list`, `resources/templates/list`, `resources/read`, `frdc_discover`, and `frdc_schema` in `< 2 ms` from `FRDCACHE v3` with zero Julia spawn, and multiplexes up to **`128`** concurrent out-of-order `tools/call` streams over `FRDIPC v3` to Overwatch.
 
 ### Orthogonal Mode × Pillar Tool Exposure
 
@@ -107,6 +107,23 @@ Long-running MCMC, SMC, HANK, or sweep jobs execute asynchronously under Overwat
 | `all` | Scoped `k < 11` pillars | **`5 + k`** | `5` control (omits `frdc_exec`, `frdc_schema`) + `k` pillar routers (e.g., `multivariate,structural` = **`7`** tools) |
 | `minimal` | `all` or subset | **`6`** | `frdc_discover`, `frdc_exec`, `frdc_run_dag`, `frdc_handle`, `frdc_job`, `frdc_sweep` (enforces active `pillar_mask`) |
 | `flat` | Subset / `--ops` | **`<= 64`** | `5` control + direct leaf `frdc_<op_id_underscored>` tools (`--pillars structural` = `39` tools). Exceeding `64` returns JSON-RPC `-32602` (`usage/mcp-flat-cap`) |
+
+### Self-Teaching Instructions & MCP Resources
+
+`frdc serve --mcp` teaches connecting LLM clients automatically with zero Julia startup (`< 2 ms` from embedded `FRDCACHE v3` in C99; identical payloads in pure-Julia `serve_mcp`):
+
+- **`InitializeResult.instructions`**: Every `initialize` response emits a compact (`<= 350 tok`) bootstrap card under top-level `instructions` (progressive discovery, JLD2 v2 handle/bundle rules, `:example` colon rule, top footguns, and RFC 6902 self-heal) alongside `capabilities.resources = {"subscribe": false, "listChanged": false}`.
+- **`resources/list`**: Exposes four lowered `text/markdown` operational docs (stripped of Documenter `@id`/`@ref`/`@raw` syntax):
+
+| URI | MIME Type | Contents |
+|:---|:---|:---|
+| `frdc://docs/quickref` | `text/markdown` | Invocation grammar, global flags, JLD2 handles, golden recipes, exits, Top-16 footguns |
+| `frdc://docs/footguns` | `text/markdown` | Top-16 LLM agent footguns and RFC 6902 self-heal recovery matrix |
+| `frdc://docs/recipes` | `text/markdown` | Verified copy-paste CLI, DAG, sweep, async job, and MCP recipes across all 11 pillars |
+| `frdc://docs/skill` | `text/markdown` | Portable `agentskills.io` `SKILL.md` operational playbook for driving `frdc` |
+
+- **`resources/templates/list`**: Exposes `frdc://schema/{op_id}` (`application/json`), making every `ErrorPayload.schema_ref` live-dereferenceable via `resources/read` with full Draft 2020-12 `json_schema` and `cli_flags`.
+- **`resources/read`**: Returns `{"contents": [{"uri": ..., "mimeType": ..., "text": ...}]}` for any `frdc://docs/*` URI or registered `frdc://schema/<op_id>`. Unknown URIs or unregistered `op_id`s return JSON-RPC error **`-32002`** (`Resource not found`); missing or non-string `params.uri` returns **`-32602`**.
 
 ### Progress, Cancellation, Detached Calls & Precedence
 

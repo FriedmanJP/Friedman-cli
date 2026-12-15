@@ -527,11 +527,13 @@ function _dispatch_mcp_message(
                 "protocolVersion" => _MCP_PROTOCOL_VERSION,
                 "capabilities" => Dict{String,Any}(
                     "tools" => Dict{String,Any}("listChanged" => false),
+                    "resources" => Dict{String,Any}("subscribe" => false, "listChanged" => false),
                 ),
                 "serverInfo" => Dict{String,Any}(
                     "name" => "friedman-cli",
                     "version" => FRDC_VERSION,
                 ),
+                "instructions" => MCP_BOOTSTRAP_INSTRUCTIONS,
             ),
         )
     elseif m == "notifications/initialized" || m == "notifications/cancelled"
@@ -540,6 +542,20 @@ function _dispatch_mcp_message(
         return _mcp_jsonrpc_ok(req_id, Dict{String,Any}())
     elseif m == "tools/list"
         return _mcp_jsonrpc_ok(req_id, Dict{String,Any}("tools" => tools))
+    elseif m == "resources/list"
+        return _mcp_jsonrpc_ok(req_id, Dict{String,Any}("resources" => list_doc_resources()))
+    elseif m == "resources/templates/list"
+        return _mcp_jsonrpc_ok(req_id, Dict{String,Any}("resourceTemplates" => list_doc_resource_templates()))
+    elseif m == "resources/read"
+        params_raw = get(msg, "params", nothing)
+        params_raw isa AbstractDict || return _mcp_jsonrpc_err(req_id, -32602, "Invalid params: expected object with 'uri'")
+        uri_raw = get(params_raw, "uri", nothing)
+        (uri_raw isa AbstractString && !isempty(strip(String(uri_raw)))) ||
+            return _mcp_jsonrpc_err(req_id, -32602, "Invalid params: missing or empty 'uri'")
+        uri = String(uri_raw)
+        res = read_doc_resource(uri)
+        res === nothing && return _mcp_jsonrpc_err(req_id, -32002, "Resource not found: $(uri)")
+        return _mcp_jsonrpc_ok(req_id, res)
     elseif m == "tools/call"
         params_raw = get(msg, "params", Dict{String,Any}())
         if !(params_raw isa AbstractDict)

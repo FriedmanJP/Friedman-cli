@@ -8,9 +8,9 @@
              ▼
   ┌──────────────────────────────────────────────────────────────────┐
   │ bin/frdc (Pure C99, yyjson + miniz_tinfl)                        │
-  │  • Fast path (~5.4 ms): --version, --help, schema, BM25          │
-  │  • Multiplexed MCP Proxy v2: 128 slots, progress, cancel, 64 KiB │
-  │  • Reads share/frdc/cli_cache.bin (FRDCACHE v3, ~100 KiB)        │
+  │  • Fast path (< 2 ms): --version, --help, schema, BM25, skill    │
+  │  • MCP Proxy v2: 128 slots, resources, progress, cancel, 64 KiB  │
+  │  • Reads share/frdc/cli_cache.bin (FRDCACHE v3, zlib-compressed) │
   └──────────────────────────────┬───────────────────────────────────┘
                                  │ FRDIPC v3 (24B BE; v2 16B compat)
                                  │ POSIX UDS / Win32 IOCP Named Pipe
@@ -35,7 +35,7 @@
 
 ## `FRDCACHE v3` Binary Catalog Format
 
-`tools/gen_fastpath_pack.jl` serializes the live `Friedman` registry (**401** operations with per-op `cost_class`, `base_mem_mb`, and `pure_compute` metadata, 12 pillars, Draft 2020-12 JSON Schemas, and pre-built `7` MCP control + `11` pillar router tool specs) into canonical JSON, compresses it with RFC-1950 zlib (`Zlib_jll` level 6 -> **`~100 KiB`**), and writes `share/frdc/cli_cache.bin` with a **48-byte little-endian header**:
+`tools/gen_fastpath_pack.jl` serializes the live `Friedman` registry (**403** operations with per-op `cost_class`, `base_mem_mb`, and `pure_compute` metadata, 12 pillars, Draft 2020-12 JSON Schemas, pre-built `7` MCP control + `11` pillar router tool specs, `mcp_instructions` (`<= 350 tok` bootstrap card), `mcp_resources` (4 Documenter-lowered `frdc://docs/*` Markdown docs), and `skill_bundle` (all 5 `skills/friedman-cli/` files)) into canonical JSON, compresses it with RFC-1950 zlib (`Zlib_jll` level 6), and writes `share/frdc/cli_cache.bin` with a **48-byte little-endian header**:
 
 | Offset | Size | Type | Field | Description |
 |:---|:---|:---|:---|:---|
@@ -46,11 +46,11 @@
 | `20` | `4` | `uint32_t` | `raw_len` | Uncompressed UTF-8 JSON byte length (`<= 64 MiB`) |
 | `24` | `4` | `uint32_t` | `comp_len` | Stored payload byte length following byte `47` |
 | `28` | `8` | `uint64_t` | `source_stamp` | `0` for reproducible release packs; mtime stamp for dev builds |
-| `36` | `4` | `uint32_t` | `op_count` | Registered operation count (`401`) |
+| `36` | `4` | `uint32_t` | `op_count` | Registered operation count (`403`) |
 | `40` | `4` | `uint32_t` | `pillar_count` | Registered pillar count (`12`) |
 | `44` | `4` | `uint32_t` | `reserved` | Must be `0` |
 
-On startup, `packaging/thin_wrapper/frdc_thin.c` validates exact file size (`48 + comp_len`), `magic`, `version == 3`, `reserved == 0`, and CRC-32 before decompressing with `miniz_tinfl` and parsing with `yyjson`. Corrupt packs fail cleanly with exit `6` (`env/*`) and zero UB (verified under ASan + UBSan). BM25 search in C99 uses a pure-C99 `ln()` approximation matching `src/registry/registry.jl` weights.
+On startup, `packaging/thin_wrapper/frdc_thin.c` validates exact file size (`48 + comp_len`), `magic`, `version == 3`, `reserved == 0`, and CRC-32 before decompressing with `miniz_tinfl` and parsing with `yyjson`. Corrupt packs fail cleanly with exit `6` (`env/*`) and zero UB (verified under ASan + UBSan). BM25 search in C99 uses a pure-C99 `ln()` approximation matching `src/registry/registry.jl` weights. The embedded `mcp_instructions`, `mcp_resources`, and `skill_bundle` sections allow `mcp_proxy.c` (`initialize`, `resources/list`, `resources/templates/list`, `resources/read` for both `frdc://docs/*` and `frdc://schema/{op_id}`) and `frdc_thin.c` (`frdc skill print|install`) to serve offline docs and Agent Skills in `< 2 ms` with zero Julia startup and zero repo checkout; pure-Julia `src/engine/embedded_docs.jl` mirrors the same contract (reading repo files when present, or falling back to `FRDCACHE v3` in standalone sysimages).
 
 ## Zero-GC C99 Overwatch Supervisor (`__overwatch`)
 
