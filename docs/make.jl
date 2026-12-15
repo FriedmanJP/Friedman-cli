@@ -713,6 +713,7 @@ makedocs(;
         prettyurls = true,
         canonical = _CANONICAL_URL,
         edit_link = "master",
+        assets = ["assets/custom.css", "assets/theme-toggle.js"],
         size_threshold = 750 * 2^10,
         size_threshold_warn = 500 * 2^10,
     ),
