@@ -47,12 +47,59 @@ jobs:
           julia --project=. -e 'using Pkg; Pkg.instantiate()'
           julia --project=docs -e 'using Pkg; Pkg.instantiate()'
 
-      - name: Lint documentation
+      - name: Lint documentation (pre-build)
         shell: bash
         run: julia --project=. docs/lint_docs.jl
 
-      - name: Build and deploy documentation
+      - name: Build documentation (strict)
         shell: bash
-        run: julia --project=docs -e 'push!(LOAD_PATH, abspath(".")); include("docs/make.jl")'
+        env:
+          FRDC_DOCS_NO_DEPLOY: "1"
+        run: julia --project=docs docs/make.jl
+
+      - name: Lint built documentation (post-build)
+        shell: bash
+        run: julia --project=. docs/lint_docs.jl --check-build
+
+      - name: Deploy documentation (Documenter)
+        shell: bash
+        run: |
+          julia --project=docs -e '
+            using Documenter
+            deploydocs(;
+              repo = "github.com/FriedmanJP/Friedman-cli.git",
+              devbranch = "master",
+              push_preview = true,
+            )
+          '
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Sync root llms.txt and llms-full.txt to gh-pages
+        if: github.event_name == 'push' && (github.ref == 'refs/heads/master' || github.ref == 'refs/heads/dev' || startsWith(github.ref, 'refs/tags/v'))
+        shell: bash
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          GHP_DIR="$(mktemp -d)"
+          trap 'rm -rf "$GHP_DIR"' EXIT
+          git clone --depth 1 --single-branch --branch gh-pages \
+            "https://x-access-token:${GITHUB_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" \
+            "$GHP_DIR"
+          if [ "${GITHUB_REF}" = "refs/heads/dev" ] && [ -f "$GHP_DIR/llms.txt" ]; then
+            echo "gh-pages root llms.txt already exists; skipping root update on dev push."
+            exit 0
+          fi
+          cp -f docs/build/llms.txt "$GHP_DIR/llms.txt"
+          cp -f docs/build/llms-full.txt "$GHP_DIR/llms-full.txt"
+          cd "$GHP_DIR"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add llms.txt llms-full.txt
+          if git diff --cached --quiet; then
+            echo "gh-pages root llms.txt and llms-full.txt already up to date."
+            exit 0
+          fi
+          git commit -m "docs: sync root llms.txt and llms-full.txt (${GITHUB_REF_NAME})"
+          git push origin gh-pages

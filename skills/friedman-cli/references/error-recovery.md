@@ -1,0 +1,66 @@
+# Error Recovery, RFC 6902 Patches & Spill Protocol (`frdc` v2.0.0)
+
+Deterministic error handling contract for Envelope v2 (`schema/envelope-v2.json`), exit codes, MCP auto-spill, and silent `sweep` failures.
+
+## 1. Exit Codes (`0..6`, `130`) & Error Namespaces
+
+There is **no exit code `7`**. Every `FrdcError` maps its namespace prefix deterministically:
+
+| Exit | Namespace | Retryable? | Meaning & Canonical Examples |
+|:---|:---|:---|:---|
+| `0` | — | — | Success (`status: "ok"`) or detached `--async` acceptance (`sweep` still requires checking row status!) |
+| `1` | `internal/*` | `false` | Unexpected internal runtime error (`internal/unexpected`) |
+| `2` | `usage/*` | Usually `true` | CLI grammar (`usage/short-flag-unsupported`, `usage/unexpected-positional`, `usage/unknown-flag`), schema/param (`usage/unknown-param`, `usage/missing-required`, `usage/invalid-choice`, `usage/invalid-type`, `usage/conflicting-options`), DAG validation, DSL sandbox (`usage/dsl-sandbox-denied`), confinement (`usage/path-denied`), MCP cap (`usage/mcp-flat-cap`), or pre-flight memory guardrail (`usage/resource-limit-exceeded`) |
+| `3` | `data/*` | `false` | File/IO (`data/io-error`), format (`data/unsupported-format`, `data/not-serializable`), bundle key (`data/bundle-key-required`, `data/not-a-bundle`), or upstream `DataValidationError` (`data/validation`) / `SerializationError` (`data/serialization`) |
+| `4` | `spec/*` | `true` | Upstream `SpecificationError` (`spec/invalid`), `DimensionMismatch` (`spec/dimension-mismatch`), or incompatible handle type (`spec/wrong-handle-type`) |
+| `5` | `model/*` | Varies | Upstream `ConvergenceError` (`model/convergence`, retryable), `IdentificationError` (`model/identification`), `SingularSystemError` (`model/singular`), `DSGESolveError` (`model/dsge-solve`), `StochasticSingularityError` (`model/stochastic-singularity`, not retryable), `DomainError` (`model/domain`) |
+| `6` | `env/*` | Varies | Missing optional weak dep (`env/missing-optional-dep`; note `Ipopt`/`PATHSolver` are excluded from `GPL-3.0-only` standalone bundles), Overwatch/daemon faults (`env/overwatch-required`, `env/queue-full`, `env/agent-quota-exceeded`, `env/memory-pressure`, `env/oom-killed`, `env/budget-exceeded`, `env/broker-restarted`), or `env/distributed-unsupported` |
+| `130` | `env/cancelled` | `true` | `SIGINT` interruption or cancelled async job |
+
+## 2. `ErrorPayload` Schema & Self-Heal Algorithm
+
+On failure, stdout emits one JSON Envelope v2 with `"status": "error"` and `"error"`:
+`{code, exit_code, retryable, message, mems_exception?, field?, expected?, got?, fix_hint?, suggested_patch?, schema_ref?}`.
+
+Note: `schema_ref` appears in two live formats across the codebase — `"frdc schema --op <id>"` (parameter/spec validator) and `"frdc://schema/<id>"` (exception mapper and guardrails). Extract `<id>` from either format and query `frdc schema --op <id>`.
+
+### Automated Agent Self-Heal Loop
+1. If `exit_code == 0`, verify `status == "ok"` (and for `sweep`, verify `tables[1].columns.status` below).
+2. If `error.suggested_patch` is present (JSON array of RFC 6902 `{op, path, value?}` objects):
+   - Apply `add` / `replace` / `remove` directly to your parameter payload (or corresponding `--kebab-case` CLI flag).
+   - Retry once (max 2 retries per operation).
+3. If `error.suggested_patch` is absent and `error.retryable == true`:
+   - Inspect `error.field`, `error.expected`, `error.fix_hint`, and `frdc schema --op <id>`.
+   - Adjust inputs (e.g. switch handle type, add `--view`, change choice, increase `--max-iter`, or run `--scout`).
+4. If `error.retryable == false` (exit `1`, `3`, `model/stochastic-singularity`, `env/missing-optional-dep`):
+   - Do **not** blindly retry; fix the underlying data/file/model/environment issue first.
+
+## 3. Common RFC 6902 `suggested_patch` Patterns
+
+| Trigger Condition | Error Code | Emitted `suggested_patch` Pattern |
+|:---|:---|:---|
+| Misspelled param (Levenshtein match) | `usage/unknown-param` | `remove` wrong path + `add` closest valid param |
+| Missing required param | `usage/missing-required` | `add` required path with placeholder/default |
+| Invalid enum / preset / solver / estimator / filter | `usage/invalid-choice`, `usage/unknown-*` | `replace` path with closest canonical candidate |
+| Same key in `--params` and CLI flag | `usage/conflicting-options` | `remove` duplicate key from `--params` |
+| Estimator option trap (`n_warmup`, `SMC n_particles`, `DSGEVAR n_smc`) | `usage/invalid-estimator-option` | `remove` wrong key + `add` canonical key (`burnin`, `n_smc`, `n_particles`) |
+| Pre-flight memory guardrail tripped (`bvar`, `smc`, huge grid) | `usage/resource-limit-exceeded` | `replace` `/params/n_draws` (etc.) with safe clamped ceiling (or bypass via `--unsafe-allow-heavy`) |
+| `Distributed` worker RAM ceiling exceeded | `usage/resource-limit-exceeded` | `replace` `/dist_workers` with safe worker count |
+| Iterative solver/estimator failed to converge | `model/convergence` | `[{"op":"replace","path":"/max_iter","value":<2x>}]` |
+
+## 4. MCP `64 KiB` Auto-Spill Recovery
+
+- **Default limits**: CLI `--max-output-bytes` is unlimited; MCP defaults to **`65536` bytes (`64 KiB`)** (`args.max_output_bytes > session > FRDC_MAX_OUTPUT_BYTES > 65536`; set `0` to disable).
+- **What happens on overflow**: On `format == json` and `status == "ok"`, `frdc` atomically writes full output into `.frdc-spill/<sanitized_agent_id>/spill_<pid>_<ns>_<seq>.jld2` (confined inside `FRDC_DATA_ROOT`), appends an artifact with `kind == "spill"`, and progressively shrinks inline tables (head steps `100 -> 50 -> 20 -> 10 -> 5 -> 3 -> spill_summary -> []`).
+- **How to recover cleanly**:
+  1. Check `envelope.artifacts` for `kind == "spill"` and capture its `path`.
+  2. Read targeted slices via `frdc handle show --handle <spill_path> --view <view> --select <cols> --max-rows 20` (or pass `<spill_path>` directly as `--handle` to downstream ops like `irf`, `forecast.run`, `report`, `plot`).
+  3. To avoid future spills, pass `--horizons`, `--vars`, `--select`, `--view`, `--max-rows`, or `--detail summary` (or `emit: false` on intermediate DAG nodes).
+
+## 5. Silent `sweep` Exit-0 Verification Rule
+
+`frdc sweep` returns **exit code `0` and envelope `"status": "ok"` even if 100% of grid points error** (e.g., bad preset parameter name or non-determinate calibration). Agents MUST always execute this check after every `sweep`:
+
+1. Read `tables[1].columns.status` and count entries != `"ok"` (`"error"` indicates failed grid points).
+2. Inspect `envelope.warnings` for `"point <i>: <reason>"` messages.
+3. Never treat `exit_code == 0` alone as proof that a `sweep` succeeded or that `--save-bundle` wrote all points.

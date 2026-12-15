@@ -278,11 +278,63 @@ using Friedman
         found_ops = Set(String[m["op"] for m in ds["matches"]])
         @test "handle.manifest" in found_ops
 
-        # End-to-end dispatch for `schema --search plot`
-        code, rendered = Friedman.dispatch(["schema", "--search", "plot"]; ctx = ctx)
-        @test code == 0
-        parsed = JSON3.read(rendered)
-        @test parsed["status"] == "ok"
-        @test parsed["op"] == "schema"
+        # End-to-end dispatch preserves full nested JSON (parity with C99 FRDCACHE v3 & MCP)
+        code0, rendered0 = Friedman.dispatch(["schema"]; ctx = ctx)
+        @test code0 == 0
+        j0 = JSON3.read(rendered0)
+        @test Int(j0["depth"]) == 0
+        @test j0["pillars"] isa AbstractVector
+        @test !isempty(j0["pillars"])
+        @test "core" in Set(String[String(p["pillar"]) for p in j0["pillars"]])
+        @test j0["next_hints"] isa AbstractDict
+
+        code1, rendered1 = Friedman.dispatch(["schema", "--pillar", "core"]; ctx = ctx)
+        @test code1 == 0
+        j1 = JSON3.read(rendered1)
+        @test Int(j1["depth"]) == 1
+        @test j1["pillar"] == "core"
+        @test j1["operations"] isa AbstractVector
+        @test "handle.info" in Set(String[String(o["op"]) for o in j1["operations"]])
+
+        code2, rendered2 = Friedman.dispatch(["schema", "--op", "estimate.multivariate.var"]; ctx = ctx)
+        @test code2 == 0
+        j2 = JSON3.read(rendered2)
+        @test Int(j2["depth"]) == 2
+        @test j2["op"] == "estimate.multivariate.var"
+        @test j2["cli_flags"] isa AbstractVector
+        @test !isempty(j2["cli_flags"])
+        @test j2["json_schema"] isa AbstractDict
+        @test j2["json_schema"]["\$schema"] == "https://json-schema.org/draft/2020-12/schema"
+        @test haskey(j2["json_schema"]["properties"], :data) || haskey(j2["json_schema"]["properties"], "data")
+
+        code_s, rendered_s = Friedman.dispatch(["schema", "--search", "plot"]; ctx = ctx)
+        @test code_s == 0
+        js_search = JSON3.read(rendered_s)
+        @test js_search["depth"] == "search"
+        @test js_search["query"] == "plot"
+        @test js_search["matches"] isa AbstractVector
+        @test "plot" in Set(String[String(m["op"]) for m in js_search["matches"]])
+
+        code_h, rendered_h = Friedman.dispatch(["estimate.multivariate.var", "--help"]; ctx = ctx)
+        @test code_h == 0
+        jh = JSON3.read(rendered_h)
+        @test Int(jh["depth"]) == 2
+        @test jh["op"] == "estimate.multivariate.var"
+        @test jh["cli_flags"] isa AbstractVector
+        @test jh["json_schema"] isa AbstractDict
+
+        # Unknown op under `schema` still returns structured Envelope v2 error (exit 2)
+        code_err, rendered_err = Friedman.dispatch(["schema", "--op", "nonexistent.op"]; ctx = ctx)
+        @test code_err == 2
+        jerr = JSON3.read(rendered_err)
+        @test jerr["status"] == "error"
+        @test jerr["op"] == "schema"
+        @test jerr["error"]["code"] == "usage/unknown-op"
+
+        # Programmatic execute_op("schema", ...) stays Envelope v2 for DAG/API callers
+        env_schema = Friedman.execute_op("schema", Dict{String,Any}(), ctx)
+        @test env_schema isa Friedman.Envelope
+        @test env_schema.status == "ok"
+        @test env_schema.op == "schema"
     end
 end

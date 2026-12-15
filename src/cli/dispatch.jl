@@ -275,6 +275,12 @@ function execute_op(
     end
 end
 
+function _render_schema_json(schema_dict::Dict{String,Any})::String
+    return sprint() do io
+        write_json_value(io, schema_dict)
+    end
+end
+
 function _dispatch_meta_action(
     action::Symbol,
     op::Union{Nothing,OpSpec},
@@ -313,6 +319,9 @@ function _dispatch_meta_action(
             schema_params[:op] = op.id
         end
         schema_dict = build_schema_response(schema_params, ctx)
+        if ctx.format == :json
+            return (0, _render_schema_json(schema_dict))
+        end
         env = ok_envelope("schema", schema_dict, ctx)
         return (0, render_output(env, ctx))
     end
@@ -417,6 +426,24 @@ function dispatch(
             end
             rendered = out_stream isa IOBuffer ? String(take!(out_stream)) : ""
             return (0, rendered)
+        end
+
+        if parsed.op_id == "schema" &&
+           eff_ctx.format == :json &&
+           parsed.globals.save === nothing &&
+           parsed.globals.save_plot === nothing
+            try
+                _check_agent_budgets!(parsed.globals, eff_ctx)
+                check_cancelled!(eff_ctx.cancel)
+                params = coerce_and_validate_params(parsed.op, parsed.raw_params)
+                schema_dict = build_schema_response(params, eff_ctx)
+                _check_agent_budgets!(parsed.globals, eff_ctx)
+                return (0, _render_schema_json(schema_dict))
+            catch ex
+                err = map_exception(ex; op = "schema")
+                env = error_envelope("schema", err, eff_ctx)
+                return (_envelope_exit_code(env), render_output(env, eff_ctx))
+            end
         end
 
         eff_params = if parsed.op_id == "run" && get(parsed.raw_params, "spec", nothing) == "-" && stdin_io !== nothing

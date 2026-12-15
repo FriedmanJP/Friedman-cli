@@ -1,0 +1,67 @@
+# AGENTS.md — Friedman-cli (`frdc`)
+
+Dual agent contract: **Part 1** operates `frdc` v2.0.0 (`MacroEconometricModels.jl` `=2.1.1`); **Part 2** develops this repo.
+
+## Part 1 — Operating `frdc` as an Agent
+
+### Invocation Grammar & Discovery
+- **Form**: `frdc [leading global flags] <op (1..3 tokens OR dot-ID)> [--kebab-flag val | --flag=val | --params '{...}'|@file|-] [trailing global flags]`.
+- **Long-only**: Short flags (`-f`) fail (`usage/short-flag-unsupported`, exit `2`); negative numbers (`-1`, `-.5`) are valid. Bool op flags support `--no-<flag>`.
+- **Shadowing**: Trailing op flags shadow same-named global flags (`--horizons` on 27 ops, `--agent-id` on `job.submit`/`job.list`, `--format` on `report.refs`, `--view` on 4 ops). Put colliding global flags **before** the op: `frdc --horizons 0,1,4 irf --handle ws.jld2#var2 --horizons 20`.
+- **`--params` conflict**: Passing a key in both `--params` and CLI fails (`usage/conflicting-options` + RFC 6902 patch).
+- **6 positional shorthands only**: `run <spec>`, `schema [<pillar>|<op>]`, `job.{status,result,cancel} <id>`, `job.wait <id>...`.
+- **Discovery (`< 2 ms` C99)**: `frdc schema` -> `frdc schema --search "<kw>"` -> `frdc schema --op <id>` (`structural.preset --list`, `plot --describe`). Never dump all 401 schemas.
+
+### JLD2 v2 Handles & Confinement
+- `m.jld2` (single handle; rejects `#key`), `ws.jld2#key` (bundle; requires `#key`, list via `handle.keys`), `$step_id` / `$step_id.field` (DAG arena).
+- 13 built-in datasets use colon prefix on `--data`/`--handle` (`:denmark`, `:stackloss`, `:grunfeld`, `:mpdta`, `:mp_shocks`, `:gnp_hamilton`, `:nile`, `:pwt`, `:wiot`, `:ddcg`, `:fred_md`, `:fred_qd`, `:mroz`); bare name **only** on `data.example --dataset`.
+- `FRDC_DATA_ROOT` confines all paths (`realpath`); escapes throw `usage/path-denied` (exit `2`).
+
+### Top-10 Footguns
+| # | Trap | Fix |
+|:---|:---|:---|
+| 1 | Op flag shadows global (`--horizons`, `--format`, `--agent-id`) | Place global flag **before** op: `frdc --format text report refs --key johansen --format bibtex` |
+| 2 | JSON int array for `array_string` (`policy_shocks: [1]`) | Pass strings `["1"]` in JSON or `--policy-shocks 1` on CLI |
+| 3 | Missing `:` on `:example` or adding `:` on `data.example` | `--data :denmark` on compute ops; `data.example --dataset denmark` |
+| 4 | Mixing single `.jld2` & `#key`, or saving non-serializable types | Separate single & bundle files; never `--save` `LeontiefModel`/`GhoshModel`/`CompiledEconomy` |
+| 5 | `--select` fails on multi-table envelopes | Pair `--view <name> --select <cols>` |
+| 6 | Structural param spelling, `E_expect`, or `Presets.*` SAM blocks | Presets use ASCII kwargs; `E_expect` is JSON-only (`𝔼[...]` in `.jl`); 8 SAM blocks are bare in DSL |
+| 7 | Estimator option traps | `HMC`/`NUTS`=`burnin`, `SMC`=`n_smc`, `SMC2`=`n_smc`+`n_particles`, `DSGEVAR`=`n_particles`, `tpf`=`--measurement-error` |
+| 8 | Heavy SMC/MCMC or `--parallel distributed` without gate check | Run `structural.estimate --scout` first; `distributed` needs `>= 32 GiB` RAM (or `FRDC_WORKER_MEM_BUDGET_MB >= 750*N`) |
+| 9 | Silent `sweep` exit `0` when grid points fail | Always inspect `tables[1].columns.status` (`"ok"` vs `"error"`) and `warnings[]` |
+| 10 | MCP `64 KiB` auto-spill truncates inline tables | Narrow via `select`/`max_rows`/`horizons`, set `max_output_bytes: 0`, or read `artifacts[kind="spill"].path` |
+
+### RFC 6902 Self-Heal Loop
+Parse Envelope v2 stdout (`schema_version == 2`). If `status == "error"` and `error.retryable`: apply `error.suggested_patch` (`add`/`replace`/`remove`) or consult `error.expected` & `error.schema_ref` (`frdc schema --op <id>` / `frdc://schema/<id>`), then retry (max 2x).
+
+Pointers: [docs/src/quickref.md](docs/src/quickref.md) | [skills/friedman-cli/SKILL.md](skills/friedman-cli/SKILL.md).
+
+## Part 2 — Developing `Friedman-cli`
+
+### Constitutional Laws (C1–C6) — See [docs/clirule.md](docs/clirule.md)
+- **C1**: Pin `MacroEconometricModels = "=2.1.1"` (`const MEM`); 100% live `upstream_fn`/`kwarg_decl` parity; all 8 `MacroModelError` subtypes mapped in `map_exception`.
+- **C2**: 1–3 kebab dot-IDs, long-only `--kebab-case`, Draft 2020-12 schemas (`additionalProperties = false`), handlers `(params::Dict{Symbol,Any}, ctx::ExecutionContext)`.
+- **C3**: Request state in `ExecutionContext` (`Base.ScopedValues`); zero `redirect_std*`, `Random.seed!`, runtime `ENV` writes, `threadid()`, `@eval`/`Core.eval`/`invokelatest`, bare `error`/`@assert`, or unlocked globals. Caps: **`<= 800 LOC`** (`src/`/`test/`), **`<= 750 LOC`** (`docs/`).
+- **C4**: Direct `MEM.report()`, columnar `Tables.jl` (`"NaN"`/`"Inf"`/`"-Inf"` vs `null`), headless `plot_result`/`save_plot` only.
+- **C5**: Exactly **4** non-stdlib `[deps]` (`MacroEconometricModels`, `JLD2`, `JSON3`, `Tables`) — **zero `Distributed`**, **zero MKL** (`[FFTW] provider = "fftw"`). Exact **5-line `GPL-3.0-only` header** + blank line on every `.jl`. Zero banned legacy tokens.
+- **C6**: Zero mocks (real MEMs fixtures), no early `return` in `@testset`, zero-drift docs generator, 2-phase docs linter, 18-task eval.
+
+### Verification Commands (Run Sequentially)
+```bash
+# 1. ParallelTestRunner suites (add --jobs=1 if RAM-constrained)
+julia --startup-file=no --project=. --check-bounds=yes -e 'using Pkg; Pkg.test(; julia_args=["--check-bounds=yes"], test_args=["--lint"])'
+julia --startup-file=no --project=. --check-bounds=yes -e 'using Pkg; Pkg.test(; julia_args=["--check-bounds=yes"], test_args=["--unit"])'
+julia --startup-file=no --project=. --check-bounds=yes -e 'using Pkg; Pkg.test(; julia_args=["--check-bounds=yes"], test_args=["--contracts"])'
+julia --startup-file=no --project=. --check-bounds=yes -e 'using Pkg; Pkg.test(; julia_args=["--check-bounds=yes"], test_args=["--concurrency"])'
+
+# 2. Docs generator drift check, 2-phase linter, Documenter build & eval
+julia --startup-file=no --project=. docs/generate_reference.jl --check
+julia --startup-file=no --project=. docs/lint_docs.jl
+julia --startup-file=no --project=docs docs/make.jl
+julia --startup-file=no --project=. docs/lint_docs.jl --check-build
+julia --startup-file=no --project=. docs/eval/run_doc_eval.jl
+
+# 3. C99 thin wrapper strict + ASan/UBSan build & C99 eval smoke
+julia --startup-file=no --project=. tools/build_thin_wrapper.jl --strict --sanitize --output-dir build/asan-wrapper
+julia --startup-file=no --project=. docs/eval/run_doc_eval.jl --c99-bin build/asan-wrapper/bin/frdc
+```

@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://friedmanjp.github.io/Friedman-cli/schema/envelope-v2.json",
+  "$id": "https://api.friedman.jp/Friedman-cli/stable/schema/envelope-v2.json",
   "title": "Friedman-cli Result Envelope v2",
   "description": "Normative JSON stdout contract for Friedman-cli single-operation and DAG invocations. Non-finite IEEE-754 floats serialize strictly as \"NaN\", \"Inf\", or \"-Inf\"; missing and nothing values serialize as null.",
   "type": "object",
