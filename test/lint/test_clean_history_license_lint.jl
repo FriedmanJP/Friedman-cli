@@ -90,8 +90,8 @@ function _lint_project_toml(proj::AbstractDict)::Vector{String}
     get(proj, "version", nothing) == "2.0.0" ||
         push!(errs, "Project.toml: version must be \"2.0.0\" (got $(repr(get(proj, "version", nothing))))")
     compat = get(proj, "compat", nothing)
-    if !(compat isa AbstractDict) || get(compat, "MacroEconometricModels", nothing) != "=2.1.1"
-        push!(errs, "Project.toml: [compat] must pin MacroEconometricModels = \"=2.1.1\"")
+    if !(compat isa AbstractDict) || get(compat, "MacroEconometricModels", nothing) != "=2.1.3"
+        push!(errs, "Project.toml: [compat] must pin MacroEconometricModels = \"=2.1.3\"")
     end
     deps = get(proj, "deps", Dict{String,Any}())
     non_stdlib = Set{String}(String[k for k in keys(deps) if !(k in _JULIA_STDLIBS)])

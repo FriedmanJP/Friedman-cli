@@ -239,14 +239,14 @@ function _handle_est_favar(params::Dict{Symbol,Any}, ctx::ExecutionContext)
         Y_key, _ = load_matrix_input(params[:key_data]; ctx = ctx, cols = params[:key_vars])
         return MEM.estimate_favar(
             ts.data, Y_key, params[:factors], params[:lags];
-            method = params[:method], panel_varnames = ts.varnames,
+            method = params[:method], panel_varnames = ts.varnames, slow_indices = params[:slow_indices],
             n_draws = params[:n_draws], burnin = params[:burnin], rng = ctx.rng,
         )
     end
     k_idxs = params[:key_vars] === nothing ? Int[size(ts.data, 2)] : _mvf_resolve_indices(params[:key_vars], ts.varnames, "key_vars")
     return MEM.estimate_favar(
         ts.data, k_idxs, params[:factors], params[:lags];
-        method = params[:method], panel_varnames = ts.varnames,
+        method = params[:method], panel_varnames = ts.varnames, slow_indices = params[:slow_indices],
         n_draws = params[:n_draws], burnin = params[:burnin], rng = ctx.rng,
     )
 end
@@ -560,10 +560,11 @@ function register_multivariate_factor_select_ops!()::Nothing
             _mvf_p(:factors, :int; default = 2, desc = "Number of latent factors r >= 1."),
             _mvf_p(:lags, :int; default = 2, desc = "VAR lag order p >= 1."),
             _mvf_p(:method, :symbol; default = :two_step, choices = ["two_step", "bayesian"], desc = "Estimation method.", uk = :method),
+            _mvf_p(:slow_indices, :array_int; desc = "Optional 1-based slow-moving variable indices for two-step factor rotation.", uk = :slow_indices),
             _mvf_p(:n_draws, :int; default = 5000, desc = "Posterior draws for Bayesian FAVAR.", uk = :n_draws),
             _mvf_p(:burnin, :int; default = 1000, desc = "Burn-in draws for Bayesian FAVAR.", uk = :burnin),
         ]),
-        :estimate_favar, [:method, :n_draws, :burnin, :rng], ["favar", "factors", "var", "multivariate", "estimate"])
+        :estimate_favar, [:method, :slow_indices, :n_draws, :burnin, :rng], ["favar", "factors", "var", "multivariate", "estimate"])
 
     _mvf_reg!("estimate.multivariate.qfavar", _handle_est_qfavar,
         "Estimate a Quantile Factor-Augmented VAR (two-step or Variational Bayes).",

@@ -76,6 +76,8 @@ end
             bp = _tsf_ok("spectral.band-power", Dict{String,Any}("handle" => "sd_sm.jld2", "f_low" => 0.1, "f_high" => 1.5), ctx)
             @test bp.tables[1].columns.band_power[1] > 0.0
             _tsf_err("spectral.band-power", Dict{String,Any}("handle" => "y1.jld2"), ctx, "data/wrong-kind")
+            _tsf_ok("spectral.transfer", Dict{String,Any}("filter" => "baxter_king", "truncation" => 12, "n_freq" => 64), ctx)
+            _tsf_ok("spectral.transfer", Dict{String,Any}("filter" => "baxter_king", "truncation" => 12, "pl" => 8.0, "pu" => 40.0, "n_freq" => 64), ctx)
 
             _tsf_ok("select.arima-order", Dict{String,Any}("data" => "y1.jld2", "max_p" => 2, "max_q" => 1, "method" => "css"), ctx)
         end
@@ -167,6 +169,16 @@ end
             _tsf_ok("estimate.timeseries.garch-midas", Dict{String,Any}("data" => "ret1.jld2", "data_lf" => "gm_lf.jld2", "freq_ratio" => 5, "midas_lags" => 4, "max_iter" => 200), ctx)
 
             _tsf_ok("estimate.timeseries.sv", Dict{String,Any}("data" => "ret1.jld2", "n_draws" => 60, "burnin" => 20), ctx)
+            _tsf_ok("estimate.timeseries.sv", Dict{String,Any}(
+                "data" => "ret1.jld2", "n_draws" => 60, "burnin" => 20, "leverage" => true, "dist" => "student_t",
+            ), ctx; save = "sv_full.jld2")
+            sv_m = Friedman.load_handle("sv_full.jld2"; ctx = ctx, cache = nothing)
+            @test sv_m isa _TSF_MEM.SVModel
+            @test _TSF_MEM.coefnames(sv_m) == ["mu", "phi", "sigma_eta", "rho", "nu"]
+            @test length(_TSF_MEM.coef(sv_m)) == 5 && size(_TSF_MEM.vcov(sv_m)) == (5, 5) && all(isfinite, _TSF_MEM.vcov(sv_m))
+            _tsf_ok("report", Dict{String,Any}("handle" => "sv_full.jld2", "backend" => "text"), ctx)
+            _tsf_ok("test.arch-lm", Dict{String,Any}("handle" => "sv_full.jld2", "lags" => 4), ctx)
+            _tsf_ok("test.ljung-box-squared", Dict{String,Any}("handle" => "sv_full.jld2", "lags" => 6), ctx)
             _tsf_ok("estimate.timeseries.ccc", Dict{String,Any}("data" => "ret2.jld2"), ctx)
             _tsf_ok("estimate.timeseries.dcc", Dict{String,Any}("data" => "ret2.jld2", "correction" => "aielli", "max_iter" => 200), ctx)
             _tsf_ok("estimate.timeseries.bekk", Dict{String,Any}("data" => "ret2.jld2", "kind" => "scalar", "max_iter" => 200), ctx)

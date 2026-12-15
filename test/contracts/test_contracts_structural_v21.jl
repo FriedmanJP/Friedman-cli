@@ -38,6 +38,24 @@ const _V21_PF_RBC_DSL = """
 end
 """
 
+const _V21_AUTO_NSSS_RBC_DSL = """
+@model V21AutoNSSSRBC begin
+    @parameters begin
+        beta = 0.99
+        alpha = 0.36
+        delta = 0.025
+        gamma = 2.0
+    end
+    @variables c, k, y
+    @shocks eps
+    @equations begin
+        :euler => c[t]^(-gamma) = beta * c[t + 1]^(-gamma) * (alpha * k[t]^(alpha - 1) + 1 - delta)
+        :prod  => y[t] = k[t - 1]^alpha + eps[t]
+        :cap   => k[t] = (1 - delta) * k[t - 1] + y[t] - c[t]
+    end
+end
+"""
+
 function _v21_exec_ok(
     op_id::String,
     params::Dict{String,Any},
@@ -88,7 +106,7 @@ function _v21_assert_tri_report_parity(handle_ref::String, obj, ctx::Friedman.Ex
     return nothing
 end
 
-@testset "Contracts & Oracles: Structural Macro v2.1.1 End-to-End Suites" begin
+@testset "Contracts & Oracles: Structural Macro v2.1.3 End-to-End Suites" begin
     mktempdir() do dir
         ctx = Friedman.ExecutionContext(;
             cwd = dir,
@@ -679,6 +697,40 @@ end
             @test pf_warm.converged
             @test pf_warm.iterations == 0
             @test maximum(abs.(pf_warm.path .- pf_hom.path)) < 1e-10
+        end
+
+        @testset "H. Symbolic Auto-NSSS & CompiledEconomy ss_plan_cache Sharing (MEMs v2.1.2)" begin
+            _v21_exec_ok("structural.build", Dict{String,Any}("code" => _V21_AUTO_NSSS_RBC_DSL), ctx; save = "nsss_econ.jld2")
+            _v21_exec_ok("structural.steady-state", Dict{String,Any}("handle" => "nsss_econ.jld2"), ctx; save = "nsss_ss.jld2")
+            nsss_ss = Friedman.load_handle("nsss_ss.jld2"; ctx = ctx, cache = nothing)
+            @test nsss_ss isa _V21_MEM.EconomySteadyState && nsss_ss.converged
+            k_ref = ((1.0 / 0.99 - 1.0 + 0.025) / 0.36)^(1.0 / (0.36 - 1.0))
+            @test isapprox(nsss_ss.values[2], k_ref; rtol = 1e-8)
+
+            # Verify CompiledEconomyCache shares MEMs v2.1.2 ss_plan_cache across parameter rebinds
+            econ_nsss = Friedman.load_handle("nsss_econ.jld2"; ctx = ctx, cache = nothing)
+            cc_nsss = Friedman.CompiledEconomyCache(; max_entries = 8)
+            ce1 = Friedman.compiled_cache_get_or_compile(econ_nsss; cache = cc_nsss)
+            econ_c1 = _V21_MEM.Economy(econ_nsss.name, econ_nsss.blocks, econ_nsss.ir, ce1)
+            ss_c1 = _V21_MEM.steady_state(econ_c1)
+            @test ss_c1.converged
+            @test (@atomic ce1.ss_plan_cache.plan) !== nothing
+
+            econ_c2 = Friedman._update_economy_params_cached(econ_c1, Dict(:alpha => 0.34); cache = cc_nsss)
+            @test econ_c2.compiled isa _V21_MEM.CompiledEconomy
+            @test econ_c2.compiled.ss_plan_cache === ce1.ss_plan_cache
+            ss_c2 = _V21_MEM.steady_state(econ_c2)
+            @test ss_c2.converged && !isapprox(ss_c2.values[2], ss_c1.values[2]; rtol = 1e-4)
+
+            nsss_jl = joinpath(dir, "auto_nsss_rbc.jl")
+            write(nsss_jl, _V21_AUTO_NSSS_RBC_DSL)
+            env_sw, _ = _v21_exec_ok("sweep", Dict{String,Any}(
+                "dsl" => nsss_jl, "solve_order" => 1,
+                "grid" => Dict("alpha" => Any[0.34, 0.36]),
+                "metrics" => Any["determined", "residual_norm"],
+            ), ctx)
+            @test env_sw.tables[1].nrows_total == 2
+            @test all(==("ok"), env_sw.tables[1].columns.status)
         end
     end
 end

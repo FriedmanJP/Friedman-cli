@@ -4,7 +4,7 @@ All notable changes to Friedman-cli (`frdc`) are documented in this file.
 
 ## [2.0.0] - 2026-12-15
 
-Clean-slate agent-first econometric and structural-macro runtime targeting `MacroEconometricModels = "=2.1.1"` and Julia `1.13+`.
+Clean-slate agent-first econometric and structural-macro runtime targeting `MacroEconometricModels = "=2.1.3"` and Julia `1.13+`, including MEMs v2.1.2 symbolic Auto-NSSS `CompiledSSPlan` cache sharing and v2.1.3 empirical correctness & keyword parity.
 
 ### Core Runtime & 11-Pillar Command Surface
 - **403 Canonical Operations (`11` Domain Pillars + `control`)**: Long-only `--kebab-case` CLI grammar with Draft 2020-12 JSON Schema (`--params`), static per-op resource metadata (`cost_class`, `base_mem_mb`, `pure_compute`), offline `skill.print` / `skill.install`, `handle.compare`, and polymorphic handle-based post-estimation (`irf` incl. `--from deterministic_ss|stochastic_ss` and `--sss-method`, `fevd`, `hd`, `forecast.*`, `nowcast.*`, `predict`, `residuals`, `report`, `plot` incl. `--var-labels`).
@@ -17,4 +17,4 @@ Clean-slate agent-first econometric and structural-macro runtime targeting `Macr
 ### LLM-First Documentation, Agent Skill & Verification
 - **Machine-Native Docs & Portable Agent Skill**: Redesigned 11-page Documenter.jl site with automated `llms.txt`, `llms-full.txt`, and lowered per-page `.md` mirrors (`api.friedman.jp/Friedman-cli/`), root `AGENTS.md`, portable `agentskills.io` skill bundle (`skills/friedman-cli/SKILL.md` + 4 domain references), and compact agent-first `README.md`.
 - **Zero-Drift Generation, 2-Phase Linter & Closed-Book Eval**: Added `docs/generate_reference.jl` reflecting live `Friedman` registry/presets/errors/`FRDC_*` env vars, 2-phase `docs/lint_docs.jl` enforcing token ceilings and live-registry parity, and `docs/eval/agent_doc_eval.json` + `docs/eval/run_doc_eval.jl` validating executable recipes and 19 closed-book tasks (including offline skill & MCP resources).
-- **Real-Engine Test Coverage (`>95%`, Zero Mocks)**: Tiered `ParallelTestRunner` verification (`--lint`, `--unit`, `--contracts`, `--concurrency`, `--slow`) exercising live `MacroEconometricModels` v2.1.1 estimators, solvers, C99 Overwatch ASan/UBSan builds, and standalone Linux (`x86_64`, `ARM64`) and Windows (`x86_64` / MSIX) bundles.
+- **Real-Engine Test Coverage (`>95%`, Zero Mocks)**: Tiered `ParallelTestRunner` verification (`--lint`, `--unit`, `--contracts`, `--concurrency`, `--slow`) exercising live `MacroEconometricModels` v2.1.3 estimators, solvers, C99 Overwatch ASan/UBSan builds, and standalone Linux (`x86_64`, `ARM64`) and Windows (`x86_64` / MSIX) bundles.

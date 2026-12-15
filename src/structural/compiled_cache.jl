@@ -151,7 +151,7 @@ function _cc_rebind_compiled(base_ce::MEM.CompiledEconomy{K}, ir::MEM.EconomyIR)
         base_ce.sparsity, new_pvals, base_ce.param_index, base_ce.endog_index, base_ce.exog_index,
         base_ce.information, base_ce.expectation_aux, base_ce.kernel, base_ce.derived_kernel,
         base_ce.derived_target_indices, base_ce.ss_override_kernel, base_ce.ss_override_var_indices,
-        base_ce.optimize, base_ce.foc_labels,
+        base_ce.optimize, base_ce.foc_labels, base_ce.ss_plan_cache,
     )
 end
 

@@ -402,7 +402,7 @@ using Friedman
             io3 = IOBuffer()
             Friedman.write_json_value(io3, tp; precision = 4)
             @test occursin("\"name\":\"t\"", String(take!(io3)))
-            rm_obj = MEM.ReproManifest(42, "Xoshiro", 1, "2.1.1", 1, "1.13.0", "darwin", Dict{String,String}(), "2026-01-01", "", "", "", true, nothing, nothing, Dict{String,Any}())
+            rm_obj = MEM.ReproManifest(42, "Xoshiro", 1, "2.1.3", 1, "1.13.0", "darwin", Dict{String,String}(), "2026-01-01", "", "", "", true, nothing, nothing, Dict{String,Any}())
             env_small = Friedman.ok_envelope("data.example", (x = [1.0, 2.0],), ctx; repro_manifest = rm_obj)
             io4 = IOBuffer()
             Friedman.write_json_value(io4, env_small; precision = 4)

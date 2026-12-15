@@ -307,7 +307,7 @@ end
 
         @testset "math.* full coverage (lrvar, lrcov, vcov, conley, wild-cluster, midas, news-impact, linalg)" begin
             cs_sim = _DMI_MEM.dgp_cross_section(ctx.rng; kind = :ols, N = 40)
-            reg_obj = _DMI_MEM.estimate_reg(cs_sim.y, hcat(ones(40), cs_sim.X); varnames = ["const", "x1", "x2"])
+            reg_obj = _DMI_MEM.estimate_reg(cs_sim.y, hcat(cs_sim.X, randn(ctx.rng, 40)); varnames = ["const", "x1", "x2"])
             Friedman.save_handle(reg_obj, "reg.jld2"; ctx = ctx)
 
             pd_g = _DMI_MEM.load_example(:grunfeld)
@@ -429,6 +429,7 @@ end
             _dmi_ok("io.multipliers", Dict{String,Any}("handle" => "io0.jld2", "kind" => "output"), ctx)
             _dmi_ok("io.linkages", Dict{String,Any}("handle" => "io0.jld2", "forward" => "ghosh"), ctx)
             _dmi_ok("io.key-sectors", Dict{String,Any}("handle" => "io0.jld2"), ctx)
+            _dmi_ok("io.key-sectors", Dict{String,Any}("handle" => "io0.jld2", "forward" => "leontief"), ctx)
             _dmi_ok("io.network-stats", Dict{String,Any}("handle" => "io0.jld2"), ctx)
 
             _dmi_ok("io.hypothetical-extraction", Dict{String,Any}("handle" => "io0.jld2", "sectors" => ["1"], "mode" => "complete"), ctx)

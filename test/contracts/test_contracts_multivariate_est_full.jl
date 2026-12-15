@@ -82,11 +82,24 @@ end
                 "data" => "mf3.jld2", "lags" => 1, "low_freq" => [3], "freq_ratio" => 3, "n_draws" => 20, "burnin" => 10,
             ), ctx)
             _mvef_ok("estimate.multivariate.vecm", Dict{String,Any}("data" => ":denmark", "lags" => 2, "rank" => "1"), ctx)
+            _mvef_ok("estimate.multivariate.vecm", Dict{String,Any}(
+                "data" => ":denmark", "lags" => 2, "rank" => "1", "deterministic" => "unrestricted_trend",
+            ), ctx; save = "vecm_ut.jld2")
+            vecm_ut = Friedman.load_handle("vecm_ut.jld2"; ctx = ctx, cache = nothing)
+            @test vecm_ut isa _MVEF_MEM.VECMModel && vecm_ut.deterministic === :unrestricted_trend &&
+                  length(vecm_ut.trend) == 5 && all(isfinite, vecm_ut.trend)
             _mvef_err("estimate.multivariate.vecm", Dict{String,Any}("data" => ":denmark", "rank" => "bad"), ctx, "usage/invalid-type")
 
             _mvef_ok("estimate.multivariate.pvar", Dict{String,Any}("data" => "pvar_d.jld2", "lags" => 1, "collapse" => true), ctx)
             _mvef_ok("estimate.multivariate.pvar-feols", Dict{String,Any}("data" => "pvar_d.jld2", "lags" => 1), ctx)
-            _mvef_ok("estimate.multivariate.qvar", Dict{String,Any}("data" => "var2.jld2", "lags" => 1, "taus" => [0.25, 0.5, 0.75], "n_boot" => 15), ctx)
+            _mvef_ok("estimate.multivariate.qvar", Dict{String,Any}(
+                "data" => "var2.jld2", "lags" => 1, "taus" => [0.25, 0.5, 0.75], "n_boot" => 15,
+            ), ctx; save = "qvar2.jld2")
+            qvar_m = Friedman.load_handle("qvar2.jld2"; ctx = ctx, cache = nothing)
+            @test qvar_m isa _MVEF_MEM.QuantileVARModel && length(qvar_m.A0_se_list) == 3 &&
+                  length(qvar_m.vcov_list) == 3 && all(m -> all(isfinite, m), qvar_m.A0_se_list) &&
+                  all(m -> all(isfinite, m), qvar_m.vcov_list)
+            _mvef_ok("handle.info", Dict{String,Any}("handle" => "qvar2.jld2"), ctx)
 
             # SVAR across all 5 pattern branches + missing/wrong-handle errors
             _mvef_ok("estimate.multivariate.svar", Dict{String,Any}("handle" => "vfit2.jld2", "pattern" => "recursive", "n_starts" => 1, "max_iter" => 50), ctx)
@@ -113,6 +126,7 @@ end
 
             # Local Projections full suite
             _mvef_ok("estimate.multivariate.lp", Dict{String,Any}("data" => "var3.jld2", "shock" => "y1", "horizons" => 4, "lags" => 1), ctx)
+            _mvef_ok("estimate.multivariate.lp", Dict{String,Any}("data" => "var3.jld2", "shock" => "y1", "horizons" => 4, "lags" => 1, "control_vars" => [1, 2]), ctx)
             _mvef_ok("estimate.multivariate.lp-iv", Dict{String,Any}("data" => "lpiv_y.jld2", "instruments" => "lpiv_z.jld2", "shock" => "s", "horizons" => 4, "lags" => 1), ctx)
             _mvef_ok("estimate.multivariate.smooth-lp", Dict{String,Any}("data" => "var2.jld2", "shock" => "1", "horizons" => 6, "lags" => 1, "degree" => 2, "n_knots" => 2, "lambda" => 1.0), ctx)
             _mvef_ok("estimate.multivariate.state-lp", Dict{String,Any}("data" => "var3.jld2", "state_col" => "y3", "shock" => "y1", "horizons" => 3, "lags" => 1, "gamma" => "1.5", "threshold" => "0.0"), ctx)
@@ -122,11 +136,24 @@ end
             _mvef_ok("estimate.multivariate.propensity-lp", Dict{String,Any}("data" => "var2.jld2", "treatment" => "treat.jld2", "covariates" => "covs.jld2", "horizons" => 3, "lags" => 1), ctx)
             _mvef_ok("estimate.multivariate.doubly-robust-lp", Dict{String,Any}("data" => "var2.jld2", "treatment" => "treat.jld2", "covariates" => "covs.jld2", "horizons" => 3, "lags" => 1), ctx)
             _mvef_err("estimate.multivariate.propensity-lp", Dict{String,Any}("data" => "var2.jld2", "treatment" => "treat.jld2", "covariates" => "covs.jld2", "trimming" => [0.8, 0.2]), ctx, "usage/invalid-type")
-            _mvef_ok("estimate.multivariate.structural-lp", Dict{String,Any}("data" => "var2.jld2", "horizons" => 3, "lags" => 1, "var_lags" => 1, "n_boot" => 15), ctx)
+            _mvef_ok("estimate.multivariate.structural-lp", Dict{String,Any}(
+                "data" => "var2.jld2", "horizons" => 3, "lags" => 1, "var_lags" => 1, "n_boot" => 15,
+            ), ctx; save = "slp3.jld2")
+            slp3 = Friedman.load_handle("slp3.jld2"; ctx = ctx, cache = nothing)
+            @test slp3 isa _MVEF_MEM.StructuralLP && size(slp3.irf.values, 1) == 4 && size(slp3.se, 1) == 4
+            _mvef_ok("hd", Dict{String,Any}("handle" => "slp3.jld2", "horizons" => 10), ctx; save = "slp3_hd.jld2")
+            slp3_hd = Friedman.load_handle("slp3_hd.jld2"; ctx = ctx, cache = nothing)
+            @test slp3_hd isa _MVEF_MEM.HistoricalDecomposition && size(slp3_hd.contributions, 1) == 10
+            _mvef_ok("plot", Dict{String,Any}("handle" => "slp3.jld2", "out" => "slp3.svg"), ctx)
+            slp_svg = read(joinpath(dir, "slp3.svg"), String)
+            @test startswith(lstrip(slp_svg), "<svg") || startswith(lstrip(slp_svg), "<?xml")
             env_lpc = _mvef_ok("estimate.multivariate.lp-cholesky", Dict{String,Any}("data" => "var2.jld2", "horizons" => 3, "lags" => 1), ctx)
             @test !isempty(env_lpc.tables) && env_lpc.tables[1].name == "lp_cholesky" &&
                   hasproperty(env_lpc.tables[1].columns, :shock) && hasproperty(env_lpc.tables[1].columns, :std_error)
             _mvef_ok("estimate.multivariate.lp-gmm", Dict{String,Any}("data" => "var2.jld2", "shock" => "1", "horizons" => 3, "lags" => 1), ctx)
+            _mvef_ok("estimate.multivariate.lp-gmm", Dict{String,Any}(
+                "data" => "var2.jld2", "shock" => "1", "response_var" => 2, "horizons" => 3, "lags" => 1, "hac" => false, "bandwidth" => 2,
+            ), ctx)
             _mvef_ok("estimate.multivariate.lp-multi", Dict{String,Any}("data" => "var3.jld2", "shocks" => ["y1", "y2"], "horizons" => 3, "lags" => 1), ctx)
         end
 
@@ -157,9 +184,10 @@ end
             p_names = Friedman.load_handle("panel_d.jld2"; ctx = ctx).varnames
             _mvef_ok("estimate.multivariate.panel-qfm", Dict{String,Any}("data" => "panel_d.jld2", "dep_var" => p_names[1], "regressors" => p_names[2:end], "factors" => "1", "tau" => 0.5), ctx)
 
-            # FAVAR & QFAVAR (both index and external key_data)
+            # FAVAR & QFAVAR (both index and external key_data, plus slow_indices)
             _mvef_ok("estimate.multivariate.favar", Dict{String,Any}("data" => "fac6.jld2", "key_vars" => ["x6"], "factors" => 1, "lags" => 1), ctx)
-            _mvef_ok("estimate.multivariate.favar", Dict{String,Any}("data" => "fac6.jld2", "key_data" => "key1.jld2", "factors" => 1, "lags" => 1), ctx)
+            _mvef_ok("estimate.multivariate.favar", Dict{String,Any}("data" => "fac6.jld2", "key_vars" => ["x6"], "slow_indices" => [1, 2, 3], "factors" => 1, "lags" => 1), ctx)
+            _mvef_ok("estimate.multivariate.favar", Dict{String,Any}("data" => "fac6.jld2", "key_data" => "key1.jld2", "slow_indices" => [1, 2, 3], "factors" => 1, "lags" => 1), ctx)
             _mvef_ok("estimate.multivariate.qfavar", Dict{String,Any}("data" => "fac6.jld2", "key_vars" => ["x6"], "factors" => 1, "lags" => 1, "taus" => [0.5], "vb_maxiter" => 15), ctx)
             _mvef_ok("estimate.multivariate.qfavar", Dict{String,Any}("data" => "fac6.jld2", "key_data" => "key1.jld2", "factors" => 1, "lags" => 1, "taus" => [0.5], "vb_maxiter" => 15), ctx)
 

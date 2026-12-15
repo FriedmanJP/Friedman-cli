@@ -310,7 +310,8 @@ function _handle_id_proxy(params::Dict{Symbol,Any}, ctx::ExecutionContext)
     return MEM.identify_proxy(
         m, Z_mat;
         shocks = shocks_arg, normalize = params[:normalize], align = params[:align],
-        normalize_var = params[:normalize_var], instrument_names = inames, shock_names = params[:shock_names],
+        normalize_var = params[:normalize_var], normalize_value = params[:normalize_value],
+        instrument_names = inames, shock_names = params[:shock_names],
     )
 end
 
@@ -544,10 +545,11 @@ function register_multivariate_identify_ops!()::Nothing
             _mvi_p(:normalize, :symbol; default = :unit_effect, choices = ["unit_effect", "unit_variance"], desc = "Impact normalization.", uk = :normalize),
             _mvi_p(:align, :bool; default = true, desc = "Align instrument sample with VAR residuals.", uk = :align),
             _mvi_p(:normalize_var, :int; default = 1, desc = "Variable index normalized to unit effect.", uk = :normalize_var),
+            _mvi_p(:normalize_value, :float; default = 1.0, desc = "Target impact value for unit_effect normalization.", uk = :normalize_value),
             _mvi_p(:instrument_names, :array_string; desc = "Instrument labels.", uk = :instrument_names),
             _mvi_p(:shock_names, :array_string; desc = "Structural shock labels.", uk = :shock_names),
         ],
-        :identify_proxy, [:shocks, :normalize, :align, :normalize_var, :instrument_names, :shock_names],
+        :identify_proxy, [:shocks, :normalize, :align, :normalize_var, :normalize_value, :instrument_names, :shock_names],
         ["identify", "proxy", "iv", "svar", "multivariate"])
 
     _mvi_reg!("identify.max-share", _handle_id_max_share,
@@ -630,7 +632,7 @@ function register_multivariate_identify_ops!()::Nothing
         ParamSpec[
             h_var,
             _mvi_p(:kernel, :symbol; default = :gaussian, choices = ["gaussian"], desc = "Characteristic kernel.", uk = :kernel),
-            _mvi_p(:sigma, :float; default = 1.0, desc = "Kernel bandwidth.", uk = :sigma),
+            _mvi_p(:sigma, :float; default = nothing, desc = "Kernel bandwidth (default: median heuristic).", uk = :sigma),
             _mvi_p(:max_iter, :int; default = 200, desc = "Max iterations.", uk = :max_iter),
             _mvi_p(:tol, :float; default = 1e-6, desc = "Tolerance.", uk = :tol),
         ],

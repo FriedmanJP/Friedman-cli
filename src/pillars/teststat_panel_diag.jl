@@ -146,18 +146,18 @@ function _tp_make_reg_diag(fn::Function; mode::Symbol = :plain)
     end
 end
 
-_h_tp_hadri(p::Dict{Symbol,Any}, c::ExecutionContext) = MEM.test_hadri(_tp_load_panel_ur(p, c); trend = p[:trend], hetero = p[:hetero], cs_demean = p[:cs_demean])
+_h_tp_hadri(p::Dict{Symbol,Any}, c::ExecutionContext) = MEM.test_hadri(_tp_load_panel_ur(p, c); trend = p[:trend], hetero = p[:hetero], cs_demean = p[:cs_demean], kernel = p[:kernel], bandwidth = p[:bandwidth] === nothing ? :auto : p[:bandwidth])
 _h_tp_breitung(p::Dict{Symbol,Any}, c::ExecutionContext) = MEM.test_breitung(_tp_load_panel_ur(p, c); trend = p[:trend], lags = p[:lags], cs_demean = p[:cs_demean])
 _h_tp_fisher_panel(p::Dict{Symbol,Any}, c::ExecutionContext) = MEM.test_fisher_panel(_tp_load_panel_ur(p, c); base = p[:base], combine = p[:combine], lags = _tp_int_or_sym(p[:lags], (:auto,), "lags"), trend = p[:trend], cs_demean = p[:cs_demean])
 _h_tp_cips(p::Dict{Symbol,Any}, c::ExecutionContext) = MEM.test_pesaran_cips(_tp_load_panel_ur(p, c); lags = _tp_int_or_sym(p[:lags], (:auto,), "lags"), trend = p[:trend])
-_h_tp_moon_perron(p::Dict{Symbol,Any}, c::ExecutionContext) = MEM.test_moon_perron(_tp_load_panel_ur(p, c); r = _tp_int_or_sym(p[:n_factors], (:auto,), "n_factors"))
-_h_tp_panic(p::Dict{Symbol,Any}, c::ExecutionContext) = MEM.test_panic(_tp_load_panel_ur(p, c); r = _tp_int_or_sym(p[:n_factors], (:auto,), "n_factors"), method = p[:method])
+_h_tp_moon_perron(p::Dict{Symbol,Any}, c::ExecutionContext) = MEM.test_moon_perron(_tp_load_panel_ur(p, c); r = _tp_int_or_sym(p[:n_factors], (:auto,), "n_factors"), trend = p[:trend])
+_h_tp_panic(p::Dict{Symbol,Any}, c::ExecutionContext) = MEM.test_panic(_tp_load_panel_ur(p, c); r = _tp_int_or_sym(p[:n_factors], (:auto,), "n_factors"), method = p[:method], lags = p[:lags] === nothing ? :auto : p[:lags], trend = p[:trend])
 _h_tp_panel_ur_sum(p::Dict{Symbol,Any}, c::ExecutionContext) = MEM.panel_unit_root_summary(_tp_load_panel_ur(p, c); r = _tp_int_or_sym(p[:n_factors], (:auto,), "n_factors"), lags = _tp_int_or_sym(p[:lags], (:auto,), "lags"))
 _h_tp_ab_ar(p::Dict{Symbol,Any}, c::ExecutionContext) = MEM.test_arellano_bond_ar(load_handle(p[:handle]; ctx = c); order = p[:order])
 _h_tp_reset(p::Dict{Symbol,Any}, c::ExecutionContext) = MEM.test_reset(load_handle(p[:handle]; ctx = c); powers = p[:powers])
-_h_tp_hausman_iia(p::Dict{Symbol,Any}, c::ExecutionContext) = MEM.test_hausman_iia(load_handle(p[:handle]; ctx = c); omit_category = p[:omit_category])
+_h_tp_hausman_iia(p::Dict{Symbol,Any}, c::ExecutionContext) = MEM.test_hausman_iia(load_handle(p[:handle]; ctx = c); omit_category = p[:omit_category], clusters = p[:clusters])
 _h_tp_shock_indep(p::Dict{Symbol,Any}, c::ExecutionContext) = MEM.test_shock_independence(load_handle(p[:handle]; ctx = c); max_lag = p[:max_lag], rng = c.rng)
-_h_tp_gauss_ng(p::Dict{Symbol,Any}, c::ExecutionContext) = MEM.test_gaussian_vs_nongaussian(load_handle(p[:handle]; ctx = c); distribution = p[:distribution])
+_h_tp_gauss_ng(p::Dict{Symbol,Any}, c::ExecutionContext) = MEM.test_gaussian_vs_nongaussian(load_handle(p[:handle]; ctx = c); distribution = p[:distribution], rng = c.rng)
 _h_tp_fund(p::Dict{Symbol,Any}, c::ExecutionContext) = MEM.test_fundamentalness(load_handle(p[:handle]; ctx = c); max_lag = p[:max_lag], moments = Symbol[Symbol(m) for m in p[:moments]], n_boot = p[:n_boot], rng = c.rng)
 _h_tp_lb_sq(p::Dict{Symbol,Any}, c::ExecutionContext) = MEM.test_ljung_box_squared(_tp_load_vec_or_resid(p, c; allow_direct = true); lags = p[:lags])
 _h_tp_arch_lm(p::Dict{Symbol,Any}, c::ExecutionContext) = MEM.test_arch_lm(_tp_load_vec_or_resid(p, c; allow_direct = true), p[:lags])
@@ -209,13 +209,12 @@ end
 
 function _h_tp_sargan(p::Dict{Symbol,Any}, c::ExecutionContext)
     obj = load_handle(p[:handle]; ctx = c)
-    obj isa MEM.LPIVModel && return MEM.test_sargan(obj, p[:horizon])
     if obj isa MEM.RegModel || obj isa MEM.PanelIVModel
         df = obj.Z === nothing ? 0 : max(0, size(obj.Z, 2) - length(obj.beta))
         return obj.sargan_stat === nothing ? (J_stat = NaN, p_value = NaN, df = df, valid = false) :
             (J_stat = Float64(obj.sargan_stat), p_value = Float64(obj.sargan_pval), df = df, valid = true)
     end
-    return MEM.test_sargan(obj, p[:horizon])
+    return MEM.test_sargan(obj, p[:horizon]; response = p[:response])
 end
 
 function _h_tp_ar(p::Dict{Symbol,Any}, c::ExecutionContext)
@@ -377,9 +376,9 @@ _h_tp_equality(p::Dict{Symbol,Any}, c::ExecutionContext) = let (y, g) = _tp_load
 function _h_tp_t(p::Dict{Symbol,Any}, c::ExecutionContext)
     x = load_vector_input(p[:data]; ctx = c, col = p[:col1])[1]
     if p[:data2] !== nothing
-        return MEM.test_t(x, load_vector_input(p[:data2]; ctx = c, col = p[:col2])[1]; paired = p[:paired], equal_var = p[:equal_var])
+        return MEM.test_t(x, load_vector_input(p[:data2]; ctx = c, col = p[:col2])[1]; paired = p[:paired], equal_var = p[:equal_var], mu = p[:mu])
     elseif p[:col2] !== nothing
-        return MEM.test_t(x, load_vector_input(p[:data]; ctx = c, col = p[:col2])[1]; paired = p[:paired], equal_var = p[:equal_var])
+        return MEM.test_t(x, load_vector_input(p[:data]; ctx = c, col = p[:col2])[1]; paired = p[:paired], equal_var = p[:equal_var], mu = p[:mu])
     end
     return MEM.test_t(x; mu = p[:mu])
 end
@@ -434,6 +433,8 @@ function register_teststat_panel_diag_ops!()::Nothing
     _tp_reg!("test.hadri", :test_hadri, _h_tp_hadri, vcat(pur_p(), ParamSpec[
         _tp_p(:trend, :symbol; def = :constant, ch = ["constant", "trend"], desc = "Deterministics.", ukw = :trend),
         _tp_p(:hetero, :bool; def = true, desc = "Heteroskedastic LRV.", ukw = :hetero), _tp_p(:cs_demean, :bool; def = false, desc = "CS demean.", ukw = :cs_demean),
+        _tp_p(:kernel, :symbol; def = :qs, ch = ["qs", "bartlett"], desc = "LRV kernel (qs or bartlett).", ukw = :kernel),
+        _tp_p(:bandwidth, :int; desc = "Optional non-negative LRV bandwidth (omit for automatic).", ukw = :bandwidth),
     ]), "Hadri (2000) LM panel stationarity test.", ["test", "panel", "unit-root", "hadri"]; plot = true)
     _tp_reg!("test.breitung", :test_breitung, _h_tp_breitung, vcat(pur_p(), ParamSpec[
         _tp_p(:trend, :symbol; def = :constant, ch = ["none", "constant", "trend"], desc = "Deterministics.", ukw = :trend),
@@ -447,10 +448,14 @@ function register_teststat_panel_diag_ops!()::Nothing
     _tp_reg!("test.pesaran-cips", :test_pesaran_cips, _h_tp_cips, vcat(pur_p(), ParamSpec[
         _tp_p(:lags, :string; def = "auto", desc = "CADF lags ('auto'/int).", ukw = :lags), _tp_p(:trend, :symbol; def = :constant, ch = ["none", "constant", "trend"], desc = "Deterministics.", ukw = :trend),
     ]), "Pesaran (2007) CIPS panel unit-root test.", ["test", "panel", "unit-root", "cips"]; plot = true)
-    _tp_reg!("test.moon-perron", :test_moon_perron, _h_tp_moon_perron, vcat(pur_p(), [_tp_p(:n_factors, :string; def = "auto", desc = "Factors r ('auto'/int).", ukw = :r)]),
-        "Moon-Perron (2004) factor-defactored panel unit-root test.", ["test", "panel", "unit-root", "moon-perron"]; plot = true)
+    _tp_reg!("test.moon-perron", :test_moon_perron, _h_tp_moon_perron, vcat(pur_p(), ParamSpec[
+        _tp_p(:n_factors, :string; def = "auto", desc = "Factors r ('auto'/int).", ukw = :r),
+        _tp_p(:trend, :symbol; def = :constant, ch = ["none", "constant", "trend"], desc = "Deterministics.", ukw = :trend),
+    ]), "Moon-Perron (2004) factor-defactored panel unit-root test.", ["test", "panel", "unit-root", "moon-perron"]; plot = true)
     _tp_reg!("test.panic", :test_panic, _h_tp_panic, vcat(pur_p(), ParamSpec[
         _tp_p(:n_factors, :string; def = "auto", desc = "Factors r ('auto'/int).", ukw = :r), _tp_p(:method, :symbol; def = :pooled, ch = ["pooled", "individual"], desc = "PANIC mode.", ukw = :method),
+        _tp_p(:lags, :int; desc = "Optional non-negative ADF lag order (omit for automatic).", ukw = :lags),
+        _tp_p(:trend, :symbol; def = :constant, ch = ["none", "constant", "trend"], desc = "Deterministics.", ukw = :trend),
     ]), "Bai-Ng (2004) PANIC panel unit-root test.", ["test", "panel", "unit-root", "panic"]; plot = true)
     _tp_reg!("test.panel-unit-root-summary", :panel_unit_root_summary, _h_tp_panel_ur_sum, vcat(pur_p(), ParamSpec[
         _tp_p(:n_factors, :string; def = "auto", desc = "Factors r ('auto'/int).", ukw = :r), _tp_p(:lags, :string; def = "auto", desc = "Lags ('auto'/int).", ukw = :lags),
@@ -512,8 +517,10 @@ function register_teststat_panel_diag_ops!()::Nothing
         "Pairwise or block Granger non-causality test (VAR/VECM).", ["test", "var", "vecm", "granger"]; acc = true)
     _tp_reg!("test.reset", :test_reset, _h_tp_reset, vcat(h1_p(), [_tp_p(:powers, :array_int; def = [2, 3, 4], desc = "Fitted powers >= 2.", ukw = :powers)]),
         "Ramsey RESET functional-form misspecification test.", ["test", "regression", "reset"]; acc = true)
-    _tp_reg!("test.sargan", :test_sargan, _h_tp_sargan, vcat(h1_p(), [_tp_p(:horizon, :int; def = 0, desc = "LP-IV horizon h.")]),
-        "Sargan-Hansen J-test for overidentifying IV restrictions.", ["test", "iv", "sargan"]; acc = true, prod = false)
+    _tp_reg!("test.sargan", :test_sargan, _h_tp_sargan, vcat(h1_p(), ParamSpec[
+        _tp_p(:horizon, :int; def = 0, desc = "LP-IV horizon h."),
+        _tp_p(:response, :int; desc = "Optional 1-based LP-IV response index.", ukw = :response),
+    ]), "Sargan-Hansen J-test for overidentifying IV restrictions.", ["test", "iv", "sargan"]; acc = true, prod = false)
     _tp_reg!("test.anderson-rubin", :test_anderson_rubin, _h_tp_ar, vcat(h1_p(), ParamSpec[
         _tp_p(:beta0, :array_float; req = true, desc = "Hypothesized endogenous slope(s)."),
         _tp_p(:cov_type, :symbol; ch = ["ols", "hc0", "hc1", "hc2", "hc3", "cluster"], desc = "Covariance override.", ukw = :cov_type),
@@ -527,13 +534,15 @@ function register_teststat_panel_diag_ops!()::Nothing
         _tp_p(:handle, :handle; req = true, desc = "SVAR/ICA/non-Gaussian identification handle."), _tp_p(:var_handle, :handle; desc = "Parent VARModel handle."),
         _tp_p(:restrictions, :json; desc = "Optional restriction matrix.", ukw = :restrictions), _tp_p(:n_boot, :int; def = 999, desc = "Bootstrap reps.", ukw = :n_boot),
     ], "Overidentification test for structural SVAR/SVEC models.", ["test", "svar", "overidentification"]; acc = true, extra_ukw = [:rng])
-    _tp_reg!("test.hausman-iia", :test_hausman_iia, _h_tp_hausman_iia, vcat(h1_p(), [_tp_p(:omit_category, :int; req = true, desc = "Category to omit.", ukw = :omit_category)]),
-        "Hausman-McFadden IIA test for multinomial logit.", ["test", "mlogit", "iia"]; acc = true)
+    _tp_reg!("test.hausman-iia", :test_hausman_iia, _h_tp_hausman_iia, vcat(h1_p(), ParamSpec[
+        _tp_p(:omit_category, :int; req = true, desc = "Category to omit.", ukw = :omit_category),
+        _tp_p(:clusters, :array_int; desc = "Optional cluster IDs (required for clustered models).", ukw = :clusters),
+    ]), "Hausman-McFadden IIA test for multinomial logit.", ["test", "mlogit", "iia"]; acc = true)
     _tp_reg!("test.shock-independence", :test_shock_independence, _h_tp_shock_indep, vcat(h1_p(), [_tp_p(:max_lag, :int; def = 10, desc = "Max lag.", ukw = :max_lag)]),
         "Portmanteau and distance-covariance shock independence test.", ["test", "svar", "independence"]; acc = true, extra_ukw = [:rng])
     _tp_reg!("test.gaussian-vs-nongaussian", :test_gaussian_vs_nongaussian, _h_tp_gauss_ng, vcat(h1_p(), [
         _tp_p(:distribution, :symbol; def = :student_t, ch = ["student_t", "mixture_normal", "mixture_normal_asym", "pml", "skew_normal"], desc = "Non-Gaussian family.", ukw = :distribution),
-    ]), "LR test of Gaussian vs non-Gaussian SVAR shocks.", ["test", "svar", "nongaussian"]; acc = true)
+    ]), "LR test of Gaussian vs non-Gaussian SVAR shocks.", ["test", "svar", "nongaussian"]; acc = true, extra_ukw = [:rng])
     _tp_reg!("test.fundamentalness", :test_fundamentalness, _h_tp_fund, vcat(h1_p(), ParamSpec[
         _tp_p(:max_lag, :int; def = 6, desc = "Max lead/lag.", ukw = :max_lag), _tp_p(:moments, :array_string; def = ["skew", "kurt"], desc = "Moments.", ukw = :moments),
         _tp_p(:n_boot, :int; def = 499, desc = "Bootstrap reps.", ukw = :n_boot),
@@ -662,7 +671,7 @@ function register_teststat_panel_diag_ops!()::Nothing
     ], "One-way classical or Welch ANOVA.", ["test", "classical", "anova"])
     _tp_reg!("test.t", :test_t, _h_tp_t, ParamSpec[
         _tp_p(:data, :path; req = true, desc = "Dataset/vector for sample 1."), _tp_p(:col1, :string; desc = "Sample 1 column."), _tp_p(:col2, :string; desc = "Optional sample 2 column."),
-        _tp_p(:data2, :path; desc = "Optional separate sample 2."), _tp_p(:mu, :float; def = 0.0, desc = "One-sample null mean.", ukw = :mu),
+        _tp_p(:data2, :path; desc = "Optional separate sample 2."), _tp_p(:mu, :float; def = 0.0, desc = "Null mean / difference.", ukw = :mu),
         _tp_p(:paired, :bool; def = false, desc = "Paired t-test.", ukw = :paired), _tp_p(:equal_var, :bool; def = true, desc = "Equal-variance vs Welch.", ukw = :equal_var),
     ], "Student's one-sample, paired, or two-sample t-test.", ["test", "classical", "t-test"])
     _tp_reg!("test.cor", :test_cor, _h_tp_cor, ParamSpec[

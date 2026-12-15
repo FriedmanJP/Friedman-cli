@@ -166,7 +166,7 @@ end
 
 function _handle_io_key_sectors(params::Dict{Symbol,Any}, ctx::ExecutionContext)
     io = _io_load_data(params[:handle], ctx)
-    cls = MEM.key_sectors(io)
+    cls = MEM.key_sectors(io; forward = params[:forward])
     return (sector = copy(io.sectors), classification = String[string(c) for c in cls], is_key = Bool[c === :key for c in cls])
 end
 
@@ -381,7 +381,10 @@ function register_io_ops!()::Nothing
     register_op!(OpSpec(
         "io.key-sectors", _handle_io_key_sectors;
         pillar = :io, summary = "Classify sectors into Rasmussen linkage quadrants (key, backward, forward, weak).",
-        params = [io_h], upstream_fn = :key_sectors, upstream_kwargs = Symbol[],
+        params = [
+            io_h,
+            ParamSpec(:forward; type = :symbol, default = :ghosh, choices = ["ghosh", "leontief"], description = "Forward linkage basis: ghosh or leontief.", upstream_kwarg = :forward),
+        ], upstream_fn = :key_sectors, upstream_kwargs = [:forward],
         accepts_handle = true, tags = ["io", "key-sectors", "linkages", "classification"],
     ))
 

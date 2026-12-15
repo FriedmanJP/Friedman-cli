@@ -135,8 +135,8 @@ using Friedman
             ), ctx)
             @test env_diff.status == "ok"
 
-            d1 = Dict("a" => :sym, "ver" => v"2.1.1", "dt" => DateTime(2026, 1, 1), "nested" => Dict("x" => 1, "y" => (2, missing)), "timestamp" => "t1")
-            d2 = Dict("a" => :sym, "ver" => v"2.1.1", "dt" => DateTime(2026, 1, 1), "nested" => Dict("x" => 2, "y" => (2, missing)), "timestamp" => "t2")
+            d1 = Dict("a" => :sym, "ver" => v"2.1.3", "dt" => DateTime(2026, 1, 1), "nested" => Dict("x" => 1, "y" => (2, missing)), "timestamp" => "t1")
+            d2 = Dict("a" => :sym, "ver" => v"2.1.3", "dt" => DateTime(2026, 1, 1), "nested" => Dict("x" => 2, "y" => (2, missing)), "timestamp" => "t2")
             dm_no_ts = Friedman.diff_manifests(d1, d2; include_timestamp = false)
             @test !dm_no_ts["matched"] && dm_no_ts["n_diffs"] == 1 && haskey(dm_no_ts["diffs"], "nested.x")
             dm_ts = Friedman.diff_manifests(d1, d2; include_timestamp = true)
