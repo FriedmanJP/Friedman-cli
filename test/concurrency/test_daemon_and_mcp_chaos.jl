@@ -247,16 +247,21 @@ end
                     else
                         @test r.frame.msg_type == Friedman.MSG_EXEC_DONE
                         @test Int(r.body["exit_code"]) == 0
-                        env = assert_envelope_v2(String(r.body["output"]))
-                        @test env["status"] == "ok"
                         if r.kind === :schema
-                            @test env["op"] == "schema"
-                        elseif r.kind === :example
-                            @test env["op"] == "data.example"
-                            @test Int(env["tables"][1]["nrows_total"]) == 55
+                            schema_out = JSON3.read(String(r.body["output"]))
+                            @test Int(schema_out["depth"]) == 0
+                            @test schema_out["pillars"] isa AbstractVector
+                            @test !isempty(schema_out["pillars"])
                         else
-                            @test env["op"] == "estimate.multivariate.var"
-                            @test !isempty(env["tables"])
+                            env = assert_envelope_v2(String(r.body["output"]))
+                            @test env["status"] == "ok"
+                            if r.kind === :example
+                                @test env["op"] == "data.example"
+                                @test Int(env["tables"][1]["nrows_total"]) == 55
+                            else
+                                @test env["op"] == "estimate.multivariate.var"
+                                @test !isempty(env["tables"])
+                            end
                         end
                     end
                 end

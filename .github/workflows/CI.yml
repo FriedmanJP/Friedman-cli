@@ -74,6 +74,7 @@ jobs:
             --sanitize
           "$WRAP_DIR/bin/frdc" --version
           "$WRAP_DIR/bin/frdc" schema --search huggett >/dev/null
+          julia --startup-file=no --project=. docs/eval/run_doc_eval.jl --c99-bin "$WRAP_DIR/bin/frdc"
 
       - name: Syntax-check C99 standalone driver (frdc_driver.c)
         shell: bash
@@ -269,10 +270,22 @@ jobs:
           julia --project=. -e 'using Pkg; Pkg.instantiate()'
           julia --project=docs -e 'using Pkg; Pkg.instantiate()'
 
-      - name: Lint documentation
+      - name: Lint documentation (pre-build)
         shell: bash
         run: julia --project=. docs/lint_docs.jl
 
       - name: Build documentation (strict)
         shell: bash
-        run: julia --project=docs -e 'push!(LOAD_PATH, abspath(".")); include("docs/make.jl")'
+        env:
+          FRDC_DOCS_NO_DEPLOY: "1"
+        run: julia --project=docs docs/make.jl
+
+      - name: Lint built documentation (post-build)
+        shell: bash
+        run: julia --project=. docs/lint_docs.jl --check-build
+
+      - name: Run doc recipe smoke and closed-book agent eval
+        shell: bash
+        env:
+          OPENBLAS_NUM_THREADS: "1"
+        run: julia --startup-file=no --project=. docs/eval/run_doc_eval.jl

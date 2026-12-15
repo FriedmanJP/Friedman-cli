@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://friedmanjp.github.io/Friedman-cli/schema/dag-v2.json",
+  "$id": "https://api.friedman.jp/Friedman-cli/stable/schema/dag-v2.json",
   "title": "Friedman-cli DAG Specification v2",
   "description": "Normative JSON Schema for single-shot in-memory multi-step econometric DAG pipelines executed via `frdc run` or MCP `frdc_run_dag`.",
   "type": "object",
@@ -84,6 +84,13 @@
             "vars": {
               "oneOf": [
                 { "type": "null" },
+                { "type": "array", "items": { "type": "string" } }
+              ]
+            },
+            "var_labels": {
+              "oneOf": [
+                { "type": "null" },
+                { "type": "string" },
                 { "type": "array", "items": { "type": "string" } }
               ]
             },

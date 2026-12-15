@@ -1,0 +1,498 @@
+{
+  "schema_version": 1,
+  "description": "D5a closed-book deterministic econometric agent evaluation suite: 18 tasks covering all 11 domain pillars, control orchestration, and RFC 6902 error self-heal.",
+  "tasks": [
+    {
+      "id": "T01_schema_discovery",
+      "pillar": "control",
+      "prompt": "Discover enabled pillars and inspect the exact parameter schema for estimate.multivariate.var.",
+      "steps": [
+        {
+          "args": ["schema"],
+          "expect_exit": 0,
+          "output_kind": "raw_json",
+          "assert": {
+            "json_eq": { "depth": 0 },
+            "json_min_len": { "pillars": 11 },
+            "json_min_val": { "total_ops": 400 }
+          }
+        },
+        {
+          "args": ["schema", "--op", "estimate.multivariate.var"],
+          "expect_exit": 0,
+          "output_kind": "raw_json",
+          "assert": {
+            "json_eq": { "depth": 2, "op": "estimate.multivariate.var" },
+            "json_min_len": { "cli_flags": 1 },
+            "json_has_keys": ["json_schema", "cli_flags"]
+          }
+        }
+      ]
+    },
+    {
+      "id": "T02_data_and_handle_info",
+      "pillar": "data",
+      "prompt": "Load bundled :denmark dataset into a JLD2 v2 handle and inspect its O(1) metadata via handle.info.",
+      "steps": [
+        {
+          "args": ["--save", "denmark.jld2", "data.example", "--dataset", "denmark"],
+          "expect_exit": 0,
+          "output_kind": "envelope",
+          "assert": {
+            "status": "ok",
+            "mode": "single",
+            "op": "data.example",
+            "min_tables": 1,
+            "files_exist": ["denmark.jld2"]
+          }
+        },
+        {
+          "args": ["handle.info", "--handle", "denmark.jld2"],
+          "expect_exit": 0,
+          "output_kind": "envelope",
+          "assert": {
+            "status": "ok",
+            "mode": "single",
+            "op": "handle.info",
+            "min_tables": 1
+          }
+        }
+      ]
+    },
+    {
+      "id": "T03_math_hac_lrvar",
+      "pillar": "math",
+      "prompt": "Estimate Bartlett-kernel HAC long-run variance of LRM from :denmark.",
+      "steps": [
+        {
+          "args": ["math.lrvar", "--data", ":denmark", "--col", "LRM", "--kernel", "bartlett"],
+          "expect_exit": 0,
+          "output_kind": "envelope",
+          "assert": {
+            "status": "ok",
+            "mode": "single",
+            "op": "math.lrvar",
+            "min_tables": 1
+          }
+        }
+      ]
+    },
+    {
+      "id": "T04_timeseries_hp_and_arima",
+      "pillar": "timeseries",
+      "prompt": "Apply Hodrick-Prescott filter to :gnp_hamilton and estimate ARIMA(1,1,1) on :nile.",
+      "steps": [
+        {
+          "args": ["filter.hp", "--data", ":gnp_hamilton"],
+          "expect_exit": 0,
+          "output_kind": "envelope",
+          "assert": {
+            "status": "ok",
+            "mode": "single",
+            "op": "filter.hp",
+            "min_tables": 1
+          }
+        },
+        {
+          "args": ["estimate.timeseries.arima", "--data", ":nile", "--ar-order", "1", "--diff-order", "1", "--ma-order", "1"],
+          "expect_exit": 0,
+          "output_kind": "envelope",
+          "assert": {
+            "status": "ok",
+            "mode": "single",
+            "op": "estimate.timeseries.arima",
+            "min_tables": 1
+          }
+        }
+      ]
+    },
+    {
+      "id": "T05_multivariate_var_and_irf",
+      "pillar": "multivariate",
+      "prompt": "Estimate VAR(2) on :denmark and compute Cholesky IRF with shadowed leading --horizons 0,1,4 output filter and trailing --horizons 8.",
+      "steps": [
+        {
+          "args": ["--save", "var_denmark.jld2", "estimate.multivariate.var", "--data", ":denmark", "--lags", "2"],
+          "expect_exit": 0,
+          "output_kind": "envelope",
+          "assert": {
+            "status": "ok",
+            "mode": "single",
+            "op": "estimate.multivariate.var",
+            "min_tables": 1,
+            "files_exist": ["var_denmark.jld2"]
+          }
+        },
+        {
+          "args": ["--horizons", "0,1,4", "irf", "--handle", "var_denmark.jld2", "--horizons", "8", "--method", "cholesky"],
+          "expect_exit": 0,
+          "output_kind": "envelope",
+          "assert": {
+            "status": "ok",
+            "mode": "single",
+            "op": "irf",
+            "min_tables": 1,
+            "table1_col_values_subset": { "horizon": [0, 1, 4] }
+          }
+        }
+      ]
+    },
+    {
+      "id": "T06_multivariate_lp",
+      "pillar": "multivariate",
+      "prompt": "Drop sample-boundary NaN rows from :mp_shocks and estimate Jorda (2005) Local Projections for monetary shock rr through horizon 6.",
+      "steps": [
+        {
+          "args": ["--save", "mp_clean.jld2", "data.dropna", "--handle", ":mp_shocks", "--vars", "ygap,infl,ffr,rr"],
+          "expect_exit": 0,
+          "output_kind": "envelope",
+          "assert": {
+            "status": "ok",
+            "mode": "single",
+            "op": "data.dropna",
+            "min_tables": 1,
+            "files_exist": ["mp_clean.jld2"]
+          }
+        },
+        {
+          "args": ["estimate.multivariate.lp", "--data", "mp_clean.jld2", "--cols", "ygap,infl,ffr,rr", "--shock", "rr", "--horizons", "6"],
+          "expect_exit": 0,
+          "output_kind": "envelope",
+          "assert": {
+            "status": "ok",
+            "mode": "single",
+            "op": "estimate.multivariate.lp",
+            "min_tables": 1
+          }
+        }
+      ]
+    },
+    {
+      "id": "T07_cross_section_ols",
+      "pillar": "regression",
+      "prompt": "Estimate cross-section OLS on :stackloss with dependent variable stack.loss.",
+      "steps": [
+        {
+          "args": ["estimate.regression.reg", "--data", ":stackloss", "--depvar", "stack.loss"],
+          "expect_exit": 0,
+          "output_kind": "envelope",
+          "assert": {
+            "status": "ok",
+            "mode": "single",
+            "op": "estimate.regression.reg",
+            "min_tables": 1
+          }
+        }
+      ]
+    },
+    {
+      "id": "T08_panel_fe_and_did",
+      "pillar": "regression",
+      "prompt": "Estimate panel fixed-effects regression on :grunfeld and Callaway-Sant'Anna staggered DiD on :mpdta.",
+      "steps": [
+        {
+          "args": ["estimate.regression.panel-reg", "--data", ":grunfeld", "--depvar", "invest", "--model", "fe"],
+          "expect_exit": 0,
+          "output_kind": "envelope",
+          "assert": {
+            "status": "ok",
+            "mode": "single",
+            "op": "estimate.regression.panel-reg",
+            "min_tables": 1
+          }
+        },
+        {
+          "args": ["estimate.regression.did", "--data", ":mpdta", "--outcome", "lemp", "--treatment", "first_treat", "--method", "callaway_santanna"],
+          "expect_exit": 0,
+          "output_kind": "envelope",
+          "assert": {
+            "status": "ok",
+            "mode": "single",
+            "op": "estimate.regression.did",
+            "min_tables": 1
+          }
+        }
+      ]
+    },
+    {
+      "id": "T09_unit_root_and_cointegration",
+      "pillar": "teststat",
+      "prompt": "Run ADF unit-root test on :denmark LRM and Johansen cointegration test on LRM,LRY,IBO,IDE with 2 lags.",
+      "steps": [
+        {
+          "args": ["test.adf", "--data", ":denmark", "--col", "LRM"],
+          "expect_exit": 0,
+          "output_kind": "envelope",
+          "assert": {
+            "status": "ok",
+            "mode": "single",
+            "op": "test.adf",
+            "min_tables": 1
+          }
+        },
+        {
+          "args": ["test.johansen", "--data", ":denmark", "--cols", "LRM,LRY,IBO,IDE", "--lags", "2"],
+          "expect_exit": 0,
+          "output_kind": "envelope",
+          "assert": {
+            "status": "ok",
+            "mode": "single",
+            "op": "test.johansen",
+            "min_tables": 1
+          }
+        }
+      ]
+    },
+    {
+      "id": "T10_panel_diagnostics_cips",
+      "pillar": "teststat",
+      "prompt": "Run Pesaran (2007) CIPS second-generation panel unit-root test on :pwt rgdpe with automatic lags.",
+      "steps": [
+        {
+          "args": ["test.pesaran-cips", "--data", ":pwt", "--col", "rgdpe", "--lags", "auto"],
+          "expect_exit": 0,
+          "output_kind": "envelope",
+          "assert": {
+            "status": "ok",
+            "mode": "single",
+            "op": "test.pesaran-cips",
+            "min_tables": 1
+          }
+        }
+      ]
+    },
+    {
+      "id": "T11_io_leontief_and_bf",
+      "pillar": "io",
+      "prompt": "Compute Leontief inverse on :wiot and calibrate a Baqaee-Farhi production network to extract Hulten weights.",
+      "steps": [
+        {
+          "args": ["io.leontief", "--handle", ":wiot"],
+          "expect_exit": 0,
+          "output_kind": "envelope",
+          "assert": {
+            "status": "ok",
+            "mode": "single",
+            "op": "io.leontief",
+            "min_tables": 1
+          }
+        },
+        {
+          "args": ["--save", "bf_net.jld2", "io.bf.network", "--handle", ":wiot"],
+          "expect_exit": 0,
+          "output_kind": "envelope",
+          "assert": {
+            "status": "ok",
+            "mode": "single",
+            "op": "io.bf.network",
+            "min_tables": 1,
+            "files_exist": ["bf_net.jld2"]
+          }
+        },
+        {
+          "args": ["io.bf.hulten", "--handle", "bf_net.jld2"],
+          "expect_exit": 0,
+          "output_kind": "envelope",
+          "assert": {
+            "status": "ok",
+            "mode": "single",
+            "op": "io.bf.hulten",
+            "min_tables": 1
+          }
+        }
+      ]
+    },
+    {
+      "id": "T12_structural_preset_and_solve",
+      "pillar": "structural",
+      "prompt": "Instantiate the woodford_2003 dispersed-information preset and solve it via structural.solve.",
+      "steps": [
+        {
+          "args": ["--save", "wf_econ.jld2", "structural.preset", "--name", "woodford_2003"],
+          "expect_exit": 0,
+          "output_kind": "envelope",
+          "assert": {
+            "status": "ok",
+            "mode": "single",
+            "op": "structural.preset",
+            "min_tables": 1,
+            "files_exist": ["wf_econ.jld2"]
+          }
+        },
+        {
+          "args": ["--save", "wf_sol.jld2", "structural.solve", "--handle", "wf_econ.jld2"],
+          "expect_exit": 0,
+          "output_kind": "envelope",
+          "assert": {
+            "status": "ok",
+            "mode": "single",
+            "op": "structural.solve",
+            "min_tables": 1,
+            "files_exist": ["wf_sol.jld2"]
+          }
+        }
+      ]
+    },
+    {
+      "id": "T13_structural_dsl_build",
+      "pillar": "structural",
+      "prompt": "Build a 4-equation New Keynesian Economy via Mode B zero-eval DSL sandbox (structural.build --code).",
+      "steps": [
+        {
+          "args": [
+            "--save", "nk_dsl.jld2",
+            "structural.build",
+            "--code",
+            "@model EvalNK begin\n    @parameters begin\n        beta = 0.99\n        sigma = 1.0\n        kappa = 0.15\n        phi_pi = 1.5\n        phi_y = 0.125\n        rho_r = 0.5\n        rho_a = 0.8\n        sigma_r = 0.01\n        sigma_a = 0.01\n    end\n    @variables y, pi_inf, r, a\n    @shocks begin\n        eps_r ~ Normal(0, sigma_r)\n        eps_a ~ Normal(0, sigma_a)\n    end\n    @equations begin\n        :is     => y[t] = 𝔼[y[t + 1]] - (1 / sigma) * (r[t] - 𝔼[pi_inf[t + 1]]) + a[t]\n        :nkpc   => pi_inf[t] = beta * 𝔼[pi_inf[t + 1]] + kappa * y[t]\n        :taylor => r[t] = rho_r * r[t - 1] + (1 - rho_r) * (phi_pi * pi_inf[t] + phi_y * y[t]) + eps_r[t]\n        :demand => a[t] = rho_a * a[t - 1] + eps_a[t]\n    end\n    @steady_state begin\n        y = 0.0\n        pi_inf = 0.0\n        r = 0.0\n        a = 0.0\n    end\nend"
+          ],
+          "expect_exit": 0,
+          "output_kind": "envelope",
+          "assert": {
+            "status": "ok",
+            "mode": "single",
+            "op": "structural.build",
+            "min_tables": 1,
+            "files_exist": ["nk_dsl.jld2"]
+          }
+        }
+      ]
+    },
+    {
+      "id": "T14_dag_zero_copy_pipeline",
+      "pillar": "control",
+      "prompt": "Run a single-shot zero-copy DAG fitting VAR(2) on :denmark (emit=false) and fanning out to irf + forecast.run.",
+      "steps": [
+        {
+          "args": [
+            "run",
+            "--spec",
+            "{\"schema_version\":2,\"seed\":42,\"nodes\":[{\"id\":\"fit\",\"op\":\"estimate.multivariate.var\",\"params\":{\"data\":\":denmark\",\"lags\":2},\"emit\":false},{\"id\":\"irf\",\"op\":\"irf\",\"params\":{\"handle\":\"$fit\",\"horizons\":8,\"method\":\"cholesky\"},\"emit\":{\"horizons\":[0,1,4]}},{\"id\":\"fc\",\"op\":\"forecast.run\",\"params\":{\"handle\":\"$fit\",\"horizons\":4}}]}"
+          ],
+          "expect_exit": 0,
+          "output_kind": "envelope",
+          "assert": {
+            "status": "ok",
+            "mode": "dag",
+            "nodes_status": { "fit": "ok", "irf": "ok", "fc": "ok" },
+            "nodes_emitted": { "fit": false }
+          }
+        }
+      ]
+    },
+    {
+      "id": "T15_homotopy_sweep_woodford",
+      "pillar": "control",
+      "prompt": "Run homotopy parameter sweep over valid woodford_2003 parameters (rho, r) and verify exit 0 AND every row status == ok (Footgun #16).",
+      "steps": [
+        {
+          "args": [
+            "sweep",
+            "--preset", "woodford_2003",
+            "--grid", "{\"rho\":[0.7,0.85],\"r\":{\"min\":0.7,\"max\":0.85,\"steps\":2}}",
+            "--metrics", "determined,residual_norm",
+            "--homotopy", "true"
+          ],
+          "expect_exit": 0,
+          "output_kind": "envelope",
+          "assert": {
+            "status": "ok",
+            "mode": "single",
+            "op": "sweep",
+            "min_tables": 1,
+            "table1_nrows": 4,
+            "table1_col_all_eq": { "status": "ok" },
+            "empty_warnings": true
+          }
+        }
+      ]
+    },
+    {
+      "id": "T16_headless_plotting_svg",
+      "pillar": "plotting",
+      "prompt": "Fit VAR(2), compute Cholesky IRF handle, and render a headless dark-theme SVG plot artifact.",
+      "steps": [
+        {
+          "args": ["--save", "plot_var.jld2", "estimate.multivariate.var", "--data", ":denmark", "--lags", "2"],
+          "expect_exit": 0,
+          "output_kind": "envelope",
+          "assert": {
+            "status": "ok",
+            "op": "estimate.multivariate.var",
+            "files_exist": ["plot_var.jld2"]
+          }
+        },
+        {
+          "args": ["--save", "plot_irf.jld2", "irf", "--handle", "plot_var.jld2", "--horizons", "8", "--method", "cholesky"],
+          "expect_exit": 0,
+          "output_kind": "envelope",
+          "assert": {
+            "status": "ok",
+            "op": "irf",
+            "files_exist": ["plot_irf.jld2"]
+          }
+        },
+        {
+          "args": ["plot", "--handle", "plot_irf.jld2", "--out", "irf_dark.svg", "--theme", "dark"],
+          "expect_exit": 0,
+          "output_kind": "envelope",
+          "assert": {
+            "status": "ok",
+            "mode": "single",
+            "op": "plot",
+            "file_prefixes": { "irf_dark.svg": ["<svg", "<?xml"] }
+          }
+        }
+      ]
+    },
+    {
+      "id": "T17_tri_backend_latex_report",
+      "pillar": "reporting",
+      "prompt": "Render a LaTeX report for a saved VAR(2) handle using global --format latex.",
+      "steps": [
+        {
+          "args": ["--save", "rep_var.jld2", "estimate.multivariate.var", "--data", ":denmark", "--lags", "2"],
+          "expect_exit": 0,
+          "output_kind": "envelope",
+          "assert": {
+            "status": "ok",
+            "op": "estimate.multivariate.var",
+            "files_exist": ["rep_var.jld2"]
+          }
+        },
+        {
+          "args": ["--format", "latex", "report", "--handle", "rep_var.jld2"],
+          "expect_exit": 0,
+          "output_kind": "raw_text",
+          "assert": {
+            "text_contains_any": ["\\begin{tabular}", "\\begin{table}", "\\toprule", "\\begin{"]
+          }
+        }
+      ]
+    },
+    {
+      "id": "T18_error_self_heal_contract",
+      "pillar": "control",
+      "prompt": "Pass invalid --method cs to estimate.regression.did and verify exit 2, usage/invalid-choice, retryable=true, expected listing callaway_santanna, and RFC 6902 suggested_patch.",
+      "steps": [
+        {
+          "args": ["estimate.regression.did", "--data", ":mpdta", "--outcome", "lemp", "--treatment", "first_treat", "--method", "cs"],
+          "expect_exit": 2,
+          "output_kind": "envelope",
+          "assert": {
+            "status": "error",
+            "mode": "single",
+            "op": "estimate.regression.did",
+            "error": {
+              "code": "usage/invalid-choice",
+              "exit_code": 2,
+              "retryable": true,
+              "field": "method",
+              "expected_contains": "callaway_santanna",
+              "has_suggested_patch": true
+            }
+          }
+        }
+      ]
+    }
+  ]
+}

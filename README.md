@@ -5,175 +5,116 @@
 [![codecov](https://codecov.io/gh/FriedmanJP/Friedman-cli/graph/badge.svg)](https://app.codecov.io/gh/FriedmanJP/Friedman-cli)
 [![License: GPL v3](https://img.shields.io/badge/License-GPLv3-blue.svg)](https://www.gnu.org/licenses/gpl-3.0)
 
-`frdc` (**v2.0.0**) is an agent-native econometric runtime for [MacroEconometricModels.jl](https://github.com/FriedmanJP/MacroEconometricModels.jl) (`=2.1.1`, Julia `1.13+`). It exposes **401 canonical operations** across **11 econometric pillars plus control** through a pure-C99 thin frontend and Zero-GC Overwatch supervisor (`bin/frdc`), an elastic pool of concurrent Julia workers (`frdc-engine`), durable async jobs (`frdc job`), native parameter sweeps (`frdc sweep`), single-shot parallel JSON DAG pipelines (`frdc run`), and a multiplexed pillar-scoped MCP server (`frdc serve --mcp`).
+`frdc` **v2.0.0**: agent-first econometric & structural-macro CLI/MCP engine over [MacroEconometricModels.jl](https://github.com/FriedmanJP/MacroEconometricModels.jl) (`=2.1.1`, Julia `1.13+`) — **401 ops**, pure JLD2 v2 handles, FRDIPC v3 Overwatch pool.
 
-Full documentation lives at [api.friedman.jp/Friedman-cli/stable/](https://api.friedman.jp/Friedman-cli/stable/).
+## Install
 
----
-
-## Architecture Highlights
-
-- **Pure-C99 Frontend & Zero-GC Overwatch Supervisor (`bin/frdc`)**: Serves `--version`, `--help`, progressive 3-depth `schema` + BM25 search, L0 job control, and MCP discovery (`< 2 ms`) directly from a zlib-compressed **`FRDCACHE v3`** catalog (`~100 KiB`) with zero Julia startup. `frdc __overwatch` supervises an elastic multi-worker pool with hardware-adaptive profiles (`tiny|small|medium|large`), 5-tier real-RSS governance (`T0`–`T4`), 4-lane DRR queueing, `OPENBLAS_NUM_THREADS=1`, `JULIA_OBJCACHE=0`, and full Linux `epoll` / macOS `kqueue` / Windows IOCP parity.
-- **Elastic Multi-Worker Compute Engine (`FRDIPC v3`)**: Multiplexes CLI compute, async jobs, and MCP `tools/call` streams over 24-byte big-endian `FRDIPC v3` frames (backward-compatible with `v2`) with `Base.ScopedValues` isolation (`ExecutionContext`), `:interactive`/`:default` thread pools (`FLAG_SOLO_PARALLEL`), pre-flight memory guardrails (`--unsafe-allow-heavy`), per-agent budgets (`--budget-wall-ms`, `--budget-ram-mb`), SHA-256 handle & semantic `ComputeDedupCache` caches, and a parameter-invariant `CompiledEconomy` IR cache.
-- **Async Jobs, Parallel DAGs & Native Sweeps (`frdc job`, `frdc run`, `frdc sweep`)**: Submit detached or `--wait-ms`/`--async-fallback` jobs backed by an async-only NDJSON WAL and zero-polling `frdc job wait --all|--any`; run single-shot parallel DAGs with zero-copy `ObjectArena` (`$step`); and execute Cartesian/zip/Sobol parameter sweeps with homotopy warm-start and single-lock atomic `save_bundle_batch!` persistence.
-- **Multiplexed Pillar-Scoped MCP Proxy v2 (`frdc serve --mcp`)**: Combine `--mode all|minimal|flat` with 12-bit `--pillars` scoping (`18` tools by default across all pillars, `6` tools in `minimal`, or hard-capped `<= 64` flat leaf tools including `39` for `structural`), `128` concurrent in-flight slots, `notifications/cancelled`, `notifications/progress`, `frdc_job`, `frdc_sweep`, and `64 KiB` auto-spill into confined `.frdc-spill/<agent_id>/` JLD2 handles.
-- **Zero-`eval` Structural Macro DSL & Presets**: Author DSGE, Epstein–Zin macro-finance, sticky/dispersed information, GE rational inattention, DMP/SAM labor-market, sovereign-default, HANK, OLG, and continuous-time models either in pure JSON across **33 canonical Presets** and **15 reusable blocks** (**48** catalog entries), or in `.jl` DSL (`@model`, `@block`, `@agent`, `@observe`, `@priors`) via a 3-stage capability-bound AST interpreter with zero world-age churn, plus `--scout` pilots, `--checkpoint-to`/`--resume-from`, and optional Overwatch-budgeted `--parallel distributed` burst mode.
-- **Pure JLD2 v2 Storage & Direct Output**: 100% native JLD2 v2 handles (`file.jld2`, `workspace.jld2#key`, `$step`) with striped RWLock + OS sidecar locking, multi-handle `handle.compare`, SHA-256 verification and `ReproManifest`, direct `MacroEconometricModels.report()` (`text`, `latex`, `html`), `Tables.jl` columnar JSON with lossless `"NaN"`/`"Inf"`/`"-Inf"` vs `null`, and headless `.svg`/`.png`/`.pdf`/`.html` plotting.
-- **Minimal Dependency Footprint**: Exactly **4 non-stdlib `[deps]`** (`MacroEconometricModels`, `JLD2`, `JSON3`, `Tables` — zero core `Distributed` dependency), licensed under **`GPL-3.0-only`**.
-
----
-
-## Installation
-
-Pre-built standalone bundles include a private Julia runtime, `bin/frdc`, `bin/frdc-engine`, `FRDCACHE v3`, and relocated `MEMS_DATA_DIR` / `MEMS_ASSETS_DIR` assets (zero runtime Julia or network access required). Standalone releases target **3 platforms**: **Linux x86_64**, **Linux ARM64**, and **Windows x86_64 (+ MSIX)**.
-
-### Linux (`x86_64` and `ARM64`)
-
-Downloads the standalone `.tar.gz` bundle into `~/.frdc/` and links `~/.local/bin/frdc`:
+Pre-built bundles (zero Julia): Linux (`x86_64`/`ARM64`) and Windows (`x86_64`/MSIX). Pre-built macOS binaries are not distributed; build from source with Julia `1.13+`.
 
 ```bash
+# Linux (x86_64 / ARM64) -> ~/.frdc & ~/.local/bin/frdc
 curl -fsSL https://raw.githubusercontent.com/FriedmanJP/Friedman-cli/master/install.sh | bash
 ```
 
-### Windows (`x86_64` / MSIX)
-
-Install the Microsoft-signed MSIX package from Microsoft Store (places `frdc` on `PATH` with automatic updates):
-
 ```powershell
+# Windows (x86_64): MSIX (Microsoft Store) or Releases zip
 winget install 9NBBQSNP6W44 --source msstore
-```
-
-Or install the GitHub Releases `.zip` bundle into `%USERPROFILE%\.frdc`:
-
-```powershell
 irm https://raw.githubusercontent.com/FriedmanJP/Friedman-cli/master/install.ps1 | iex
 ```
 
-### From Source (macOS and Any Julia `1.13+` Environment)
-
-Clone the repository and run directly with Julia `1.13+`:
-
 ```bash
-git clone https://github.com/FriedmanJP/Friedman-cli.git
-cd Friedman-cli
+# Source / macOS (C99 wrapper + FRDCACHE v3 + Overwatch; Julia 1.13+)
+git clone https://github.com/FriedmanJP/Friedman-cli.git && cd Friedman-cli
 julia --project -e 'using Pkg; Pkg.instantiate()'
-./bin/frdc --version
-./bin/frdc schema
+julia --project tools/build_thin_wrapper.jl --output-dir build/dev-wrapper
+./build/dev-wrapper/bin/frdc --version
+# Optional full local app (-> build/frdc/): julia build_release.jl
 ```
 
----
+`./bin/frdc` in a git clone is a dev Julia shim without C99 fast path or Overwatch.
 
-## Quick Start: Single-Shot Parallel DAG (`frdc run`) & Sweeps (`frdc sweep`)
-
-Every CLI parameter uses canonical long-only `--kebab-case` flags (or `--params '{...}'`), and multi-step workflows run in-memory via `frdc run`:
+## 3-Step Progressive Discovery
 
 ```bash
-frdc run --spec - <<'EOF'
+frdc schema                                # Depth 0: 12 pillars & counts # frdc-c99-smoke
+frdc schema --search "huggett"             # BM25 keyword search # frdc-c99-smoke
+frdc schema --op estimate.multivariate.var # Depth 2: Draft 2020-12 JSON Schema # frdc-c99-smoke
+```
+
+## 12-Pillar Overview (401 Operations)
+
+<!-- BEGIN GENERATED: PILLAR_TABLE -->
+| Bit | Pillar | Ops | Scope | MEMs API |
+| :--- | :--- | :--- | :--- | :--- |
+| `0x0001` | `core` | `8` | JLD2 v2 handle inspect, keys, show, compare, manifest & repro | [core](https://api.friedman.jp/MacroEconometricModels.jl/stable/api/core/) |
+| `0x0002` | `math` | `9` | HAC/LRV covariance, robust SEs, Conley spatial, wild bootstrap | [math](https://api.friedman.jp/MacroEconometricModels.jl/stable/api/math/) |
+| `0x0004` | `data` | `16` | 13 example datasets, CSV/JSON I/O, FRED tcodes, 36 DGPs, 8 oracles | [data](https://api.friedman.jp/MacroEconometricModels.jl/stable/api/data/) |
+| `0x0008` | `timeseries` | `54` | ARMA/ARIMA/SARIMAX/ARDL/MIDAS, filters, spectral, GARCH/SV, nonlinear | [timeseries](https://api.friedman.jp/MacroEconometricModels.jl/stable/api/timeseries/) |
+| `0x0010` | `multivariate` | `83` | VAR/BVAR/TVP/MF-VAR, VECM, PVAR, SVAR (28 IDs), LP, factors, IRF/FEVD/HD | [multivariate](https://api.friedman.jp/MacroEconometricModels.jl/stable/api/multivariate/) |
+| `0x0020` | `regression` | `45` | OLS, IV/2SLS/LIML, quantile, RDD, logit/probit/count, panel FE/RE, DiD, GMM | [regression](https://api.friedman.jp/MacroEconometricModels.jl/stable/api/regression/) |
+| `0x0040` | `teststat` | `109` | Unit-root, cointegration, breaks, panel UR/coint, forecast & residual tests | [teststat](https://api.friedman.jp/MacroEconometricModels.jl/stable/api/teststat/) |
+| `0x0080` | `structural` | `34` | 33 presets + 15 blocks, zero-eval DSL, 16 solvers, 10 estimators, OPP | [structural](https://api.friedman.jp/MacroEconometricModels.jl/stable/api/structural/) |
+| `0x0100` | `io` | `24` | Leontief/Ghosh multipliers, RAS, linkages, SDA, Baqaee-Farhi networks | [io](https://api.friedman.jp/MacroEconometricModels.jl/stable/api/io/) |
+| `0x0200` | `reporting` | `2` | Polymorphic tri-backend report (text/latex/html) & citations | [reporting](https://api.friedman.jp/MacroEconometricModels.jl/stable/api/reporting/) |
+| `0x0400` | `plotting` | `1` | Headless SVG/PNG/PDF/HTML plotting (--describe, --var-labels, --batch) | [plotting](https://api.friedman.jp/MacroEconometricModels.jl/stable/api/plotting/) |
+| `0x0800` | `control` | `16` | schema, run (DAG), sweep, job.*, serve (MCP), daemon.*, cache.* | — |
+| `0x0FFF` | **Total** | **401** | `385` domain + `16` control (`frdc` v2.0.0 / MEMs v2.1.1) | [docs](https://api.friedman.jp/MacroEconometricModels.jl/stable/) |
+<!-- END GENERATED: PILLAR_TABLE -->
+
+## Single-Shot Parallel DAG (`frdc run`)
+
+Run via `frdc run @pipeline.json` or `frdc run --spec - < pipeline.json` (zero-copy `$fit`; Wave 1 fits `VAR(2)`, Wave 2 runs `irf` + `forecast.run` in parallel):
+
+<!-- frdc-dag-smoke -->
+```json
 {
   "schema_version": 2,
   "seed": 42,
   "on_error": "fail_fast",
   "nodes": [
-    {
-      "id": "denmark",
-      "op": "data.example",
-      "params": { "dataset": "denmark" },
-      "emit": false
-    },
-    {
-      "id": "fit",
-      "op": "estimate.multivariate.var",
-      "params": { "data": "$denmark", "lags": 2 },
-      "persist": "workspace.jld2#var2",
-      "report": "text"
-    },
-    {
-      "id": "irf",
-      "op": "irf",
-      "params": { "handle": "$fit", "horizons": 12, "method": "cholesky" },
-      "plot": { "out": "irf.svg", "theme": "default" },
-      "emit": { "horizons": [0, 1, 4, 8, 12] }
-    },
-    {
-      "id": "fc",
-      "op": "forecast.run",
-      "params": { "handle": "$fit", "horizons": 8 },
-      "report": "latex"
-    }
+    {"id": "fit", "op": "estimate.multivariate.var", "params": {"data": ":denmark", "cols": ["LRM", "LRY", "IBO", "IDE"], "lags": 2}, "persist": "ws.jld2#var2", "emit": false},
+    {"id": "irf", "op": "irf", "params": {"handle": "$fit", "horizons": 12, "method": "cholesky"}, "plot": {"out": "irf.svg", "theme": "default"}, "emit": {"horizons": [0, 1, 4, 8, 12]}},
+    {"id": "fc", "op": "forecast.run", "params": {"handle": "$fit", "horizons": 8}, "report": "latex"}
   ]
 }
-EOF
 ```
 
-Wave 1 loads `:denmark` into the in-memory `ObjectArena`; Wave 2 fits `VAR(2)` and checkpoints `workspace.jld2#var2`; Wave 3 fans out `irf` (exporting a headless SVG) and `forecast.run` (rendering a LaTeX report) concurrently in parallel.
+## MCP Server (`frdc serve --mcp`)
 
-Run progressive discovery, native sweeps, or async jobs directly:
-
-```bash
-frdc schema                                  # Depth 0: 11 pillars + control (401 ops)
-frdc schema --pillar structural              # Depth 1: all 34 structural operations
-frdc schema --op estimate.multivariate.var   # Depth 2: full Draft 2020-12 JSON Schema
-frdc schema --search huggett                 # Ranked BM25 keyword search
-
-# Multi-point homotopy DSGE sweep with CompiledEconomy IR reuse & atomic bundle write
-frdc sweep --preset caldara_ez_rbc --grid '{"beta":[0.985,0.99,0.992,0.995]}' \
-  --homotopy true --save-bundle sweep_out.jld2
-```
-
----
-
-## Composable MCP Setup (`frdc serve --mcp`)
-
-`frdc serve --mcp` exposes a multiplexed (`128` concurrent slots, live progress/cancel, `64 KiB` auto-spill), pillar-scoped tool catalog over stdio JSON-RPC `2.0` (`2024-11-05`):
+Multiplexed stdio JSON-RPC `2.0` (`2024-11-05`, `128` slots, `64 KiB` auto-spill -> `.frdc-spill/<agent>/`):
 
 ```json
-{
-  "mcpServers": {
-    "friedman": {
-      "command": "frdc",
-      "args": ["serve", "--mcp", "--mode", "all", "--pillars", "all"]
-    }
-  }
-}
+{"mcpServers": {"friedman": {"command": "frdc", "args": ["serve", "--mcp", "--mode", "all", "--pillars", "all"], "env": {"FRDC_DATA_ROOT": "/path/to/workspace", "FRDC_MAX_OUTPUT_BYTES": "65536"}}}}
 ```
 
-| Configuration | Exposed Tools | Intended Use |
-|---|---:|---|
-| `--mode all --pillars all` *(default)* | `18` | `7` control tools (`discover`, `exec`, `run_dag`, `handle`, `schema`, `job`, `sweep`) + `11` pillar routers across all 401 ops |
-| `--mode all --pillars multivariate,structural` | `7` | `5` core control tools + `frdc_multivariate` + `frdc_structural` |
-| `--mode minimal` | `6` | Minimal context footprint (`frdc_discover`, `frdc_exec`, `frdc_run_dag`, `frdc_handle`, `frdc_job`, `frdc_sweep`) |
-| `--mode flat --pillars structural` | `39` | `5` control + `34` direct leaf tools (`frdc_structural_*`), hard-capped at `<= 64` tools |
+| Mode & Scoping | Tools | Use |
+|:---|:---|:---|
+| `--mode minimal` | `6` | Minimal (`discover`, `exec`, `run_dag`, `handle`, `job`, `sweep`) |
+| `--mode all --pillars all` *(default)* | `18` | `7` control + `11` pillar routers (401 ops) |
+| `--mode all --pillars multivariate,structural` | `7` | `5` core control + `k` pillar routers (`5 + k`) |
+| `--mode flat --pillars structural` | `39` | `5` control + leaf tools (`<= 64` cap; or `--ops`) |
 
----
+## Exit Codes & Error Self-Heal
 
-## Envelope v2 & Deterministic Exit Codes
+Stdout emits one [Envelope v2](schema/envelope-v2.json) JSON object (`"NaN"`/`"Inf"`/`"-Inf"` vs `null`); logs go to stderr. On error, inspect `error.retryable`, apply RFC 6902 `error.suggested_patch`, and check `error.schema_ref`:
 
-With default `--format json`, stdout emits strictly one **Envelope v2** JSON object matching [schema/envelope-v2.json](schema/envelope-v2.json) (tables default to compact columnar layout; non-finite IEEE-754 floats encode strictly as `"NaN"`, `"Inf"`, and `"-Inf"`, distinct from `null` for `missing`/`nothing`). Logs go strictly to stderr.
+| Exit | Namespace | Meaning |
+|:---|:---|:---|
+| `0` | — | OK (`sweep`: also verify `tables[1].columns.status`) |
+| `1` | `internal/*` | Unexpected runtime fault |
+| `2` | `usage/*` | Grammar, short flag, schema, DAG, DSL, path confinement, guardrail |
+| `3` | `data/*` | Missing file, `DataValidationError`, `SerializationError`, bundle key |
+| `4` | `spec/*` | `SpecificationError`, dimension mismatch, wrong handle type |
+| `5` | `model/*` | `ConvergenceError`, `IdentificationError`, `SingularSystemError`, `DSGESolveError`, `StochasticSingularityError` |
+| `6` | `env/*` | Missing weak dep, Overwatch RSS/queue/budget/restart, `env/distributed-unsupported` |
+| `130` | `env/cancelled` | `SIGINT` or cancelled async job |
 
-| Exit Code | Error Namespace | Meaning |
-|---:|---|---|
-| `0` | — | Success (`status: "ok"`) |
-| `1` | `internal/*` | Unexpected internal runtime failure |
-| `2` | `usage/*` | CLI grammar, short flag, schema, DAG validation, DSL sandbox denial, or pre-flight resource guardrail (`usage/resource-limit-exceeded`, with RFC 6902 `suggested_patch`) |
-| `3` | `data/*` | Missing/unreadable file, `DataValidationError`, `SerializationError`, or handle integrity failure |
-| `4` | `spec/*` | `SpecificationError`, dimension mismatch, or incompatible handle type |
-| `5` | `model/*` | `ConvergenceError`, `IdentificationError`, `SingularSystemError`, `DSGESolveError`, or `StochasticSingularityError` |
-| `6` | `env/*` | Missing optional weak dependency, IPC/daemon fault, cancellation, Overwatch admission/RSS/budget/restart fault (`env/queue-full`, `env/agent-quota-exceeded`, `env/memory-pressure`, `env/oom-killed`, `env/budget-exceeded`, `env/broker-restarted`), or `env/distributed-unsupported` |
+## Agent Docs & Skill Endpoints
 
----
-
-## Documentation & Governance
-
-- [Overview & 11-Pillar Map](docs/src/index.md) — Complete 401-operation pillar breakdown and quick reference
-- [Agent Contract](docs/src/AGENT_CONTRACT.md) — Canonical grammar, Envelope v2, global budget/async/spill flags, exit codes, Overwatch error codes, RFC 6902 patches, JLD2 v2 handles (`handle.compare`), `report()`, and headless `plot`
-- [DAG Pipelines & MCP](docs/src/dag-and-mcp.md) — Parallel `frdc run` JSON DAGs, async `frdc job` + NDJSON WAL, `frdc sweep`, and Multiplexed MCP Proxy v2
-- [Structural Macro & DSL](docs/src/structural-dsl.md) — 33 Presets, 15 reusable blocks, 16 solvers, 10 estimators, 4 nonlinear filters, `CompiledEconomy` IR cache, homotopy sweeps, `--scout`/checkpoints, optional `--parallel distributed`, and the zero-`eval` AST DSL sandbox
-- [Runtime Architecture](docs/src/internals/architecture.md) — C99 `FRDCACHE v3`, Zero-GC Overwatch Supervisor (`__overwatch`), `FRDIPC v3`/`v2`, cross-platform OS backends, `ExecutionContext`, caches, atomic JLD2 sidecar locks, and standalone packaging
-- [Constitutional Engineering Rules](docs/clirule.md) — Laws C1–C6 enforced by CI
-- [Envelope v2 Schema](schema/envelope-v2.json) | [DAG v2 Schema](schema/dag-v2.json) | [Changelog](CHANGELOG.md)
-
----
+- [llms.txt](https://api.friedman.jp/Friedman-cli/llms.txt) | [llms-full.txt](https://api.friedman.jp/Friedman-cli/stable/llms-full.txt) | [AGENTS.md](AGENTS.md) | [SKILL.md](skills/friedman-cli/SKILL.md)
+- [Friedman-cli Docs](https://api.friedman.jp/Friedman-cli/stable/) | [MacroEconometricModels.jl Docs](https://api.friedman.jp/MacroEconometricModels.jl/stable/)
+- [envelope-v2.json](schema/envelope-v2.json) | [dag-v2.json](schema/dag-v2.json) | [clirule.md](docs/clirule.md) | [CHANGELOG.md](CHANGELOG.md)
 
 ## License
 
-`Friedman-cli` is free software licensed under the GNU General Public License, version 3 (**`GPL-3.0-only`**). See [LICENSE](LICENSE), [THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md), [DATA_LICENSES.md](DATA_LICENSES.md), and [SOURCE_OFFER.txt](SOURCE_OFFER.txt).
+**`GPL-3.0-only`**: [LICENSE](LICENSE), [DATA_LICENSES.md](DATA_LICENSES.md), [THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md), [SOURCE_OFFER.txt](SOURCE_OFFER.txt).
