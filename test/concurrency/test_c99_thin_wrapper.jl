@@ -431,6 +431,249 @@ end
                 end
             end
 
+            @testset "4b. Native C99 MCP instructions, resources/* & offline skill CLI (zero Julia boot)" begin
+                res_msgs = (
+                    Dict{String,Any}(
+                        "jsonrpc" => "2.0",
+                        "id" => 1,
+                        "method" => "initialize",
+                        "params" => Dict{String,Any}(
+                            "protocolVersion" => "2024-11-05",
+                            "clientInfo" => Dict{String,Any}("name" => "c99-res", "version" => "1.0"),
+                            "capabilities" => Dict{String,Any}(),
+                        ),
+                    ),
+                    Dict{String,Any}("jsonrpc" => "2.0", "method" => "notifications/initialized"),
+                    Dict{String,Any}("jsonrpc" => "2.0", "id" => 2, "method" => "resources/list"),
+                    Dict{String,Any}("jsonrpc" => "2.0", "id" => 3, "method" => "resources/templates/list"),
+                    Dict{String,Any}(
+                        "jsonrpc" => "2.0",
+                        "id" => 4,
+                        "method" => "resources/read",
+                        "params" => Dict{String,Any}("uri" => "frdc://docs/quickref"),
+                    ),
+                    Dict{String,Any}(
+                        "jsonrpc" => "2.0",
+                        "id" => 5,
+                        "method" => "resources/read",
+                        "params" => Dict{String,Any}("uri" => "frdc://schema/estimate.multivariate.var"),
+                    ),
+                    Dict{String,Any}(
+                        "jsonrpc" => "2.0",
+                        "id" => 6,
+                        "method" => "resources/read",
+                        "params" => Dict{String,Any}("uri" => "frdc://docs/nonexistent"),
+                    ),
+                    Dict{String,Any}(
+                        "jsonrpc" => "2.0",
+                        "id" => 7,
+                        "method" => "resources/read",
+                        "params" => Dict{String,Any}(),
+                    ),
+                    Dict{String,Any}(
+                        "jsonrpc" => "2.0",
+                        "id" => 8,
+                        "method" => "resources/read",
+                        "params" => Dict{String,Any}("uri" => "frdc://schema/does.not.exist"),
+                    ),
+                )
+                res_stdin = join(String[JSON3.write(m) for m in res_msgs], "\n") * "\n"
+                mcp_r = _c99_run_cmd(
+                    frdc_exe,
+                    String["serve", "--mcp", "--mode", "all"];
+                    env_pairs = base_env,
+                    stdin_str = res_stdin,
+                )
+                @test mcp_r.termsignal == 0
+                @test mcp_r.exit_code == 0
+
+                rlines = filter(!isempty, String[strip(l) for l in split(mcp_r.stdout, '\n')])
+                @test length(rlines) == 8
+
+                r_init = JSON3.read(rlines[1])
+                @test r_init["id"] == 1
+                @test r_init["result"]["capabilities"]["resources"]["subscribe"] === false
+                @test r_init["result"]["capabilities"]["resources"]["listChanged"] === false
+                @test String(r_init["result"]["instructions"]) == Friedman.MCP_BOOTSTRAP_INSTRUCTIONS
+
+                r_list = JSON3.read(rlines[2])
+                @test r_list["id"] == 2
+                res_items = r_list["result"]["resources"]
+                res_uris = Set(String[String(x["uri"]) for x in res_items])
+                @test res_uris == Set([
+                    "frdc://docs/quickref",
+                    "frdc://docs/footguns",
+                    "frdc://docs/recipes",
+                    "frdc://docs/skill",
+                ])
+                for x in res_items
+                    @test !("text" in String[string(k) for k in keys(x)])
+                end
+
+                r_tpl = JSON3.read(rlines[3])
+                @test r_tpl["id"] == 3
+                tpls = r_tpl["result"]["resourceTemplates"]
+                @test length(tpls) == 1
+                @test tpls[1]["uriTemplate"] == "frdc://schema/{op_id}"
+                @test tpls[1]["mimeType"] == "application/json"
+
+                r_doc = JSON3.read(rlines[4])
+                @test r_doc["id"] == 4
+                doc_c = r_doc["result"]["contents"][1]
+                @test doc_c["uri"] == "frdc://docs/quickref"
+                @test doc_c["mimeType"] == "text/markdown"
+                doc_txt = String(doc_c["text"])
+                @test !isempty(doc_txt)
+                @test !occursin("(@id", doc_txt)
+                @test !occursin("(@ref", doc_txt)
+                @test !occursin("```@raw", doc_txt)
+
+                r_sch = JSON3.read(rlines[5])
+                @test r_sch["id"] == 5
+                sch_c = r_sch["result"]["contents"][1]
+                @test sch_c["uri"] == "frdc://schema/estimate.multivariate.var"
+                @test sch_c["mimeType"] == "application/json"
+                sch_obj = JSON3.read(String(sch_c["text"]))
+                @test sch_obj["op"] == "estimate.multivariate.var"
+                @test !isempty(sch_obj["cli_flags"])
+                @test sch_obj["json_schema"]["type"] == "object"
+
+                r_nf = JSON3.read(rlines[6])
+                @test r_nf["id"] == 6
+                @test Int(r_nf["error"]["code"]) == -32002
+
+                r_bad = JSON3.read(rlines[7])
+                @test r_bad["id"] == 7
+                @test Int(r_bad["error"]["code"]) == -32602
+
+                r_nf_op = JSON3.read(rlines[8])
+                @test r_nf_op["id"] == 8
+                @test Int(r_nf_op["error"]["code"]) == -32002
+
+                # frdc --format text skill print
+                sp_txt = _c99_run_cmd(
+                    frdc_exe,
+                    String["--format", "text", "skill", "print"];
+                    env_pairs = base_env,
+                )
+                @test sp_txt.termsignal == 0
+                @test sp_txt.exit_code == 0
+                @test occursin("name: friedman-cli", sp_txt.stdout)
+
+                # frdc skill print --file recipes (Envelope v2)
+                sp_json = _c99_run_cmd(
+                    frdc_exe,
+                    String["skill", "print", "--file", "recipes"];
+                    env_pairs = base_env,
+                )
+                @test sp_json.termsignal == 0
+                @test sp_json.exit_code == 0
+                sp_env = assert_envelope_v2(sp_json.stdout)
+                @test sp_env["status"] == "ok"
+                @test sp_env["op"] == "skill.print"
+                @test String(sp_env["tables"][1]["columns"]["file"][1]) == "references/recipes.md"
+                @test Int(sp_env["tables"][1]["columns"]["bytes"][1]) > 0
+                @test !isempty(String(sp_env["tables"][1]["columns"]["content"][1]))
+
+                # Invalid --file rejected with usage/invalid-choice (exit 2)
+                sp_bad = _c99_run_cmd(
+                    frdc_exe,
+                    String["skill", "print", "--file", "nonexistent"];
+                    env_pairs = base_env,
+                )
+                @test sp_bad.termsignal == 0
+                @test sp_bad.exit_code == 2
+                @test String(assert_envelope_v2(sp_bad.stdout)["error"]["code"]) == "usage/invalid-choice"
+
+                # frdc skill install --target <tmp>: writes all 5 files, guards overwrite, allows --force
+                skill_target = joinpath(dir, "skill_install_tmp")
+                inst1 = _c99_run_cmd(
+                    frdc_exe,
+                    String["skill", "install", "--target", skill_target];
+                    env_pairs = base_env,
+                )
+                @test inst1.termsignal == 0
+                @test inst1.exit_code == 0
+                inst1_env = assert_envelope_v2(inst1.stdout)
+                @test inst1_env["status"] == "ok"
+                @test inst1_env["op"] == "skill.install"
+                @test Int(inst1_env["tables"][1]["columns"]["files_written"][1]) == 5
+                @test Int(inst1_env["tables"][1]["columns"]["total_bytes"][1]) > 0
+                inst_dest = String(inst1_env["tables"][1]["columns"]["dest"][1])
+                for rel in (
+                    "SKILL.md",
+                    joinpath("references", "recipes.md"),
+                    joinpath("references", "structural-dsl.md"),
+                    joinpath("references", "error-recovery.md"),
+                    joinpath("references", "overwatch-env.md"),
+                )
+                    @test isfile(joinpath(inst_dest, rel))
+                end
+                @test read(joinpath(inst_dest, "SKILL.md"), String) ==
+                      read(joinpath(repo_root, "skills", "friedman-cli", "SKILL.md"), String)
+
+                # Overwrite without --force -> exit 3, data/already-exists + RFC 6902 patch
+                inst2 = _c99_run_cmd(
+                    frdc_exe,
+                    String["skill", "install", "--target", skill_target];
+                    env_pairs = base_env,
+                )
+                @test inst2.termsignal == 0
+                @test inst2.exit_code == 3
+                inst2_env = assert_envelope_v2(inst2.stdout)
+                @test inst2_env["status"] == "error"
+                @test String(inst2_env["error"]["code"]) == "data/already-exists"
+                @test inst2_env["error"]["retryable"] === true
+                @test !isempty(inst2_env["error"]["suggested_patch"])
+                @test String(inst2_env["error"]["suggested_patch"][1]["path"]) == "/params/force"
+
+                # Overwrite with --force -> exit 0
+                inst3 = _c99_run_cmd(
+                    frdc_exe,
+                    String["skill", "install", "--target", skill_target, "--force"];
+                    env_pairs = base_env,
+                )
+                @test inst3.termsignal == 0
+                @test inst3.exit_code == 0
+                inst3_env = assert_envelope_v2(inst3.stdout)
+                @test inst3_env["status"] == "ok"
+                @test Int(inst3_env["tables"][1]["columns"]["files_written"][1]) == 5
+
+                # Short flag rejected after --force, and FRDC_DATA_ROOT escape rejected
+                inst_sf = _c99_run_cmd(
+                    frdc_exe,
+                    String["skill", "install", "--force", "-x"];
+                    env_pairs = base_env,
+                )
+                @test inst_sf.exit_code == 2
+                @test String(assert_envelope_v2(inst_sf.stdout)["error"]["code"]) == "usage/short-flag-unsupported"
+
+                confined_root = joinpath(dir, "skill_confined")
+                outside_dir = joinpath(dir, "skill_outside")
+                mkpath(confined_root)
+                mkpath(outside_dir)
+                conf_env = vcat(base_env, Pair{String,String}["FRDC_DATA_ROOT" => confined_root])
+                inst_esc = _c99_run_cmd(
+                    frdc_exe,
+                    String["skill", "install", "--target", outside_dir];
+                    env_pairs = conf_env,
+                )
+                @test inst_esc.exit_code == 2
+                @test String(assert_envelope_v2(inst_esc.stdout)["error"]["code"]) == "usage/path-denied"
+
+                if !Sys.iswindows()
+                    symlink(outside_dir, joinpath(confined_root, "friedman-cli"))
+                    inst_sym = _c99_run_cmd(
+                        frdc_exe,
+                        String["skill", "install", "--target", confined_root];
+                        env_pairs = conf_env,
+                    )
+                    @test inst_sym.exit_code == 2
+                    @test String(assert_envelope_v2(inst_sym.stdout)["error"]["code"]) == "usage/path-denied"
+                    @test !isfile(joinpath(outside_dir, "SKILL.md"))
+                end
+            end
+
             @testset "5. End-to-end C99 frdc -> live Julia serve_daemon over FRDIPC v2 socket" begin
                 sock_path, extra_dir = _c99_short_socket(dir, "c99")
                 if !Sys.iswindows()

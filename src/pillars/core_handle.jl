@@ -301,6 +301,24 @@ function _handle_cache_clear(params::Dict{Symbol,Any}, ctx::ExecutionContext)
     )
 end
 
+function _handle_skill_print(params::Dict{Symbol,Any}, ctx::ExecutionContext)
+    rel, txt = read_skill_file(String(params[:file]); env = ctx.env)
+    return HandlerResult(
+        (file = String[rel], bytes = Int[ncodeunits(txt)], content = String[txt]);
+        reports = Dict{String,String}("text" => txt),
+    )
+end
+
+function _handle_skill_install(params::Dict{Symbol,Any}, ctx::ExecutionContext)
+    res = install_skill_bundle(ctx; target = params[:target], agent = params[:agent], force = params[:force])
+    return (
+        dest = String[String(res["dest"])],
+        agent = String[String(res["agent"])],
+        files_written = Int[length(res["files"])],
+        total_bytes = Int[Int(res["total_bytes"])],
+    )
+end
+
 """
     register_core_ops!()
 
@@ -709,6 +727,39 @@ function register_core_ops!()::Nothing
         summary = "Evict all entries from the content-addressed handle cache.",
         params = ParamSpec[],
         tags = ["cache", "clear", "memory", "lru", "control"],
+    ))
+
+    register_op!(OpSpec(
+        "skill.print",
+        _handle_skill_print;
+        path = ["skill", "print"],
+        pillar = :control,
+        cost_class = :fast,
+        pure_compute = true,
+        summary = "Print an embedded Friedman-cli Agent Skill Markdown file offline.",
+        params = [
+            ParamSpec(
+                :file; type = :string, required = false, default = "SKILL.md",
+                description = "Skill file or alias (SKILL.md, skill, recipes, structural-dsl, error-recovery, overwatch-env).",
+            ),
+        ],
+        tags = ["skill", "docs", "print", "agent", "control"],
+    ))
+
+    register_op!(OpSpec(
+        "skill.install",
+        _handle_skill_install;
+        path = ["skill", "install"],
+        pillar = :control,
+        cost_class = :fast,
+        pure_compute = false,
+        summary = "Install the offline 5-file Friedman-cli Agent Skill bundle to a target or agent directory.",
+        params = [
+            ParamSpec(:target; type = :path, required = false, default = nothing, description = "Optional destination directory (confined to FRDC_DATA_ROOT when set)."),
+            ParamSpec(:agent; type = :symbol, required = false, default = :generic, choices = ["generic", "claude", "codex", "antigravity", "cursor"], description = "Target agent skill directory preset when --target is omitted."),
+            ParamSpec(:force; type = :bool, required = false, default = false, description = "Overwrite an existing skill installation."),
+        ],
+        tags = ["skill", "docs", "install", "agent", "control"],
     ))
 
     return nothing

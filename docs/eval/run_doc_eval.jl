@@ -25,6 +25,14 @@ end
 const ROOT = normpath(joinpath(@__DIR__, "..", ".."))
 const EVAL_JSON_PATH = joinpath(@__DIR__, "agent_doc_eval.json")
 const SMOKE_DOC_FILES = ("README.md", "docs/src/recipes.md", "docs/src/structural-macro.md")
+const _MCP_RESOURCES_PROBE_NDJSON = join((
+    "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2024-11-05\",\"capabilities\":{},\"clientInfo\":{\"name\":\"eval-agent\",\"version\":\"1.0\"}}}",
+    "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"resources/list\",\"params\":{}}",
+    "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"resources/templates/list\",\"params\":{}}",
+    "{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"resources/read\",\"params\":{\"uri\":\"frdc://docs/quickref\"}}",
+    "{\"jsonrpc\":\"2.0\",\"id\":5,\"method\":\"resources/read\",\"params\":{\"uri\":\"frdc://schema/estimate.multivariate.var\"}}",
+    "{\"jsonrpc\":\"2.0\",\"id\":6,\"method\":\"resources/read\",\"params\":{\"uri\":\"frdc://docs/nonexistent\"}}",
+), "\n") * "\n"
 
 struct EvalFailure
     suite::String
@@ -349,12 +357,78 @@ function _check_envelope_assertions(parsed::Dict{String,Any}, asrt::Dict{String,
     return nothing
 end
 
+function _verify_mcp_resources_ndjson(out::String)::Union{Nothing,String}
+    by_id = Dict{Int,Dict{String,Any}}()
+    for raw_line in split(out, '\n')
+        line = strip(raw_line)
+        isempty(line) && continue
+        parsed = try _materialize(JSON3.read(line)) catch ex
+            return "invalid MCP JSON-RPC line ($(sprint(showerror, ex))): $(first(line, 160))"
+        end
+        (parsed isa Dict{String,Any} && get(parsed, "jsonrpc", nothing) == "2.0") ||
+            return "MCP line missing jsonrpc=2.0: $(first(line, 160))"
+        rid = get(parsed, "id", nothing)
+        rid isa Integer && (by_id[Int(rid)] = parsed)
+    end
+    for req_id in 1:6
+        haskey(by_id, req_id) || return "missing MCP JSON-RPC response for id=$(req_id)"
+    end
+    r1 = get(by_id[1], "result", nothing)
+    r1 isa Dict || return "initialize missing result object"
+    caps = get(r1, "capabilities", nothing)
+    (caps isa Dict && get(caps, "resources", nothing) isa Dict) || return "initialize missing capabilities.resources"
+    instr = get(r1, "instructions", nothing)
+    (instr isa AbstractString && !isempty(strip(instr))) || return "initialize missing non-empty instructions"
+    ceil(Int, ncodeunits(instr) / 4) <= 350 || return "initialize instructions exceed 350 tok ($(ceil(Int, ncodeunits(instr) / 4)))"
+    r2 = get(by_id[2], "result", nothing)
+    res_list = r2 isa Dict ? get(r2, "resources", nothing) : nothing
+    res_list isa AbstractVector || return "resources/list missing resources array"
+    uris = Set(String[string(get(x, "uri", "")) for x in res_list if x isa Dict])
+    for req_uri in ("frdc://docs/quickref", "frdc://docs/footguns", "frdc://docs/recipes", "frdc://docs/skill")
+        req_uri in uris || return "resources/list missing $(req_uri)"
+    end
+    any(x -> x isa Dict && haskey(x, "text"), res_list) && return "resources/list items must omit text body"
+    r3 = get(by_id[3], "result", nothing)
+    tmpls = r3 isa Dict ? get(r3, "resourceTemplates", nothing) : nothing
+    (tmpls isa AbstractVector && any(t -> t isa Dict && get(t, "uriTemplate", nothing) == "frdc://schema/{op_id}", tmpls)) ||
+        return "resources/templates/list missing frdc://schema/{op_id}"
+    r4 = get(by_id[4], "result", nothing)
+    c4 = r4 isa Dict ? get(r4, "contents", nothing) : nothing
+    (c4 isa AbstractVector && !isempty(c4) && c4[1] isa Dict) || return "resources/read quickref missing contents[1]"
+    (get(c4[1], "uri", nothing) == "frdc://docs/quickref" && get(c4[1], "mimeType", nothing) == "text/markdown") ||
+        return "resources/read quickref wrong uri/mimeType"
+    txt4 = get(c4[1], "text", nothing)
+    (txt4 isa AbstractString && occursin("Invocation Grammar", txt4)) || return "resources/read quickref missing expected markdown body"
+    (occursin("(@id", txt4) || occursin("(@ref", txt4) || occursin("```@raw", txt4)) &&
+        return "resources/read quickref leaked Documenter syntax"
+    r5 = get(by_id[5], "result", nothing)
+    c5 = r5 isa Dict ? get(r5, "contents", nothing) : nothing
+    (c5 isa AbstractVector && !isempty(c5) && c5[1] isa Dict) || return "resources/read schema missing contents[1]"
+    (get(c5[1], "uri", nothing) == "frdc://schema/estimate.multivariate.var" && get(c5[1], "mimeType", nothing) == "application/json") ||
+        return "resources/read schema wrong uri/mimeType"
+    txt5 = get(c5[1], "text", nothing)
+    sch = txt5 isa AbstractString ? (try _materialize(JSON3.read(txt5)) catch; nothing end) : nothing
+    (sch isa Dict && get(sch, "op", nothing) == "estimate.multivariate.var" && haskey(sch, "json_schema") &&
+     get(sch, "cli_flags", nothing) isa AbstractVector && !isempty(sch["cli_flags"])) ||
+        return "resources/read schema payload invalid"
+    e6 = get(by_id[6], "error", nothing)
+    (e6 isa Dict && get(e6, "code", nothing) == -32002) || return "unknown URI expected JSON-RPC error -32002, got $(repr(by_id[6]))"
+    return nothing
+end
+
 function _check_step_assertions(step::Dict{String,Any}, code::Int, out::String, workdir::String)::Union{Nothing,String}
     exp_exit = Int(get(step, "expect_exit", 0))
     code == exp_exit || return "exit code $(code) != expected $(exp_exit); output=$(first(out, 240))"
     kind = String(get(step, "output_kind", "envelope"))
     asrt = get(step, "assert", Dict{String,Any}())
     asrt isa Dict || return "malformed assert block in agent_doc_eval.json"
+    if kind == "mcp_ndjson"
+        if get(asrt, "mcp_resources_probe", false) === true
+            merr = _verify_mcp_resources_ndjson(out)
+            merr !== nothing && return merr
+        end
+        return _check_file_assertions(asrt, workdir)
+    end
     if kind == "raw_text"
         for sub in get(asrt, "text_contains", Any[])
             occursin(String(sub), out) || return "raw text missing $(repr(sub))"
@@ -483,27 +557,35 @@ function _run_doc_smoke_blocks!(failures::Vector{EvalFailure}, root_workdir::Str
     return (op_ran, dag_ran, dsl_ran)
 end
 
-function _run_gold_eval_suite!(failures::Vector{EvalFailure}, root_workdir::String)::Int
+function _run_gold_eval_suite!(failures::Vector{EvalFailure}, root_workdir::String)::Tuple{Int,Int}
     isfile(EVAL_JSON_PATH) || error("Missing eval suite file: $(EVAL_JSON_PATH)")
-    workdir = joinpath(root_workdir, "eval_18")
+    workdir = joinpath(root_workdir, "eval_suite")
     mkpath(workdir)
     suite = _materialize(JSON3.read(read(EVAL_JSON_PATH, String)))
+    tasks = suite["tasks"]
     passed = 0
-    for task in suite["tasks"]
+    for task in tasks
         tid, task_ok = String(task["id"]), true
         for (si, step) in enumerate(task["steps"])
             argv = String[String(a) for a in step["args"]]
-            code, out = Friedman.dispatch(argv; ctx = _make_ctx(workdir))
+            stdin_io = if haskey(step, "stdin_lines")
+                IOBuffer(join(String[String(l) for l in step["stdin_lines"]], "\n") * "\n")
+            elseif haskey(step, "stdin")
+                IOBuffer(String(step["stdin"]))
+            else
+                nothing
+            end
+            code, out = Friedman.dispatch(argv; ctx = _make_ctx(workdir), stdin_io = stdin_io)
             err = _check_step_assertions(step, code, out, workdir)
             if err !== nothing
-                push!(failures, EvalFailure("eval-18", "$(tid)[step $(si)]", err))
+                push!(failures, EvalFailure("eval", "$(tid)[step $(si)]", err))
                 task_ok = false
                 break
             end
         end
         task_ok && (passed += 1)
     end
-    return passed
+    return (passed, length(tasks))
 end
 
 function _run_c99_exec(
@@ -551,6 +633,25 @@ function _run_c99_mode(c99_bin::String)::Nothing
             if rc != 0 || !(p isa Dict) || get(p, "depth", nothing) != 2 || get(p, "op", nothing) != "estimate.multivariate.var" || !(get(p, "cli_flags", nothing) isa AbstractVector)
                 push!(failures, EvalFailure("c99-base", "schema --op", "rc=$(rc) invalid depth-2 schema: $(first(out, 180)) $(first(err, 120))"))
             end
+            baseline_ran += 1
+            rc, out, err = _run_c99_exec(bin_abs, ["--format", "text", "skill", "print"], workdir, env_dict)
+            if rc != 0 || !occursin("name: friedman-cli", out) || !occursin("# Friedman-cli", out)
+                push!(failures, EvalFailure("c99-base", "skill print text", "rc=$(rc) unexpected SKILL.md text: $(first(out, 160)) $(first(err, 120))"))
+            end
+            baseline_ran += 1
+            rc, out, err = _run_c99_exec(bin_abs, ["skill", "print", "--file", "recipes"], workdir, env_dict)
+            p = rc == 0 ? (try _materialize(JSON3.read(out)) catch; nothing end) : nothing
+            if rc != 0 || !(p isa Dict) || get(p, "schema_version", nothing) != 2 || get(p, "status", nothing) != "ok" || get(p, "op", nothing) != "skill.print"
+                push!(failures, EvalFailure("c99-base", "skill print json", "rc=$(rc) invalid skill.print envelope: $(first(out, 160)) $(first(err, 120))"))
+            end
+            baseline_ran += 1
+            rc, out, err = _run_c99_exec(bin_abs, ["serve", "--mcp"], workdir, env_dict; stdin_text = _MCP_RESOURCES_PROBE_NDJSON)
+            merr = rc == 0 ? _verify_mcp_resources_ndjson(out) : "exit $(rc); stderr=$(first(err, 200))"
+            if merr !== nothing
+                push!(failures, EvalFailure("c99-base", "serve --mcp resources", merr))
+            elseif ispath(sock_path)
+                push!(failures, EvalFailure("c99-base", "serve --mcp resources", "unexpected Overwatch/daemon socket spawned on zero-Julia MCP resource calls"))
+            end
             for rel in SMOKE_DOC_FILES
                 fpath = joinpath(ROOT, rel)
                 isfile(fpath) || continue
@@ -580,7 +681,7 @@ function _run_c99_mode(c99_bin::String)::Nothing
         for f in failures; println(stderr, "  [$(f.suite)] $(f.label): $(f.reason)"); end
         exit(1)
     end
-    println("run_doc_eval --c99-bin: OK (baseline=$(baseline_ran)/3, tagged-c99-smoke=$(smoke_ran))")
+    println("run_doc_eval --c99-bin: OK (baseline=$(baseline_ran)/6, tagged-c99-smoke=$(smoke_ran))")
     return nothing
 end
 
@@ -589,11 +690,11 @@ function main()
         _run_c99_mode(_C99_BIN_ARG)
         return nothing
     end
-    failures, op_ran, dag_ran, dsl_ran, eval_passed = EvalFailure[], 0, 0, 0, 0
+    failures, op_ran, dag_ran, dsl_ran, eval_passed, eval_total = EvalFailure[], 0, 0, 0, 0, 0
     mktempdir() do workdir
         withenv("FRDC_DATA_ROOT" => workdir) do
             op_ran, dag_ran, dsl_ran = _run_doc_smoke_blocks!(failures, workdir)
-            eval_passed = _run_gold_eval_suite!(failures, workdir)
+            eval_passed, eval_total = _run_gold_eval_suite!(failures, workdir)
         end
     end
     if !isempty(failures)
@@ -601,7 +702,7 @@ function main()
         for f in failures; println(stderr, "  [$(f.suite)] $(f.label): $(f.reason)"); end
         exit(1)
     end
-    println("run_doc_eval: OK (18-task eval=$(eval_passed)/18, smoke: op=$(op_ran), dag=$(dag_ran), dsl=$(dsl_ran))")
+    println("run_doc_eval: OK ($(eval_total)-task eval=$(eval_passed)/$(eval_total), smoke: op=$(op_ran), dag=$(dag_ran), dsl=$(dsl_ran))")
     return nothing
 end
 

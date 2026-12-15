@@ -1,6 +1,6 @@
-# [Operation Index (401 Operations)](@id frdc_ref_ops_index)
+# [Operation Index (403 Operations)](@id frdc_ref_ops_index)
 
-Auto-generated from live `Friedman` v2.0.0 / `MacroEconometricModels.jl` v2.1.1 (401 ops across 11 domain pillars + `control`; MCP tools: 18 `all` / 6 `minimal`). Run `frdc schema --op <id>` for full Draft 2020-12 JSON Schema and `--kebab-case` flags. Cost: `F`=fast, `S`=standard, `H`=heavy. Flags: `H`=`accepts_handle`, `O`=`produces_handle`, `P`=`supports_plot`, `C`=`pure_compute`.
+Auto-generated from live `Friedman` v2.0.0 / `MacroEconometricModels.jl` v2.1.1 (403 ops across 11 domain pillars + `control`; MCP tools: 18 `all` / 6 `minimal`). Run `frdc schema --op <id>` for full Draft 2020-12 JSON Schema and `--kebab-case` flags. Cost: `F`=fast, `S`=standard, `H`=heavy. Flags: `H`=`accepts_handle`, `O`=`produces_handle`, `P`=`supports_plot`, `C`=`pure_compute`.
 
 ## core
 
@@ -466,7 +466,7 @@ Bit `0x0400` | 1 ops | `frdc schema --pillar plotting` | [MEMs plotting](https:/
 
 ## control
 
-Bit `0x0800` | 16 ops | `frdc schema --pillar control`
+Bit `0x0800` | 18 ops | `frdc schema --pillar control`
 
 |Op ID|Cost|Flags|Summary|
 |:---|:---|:---|:---|
@@ -485,5 +485,7 @@ Bit `0x0800` | 16 ops | `frdc schema --pillar control`
 |`run`|H|-|Execute a declarative multi-step JSON DAG pipeline with zero-copy arena sharing|
 |`schema`|F|-|Progressive 3-depth Draft 2020-12 JSON Schema discovery and operation search|
 |`serve`|F|-|Start the concurrent multiplexed JSON-RPC 2.0 MCP server|
+|`skill.install`|F|-|Install the offline 5-file Friedman-cli Agent Skill bundle to a target or agent dir...|
+|`skill.print`|F|C|Print an embedded Friedman-cli Agent Skill Markdown file offline|
 |`sweep`|H|H|Run native multi-point parameter sweeps with CompiledEconomy IR caching, homotopy c...|
 

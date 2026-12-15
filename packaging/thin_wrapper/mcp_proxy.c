@@ -846,6 +846,213 @@ static void mcp_handle_local_discover(
 }
 
 /* -------------------------------------------------------------------------
+ * Local pure-C99 execution for MCP resources/list, templates/list & read
+ * ------------------------------------------------------------------------- */
+
+static void mcp_handle_resources_list(mcp_state_t *st, yyjson_val *id_val) {
+    yyjson_mut_doc *doc = yyjson_mut_doc_new(NULL);
+    if (!doc) {
+        mcp_emit_error(st, id_val, -32603, "Internal error: out of memory", NULL, NULL);
+        return;
+    }
+
+    yyjson_mut_val *arr = yyjson_mut_arr(doc);
+    yyjson_val *src = st->pack ? st->pack->mcp_resources : NULL;
+    if (src && yyjson_is_arr(src)) {
+        size_t idx = 0U;
+        size_t max = 0U;
+        yyjson_val *item = NULL;
+        yyjson_arr_foreach(src, idx, max, item) {
+            if (!item || !yyjson_is_obj(item)) continue;
+            yyjson_val *v_uri = yyjson_obj_get(item, "uri");
+            if (!v_uri || !yyjson_is_str(v_uri)) continue;
+
+            yyjson_val *v_name = yyjson_obj_get(item, "name");
+            yyjson_val *v_desc = yyjson_obj_get(item, "description");
+            yyjson_val *v_mime = yyjson_obj_get(item, "mimeType");
+
+            yyjson_mut_val *entry = yyjson_mut_obj(doc);
+            yyjson_mut_obj_add_strn(
+                doc, entry, "uri", yyjson_get_str(v_uri), yyjson_get_len(v_uri));
+            yyjson_mut_obj_add_str(
+                doc, entry, "name",
+                (v_name && yyjson_is_str(v_name)) ? yyjson_get_str(v_name) : "");
+            yyjson_mut_obj_add_str(
+                doc, entry, "description",
+                (v_desc && yyjson_is_str(v_desc)) ? yyjson_get_str(v_desc) : "");
+            yyjson_mut_obj_add_str(
+                doc, entry, "mimeType",
+                (v_mime && yyjson_is_str(v_mime)) ? yyjson_get_str(v_mime) : "text/markdown");
+            yyjson_mut_arr_append(arr, entry);
+        }
+    }
+
+    yyjson_mut_val *res = yyjson_mut_obj(doc);
+    yyjson_mut_obj_add_val(doc, res, "resources", arr);
+    mcp_emit_ok_result(st, id_val, doc, res);
+    yyjson_mut_doc_free(doc);
+}
+
+static void mcp_handle_resource_templates_list(mcp_state_t *st, yyjson_val *id_val) {
+    yyjson_mut_doc *doc = yyjson_mut_doc_new(NULL);
+    if (!doc) {
+        mcp_emit_error(st, id_val, -32603, "Internal error: out of memory", NULL, NULL);
+        return;
+    }
+
+    yyjson_mut_val *arr = yyjson_mut_arr(doc);
+    yyjson_mut_val *tpl = yyjson_mut_obj(doc);
+    yyjson_mut_obj_add_str(doc, tpl, "uriTemplate", "frdc://schema/{op_id}");
+    yyjson_mut_obj_add_str(doc, tpl, "name", "Operation JSON Schema");
+    yyjson_mut_obj_add_str(
+        doc, tpl, "description",
+        "Draft 2020-12 schema and CLI flags for any registered frdc operation.");
+    yyjson_mut_obj_add_str(doc, tpl, "mimeType", "application/json");
+    yyjson_mut_arr_append(arr, tpl);
+
+    yyjson_mut_val *res = yyjson_mut_obj(doc);
+    yyjson_mut_obj_add_val(doc, res, "resourceTemplates", arr);
+    mcp_emit_ok_result(st, id_val, doc, res);
+    yyjson_mut_doc_free(doc);
+}
+
+static void mcp_handle_resources_read(
+    mcp_state_t *st,
+    yyjson_val *id_val,
+    yyjson_val *params_val)
+{
+    if (!params_val || !yyjson_is_obj(params_val)) {
+        mcp_emit_error(st, id_val, -32602, "Invalid params: expected object", NULL, NULL);
+        return;
+    }
+    yyjson_val *uri_val = yyjson_obj_get(params_val, "uri");
+    if (!uri_val || !yyjson_is_str(uri_val)) {
+        mcp_emit_error(st, id_val, -32602, "Invalid params: missing or invalid 'uri'", NULL, NULL);
+        return;
+    }
+
+    const char *uri_raw = yyjson_get_str(uri_val);
+    size_t uri_raw_len = yyjson_get_len(uri_val);
+    size_t s = 0U;
+    while (s < uri_raw_len &&
+           (uri_raw[s] == ' ' || uri_raw[s] == '\t' || uri_raw[s] == '\r' || uri_raw[s] == '\n')) {
+        s++;
+    }
+    if (s >= uri_raw_len) {
+        mcp_emit_error(st, id_val, -32602, "Invalid params: empty 'uri'", NULL, NULL);
+        return;
+    }
+    if (uri_raw_len >= 512U) {
+        char msg[600];
+        snprintf(msg, sizeof(msg), "Resource not found: %.512s", uri_raw);
+        mcp_emit_error(st, id_val, -32002, msg, NULL, NULL);
+        return;
+    }
+
+    char uri[512];
+    mcp_trim_copy_n(uri_raw, uri_raw_len, uri, sizeof(uri));
+
+    yyjson_val *src = st->pack ? st->pack->mcp_resources : NULL;
+    if (src && yyjson_is_arr(src)) {
+        size_t idx = 0U;
+        size_t max = 0U;
+        yyjson_val *item = NULL;
+        yyjson_arr_foreach(src, idx, max, item) {
+            if (!item || !yyjson_is_obj(item)) continue;
+            yyjson_val *v_uri = yyjson_obj_get(item, "uri");
+            if (!v_uri || !yyjson_is_str(v_uri)) continue;
+            if (strcmp(yyjson_get_str(v_uri), uri) != 0) continue;
+
+            yyjson_val *v_mime = yyjson_obj_get(item, "mimeType");
+            yyjson_val *v_text = yyjson_obj_get(item, "text");
+            const char *mime = (v_mime && yyjson_is_str(v_mime))
+                ? yyjson_get_str(v_mime) : "text/markdown";
+            const char *text = (v_text && yyjson_is_str(v_text))
+                ? yyjson_get_str(v_text) : "";
+            size_t text_len = (v_text && yyjson_is_str(v_text))
+                ? yyjson_get_len(v_text) : 0U;
+
+            yyjson_mut_doc *doc = yyjson_mut_doc_new(NULL);
+            if (!doc) {
+                mcp_emit_error(st, id_val, -32603, "Internal error: out of memory", NULL, NULL);
+                return;
+            }
+            yyjson_mut_val *contents = yyjson_mut_arr(doc);
+            yyjson_mut_val *entry = yyjson_mut_obj(doc);
+            yyjson_mut_obj_add_strcpy(doc, entry, "uri", uri);
+            yyjson_mut_obj_add_str(doc, entry, "mimeType", mime);
+            yyjson_mut_obj_add_strn(doc, entry, "text", text, text_len);
+            yyjson_mut_arr_append(contents, entry);
+
+            yyjson_mut_val *res = yyjson_mut_obj(doc);
+            yyjson_mut_obj_add_val(doc, res, "contents", contents);
+            mcp_emit_ok_result(st, id_val, doc, res);
+            yyjson_mut_doc_free(doc);
+            return;
+        }
+    }
+
+    if (strncmp(uri, "frdc://schema/", 14U) == 0) {
+        const char *op_id = uri + 14;
+        if (op_id[0] != '\0' && strlen(op_id) < 256U && st->pack != NULL) {
+            yyjson_mut_doc *sdoc = yyjson_mut_doc_new(NULL);
+            if (!sdoc) {
+                mcp_emit_error(st, id_val, -32603, "Internal error: out of memory", NULL, NULL);
+                return;
+            }
+            char err_code[64];
+            char err_msg[256];
+            char err_hint[256];
+            err_code[0] = '\0';
+            err_msg[0] = '\0';
+            err_hint[0] = '\0';
+
+            yyjson_mut_val *payload = frdc_build_schema_json(
+                sdoc, st->pack, FRDC_PILLAR_ALL_MASK, NULL, op_id, NULL, 15,
+                err_code, sizeof(err_code),
+                err_msg, sizeof(err_msg),
+                err_hint, sizeof(err_hint));
+            if (payload) {
+                yyjson_mut_doc_set_root(sdoc, payload);
+                size_t slen = 0U;
+                char *sjson = yyjson_mut_write(sdoc, 0, &slen);
+                yyjson_mut_doc_free(sdoc);
+                if (!sjson) {
+                    mcp_emit_error(
+                        st, id_val, -32603, "Failed to serialize operation schema", NULL, NULL);
+                    return;
+                }
+
+                yyjson_mut_doc *rdoc = yyjson_mut_doc_new(NULL);
+                if (!rdoc) {
+                    free(sjson);
+                    mcp_emit_error(st, id_val, -32603, "Internal error: out of memory", NULL, NULL);
+                    return;
+                }
+                yyjson_mut_val *contents = yyjson_mut_arr(rdoc);
+                yyjson_mut_val *entry = yyjson_mut_obj(rdoc);
+                yyjson_mut_obj_add_strcpy(rdoc, entry, "uri", uri);
+                yyjson_mut_obj_add_str(rdoc, entry, "mimeType", "application/json");
+                yyjson_mut_obj_add_strncpy(rdoc, entry, "text", sjson, slen);
+                yyjson_mut_arr_append(contents, entry);
+                free(sjson);
+
+                yyjson_mut_val *res = yyjson_mut_obj(rdoc);
+                yyjson_mut_obj_add_val(rdoc, res, "contents", contents);
+                mcp_emit_ok_result(st, id_val, rdoc, res);
+                yyjson_mut_doc_free(rdoc);
+                return;
+            }
+            yyjson_mut_doc_free(sdoc);
+        }
+    }
+
+    char msg[600];
+    snprintf(msg, sizeof(msg), "Resource not found: %.512s", uri);
+    mcp_emit_error(st, id_val, -32002, msg, NULL, NULL);
+}
+
+/* -------------------------------------------------------------------------
  * Subprocess fallback for compute tools when daemon is disabled/unavailable
  * ------------------------------------------------------------------------- */
 
@@ -1755,6 +1962,12 @@ static void mcp_dispatch_json_line(mcp_state_t *st, const char *line, size_t lin
             yyjson_mut_val *tools_cap = yyjson_mut_obj(rdoc);
             yyjson_mut_obj_add_bool(rdoc, tools_cap, "listChanged", false);
             yyjson_mut_obj_add_val(rdoc, caps, "tools", tools_cap);
+
+            yyjson_mut_val *res_cap = yyjson_mut_obj(rdoc);
+            yyjson_mut_obj_add_bool(rdoc, res_cap, "subscribe", false);
+            yyjson_mut_obj_add_bool(rdoc, res_cap, "listChanged", false);
+            yyjson_mut_obj_add_val(rdoc, caps, "resources", res_cap);
+
             yyjson_mut_obj_add_val(rdoc, res, "capabilities", caps);
 
             yyjson_mut_val *info = yyjson_mut_obj(rdoc);
@@ -1763,6 +1976,10 @@ static void mcp_dispatch_json_line(mcp_state_t *st, const char *line, size_t lin
                 rdoc, info, "version",
                 st->pack->cli_version ? st->pack->cli_version : "2.0.0");
             yyjson_mut_obj_add_val(rdoc, res, "serverInfo", info);
+
+            if (st->pack->mcp_instructions && st->pack->mcp_instructions[0] != '\0') {
+                yyjson_mut_obj_add_str(rdoc, res, "instructions", st->pack->mcp_instructions);
+            }
 
             mcp_emit_ok_result(st, id_val, rdoc, res);
             yyjson_mut_doc_free(rdoc);
@@ -1780,6 +1997,13 @@ static void mcp_dispatch_json_line(mcp_state_t *st, const char *line, size_t lin
         }
     } else if (strcmp(method, "tools/list") == 0) {
         mcp_handle_tools_list(st, id_val);
+    } else if (strcmp(method, "resources/list") == 0) {
+        mcp_handle_resources_list(st, id_val);
+    } else if (strcmp(method, "resources/templates/list") == 0) {
+        mcp_handle_resource_templates_list(st, id_val);
+    } else if (strcmp(method, "resources/read") == 0) {
+        yyjson_val *params_val = yyjson_obj_get(root, "params");
+        mcp_handle_resources_read(st, id_val, params_val);
     } else if (strcmp(method, "tools/call") == 0) {
         yyjson_val *params_val = yyjson_obj_get(root, "params");
         if (!params_val || !yyjson_is_obj(params_val)) {

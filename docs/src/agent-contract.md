@@ -92,14 +92,14 @@ Under `--format json`, stdout emits **one RFC-8259 JSON object** (`additionalPro
 
 ## Exit Codes (`0..6`, `130`), `ErrorPayload` & RFC 6902 Self-Heal
 
-Strictly exit codes **`0..6`** plus **`130`** (**no exit code `7`**). Full 160-code catalog: [Error Codes & Environment Variables](@ref frdc_ref_errors_env).
+Strictly exit codes **`0..6`** plus **`130`** (**no exit code `7`**). Full 161-code catalog: [Error Codes & Environment Variables](@ref frdc_ref_errors_env).
 
 | Exit | Namespace | Count | Scope |
 |:---|:---|:---|:---|
 | `0` | — | — | Success (`status = "ok"`) or `--async` accepted |
 | `1` | `internal/*` | `2` | Unexpected internal runtime error |
 | `2` | `usage/*` | `78` | Syntax, short flag, param/type/choice, pillar denial, path confinement, DAG/DSL sandbox, guardrails |
-| `3` | `data/*` | `29` | Missing file, non-`.jld2`, corrupt archive, bundle mismatch, non-serializable, `DataValidationError`, `SerializationError` |
+| `3` | `data/*` | `30` | Missing file, non-`.jld2`, corrupt archive, bundle mismatch, non-serializable, `DataValidationError`, `SerializationError` |
 | `4` | `spec/*` | `18` | Specification, dimension mismatch, wrong handle type, unplottable target (`SpecificationError`) |
 | `5` | `model/*` | `7` | Solver/estimation failure (`ConvergenceError`, `IdentificationError`, `SingularSystemError`, `DSGESolveError`, `StochasticSingularityError`) |
 | `6` | `env/*` | `26` | Missing optional dep, IPC/Overwatch unavailable, queue/quota/RSS/OOM/budget rejection, cancelled, unsupported distributed ext |

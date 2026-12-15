@@ -26,8 +26,8 @@ const _PAGE_CATALOG = (
     (rel = "recipes.md", title = "Recipes", section = :core, desc = "13 empirically verified end-to-end recipes spanning all 11 econometric pillars, DAGs, sweeps, async jobs, and MCP."),
     (rel = "footguns-and-recovery.md", title = "Footguns & Recovery", section = :core, desc = "Top-16 LLM agent footguns (including silent sweep exit-0) and symptom-to-RFC-6902 automated recovery playbook."),
     (rel = "reference/presets-and-datasets.md", title = "Presets & Datasets", section = :reference, desc = "Auto-generated catalog of 33 structural presets, 15 blocks, 16 solvers, 10 estimators, 13 datasets, 36 DGPs, and 8 oracles."),
-    (rel = "reference/errors-and-env.md", title = "Errors & Environment", section = :reference, desc = "Auto-generated index of all 160 canonical error codes across 6 namespaces and all 32 FRDC_* environment variables."),
-    (rel = "reference/ops-index.md", title = "Operation Index", section = :optional, desc = "Complete 401-operation table grouped by pillar with cost class, capability flags, and 1-line summaries."),
+    (rel = "reference/errors-and-env.md", title = "Errors & Environment", section = :reference, desc = "Auto-generated index of all 161 canonical error codes across 6 namespaces and all 32 FRDC_* environment variables."),
+    (rel = "reference/ops-index.md", title = "Operation Index", section = :optional, desc = "Complete 403-operation table grouped by pillar with cost class, capability flags, and 1-line summaries."),
     (rel = "internals/architecture.md", title = "Runtime Architecture", section = :optional, desc = "C99 FRDCACHE v3, Overwatch supervisor, FRDIPC v3/v2 framing, thread pools, caches, and standalone packaging."),
 )
 
@@ -584,7 +584,7 @@ function _emit_llms_txt(build_dir::String)::Nothing
     println(
         io,
         "> Agent-native econometric and structural macroeconomics CLI/MCP runtime (v2.0.0) over MacroEconometricModels.jl (v2.1.1): " *
-        "401 operations across 11 pillars + control, pure JLD2 v2 handles, zero-eval structural DSL, single-shot parallel DAGs, " *
+        "403 operations across 11 pillars + control, pure JLD2 v2 handles, zero-eval structural DSL, single-shot parallel DAGs, " *
         "homotopy parameter sweeps, durable async jobs, and C99 Overwatch/MCP proxy.",
     )
     println(io)

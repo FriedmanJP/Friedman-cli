@@ -1,6 +1,6 @@
 # [Footguns & Automated Recovery](@id frdc_footguns_recovery)
 
-Code-grounded failure catalog and symptom -> `error.code` -> RFC 6902 recovery playbook. Full 160-code and 32-env-var catalog: [Error Codes & Environment Variables](@ref frdc_ref_errors_env).
+Code-grounded failure catalog and symptom -> `error.code` -> RFC 6902 recovery playbook. Full 161-code and 32-env-var catalog: [Error Codes & Environment Variables](@ref frdc_ref_errors_env).
 
 ## Top-16 LLM Agent Footguns
 

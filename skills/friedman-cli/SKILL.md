@@ -17,8 +17,9 @@ Drive `frdc` **v2.0.0** (`MacroEconometricModels.jl` `=2.1.1`) reliably on shot 
 - **6 positional shorthands only**: `run <spec>`, `schema [<pillar>|<op>]`, `job.{status,result,cancel} <id>`, `job.wait <id>...`.
 - **Handles (JLD2 v2)**: `m.jld2` (single; rejects `#key`), `ws.jld2#key` (bundle; requires `#key`, list via `handle.keys`), `$step_id` / `$step_id.field` (DAG arena), 13 colon-prefixed `:example` sets (`:denmark`, `:stackloss`, `:grunfeld`, `:mpdta`, `:mp_shocks`, `:gnp_hamilton`, `:nile`, `:pwt`, `:wiot`, `:ddcg`, `:fred_md`, `:fred_qd`, `:mroz`; bare name only on `data.example --dataset`), confined to `FRDC_DATA_ROOT`.
 - **Discovery (`< 2 ms`)**: `frdc schema` -> `frdc schema --search "<kw>"` -> `frdc schema --op <id>` (`structural.preset --list`, `plot --describe`).
+- **Offline Skill & MCP Resources (`< 2 ms` C99)**: `frdc --format text skill print [--file SKILL.md|recipes|structural-dsl|error-recovery|overwatch-env]` and `frdc skill install [--agent generic|claude|codex|antigravity|cursor] [--target <dir>] [--force]` work with zero repo checkout; `frdc serve --mcp` exposes `InitializeResult.instructions` plus `resources/read` for `frdc://docs/{quickref,footguns,recipes,skill}` and `frdc://schema/{op_id}`.
 
-## 2. 12-Pillar Map (401 Operations)
+## 2. 12-Pillar Map (403 Operations)
 
 <!-- BEGIN GENERATED: PILLAR_TABLE -->
 | Bit | Pillar | Ops | Scope | MEMs API |
@@ -34,8 +35,8 @@ Drive `frdc` **v2.0.0** (`MacroEconometricModels.jl` `=2.1.1`) reliably on shot 
 | `0x0100` | `io` | `24` | Leontief/Ghosh multipliers, RAS, linkages, SDA, Baqaee-Farhi networks | [io](https://api.friedman.jp/MacroEconometricModels.jl/stable/api/io/) |
 | `0x0200` | `reporting` | `2` | Polymorphic tri-backend report (text/latex/html) & citations | [reporting](https://api.friedman.jp/MacroEconometricModels.jl/stable/api/reporting/) |
 | `0x0400` | `plotting` | `1` | Headless SVG/PNG/PDF/HTML plotting (--describe, --var-labels, --batch) | [plotting](https://api.friedman.jp/MacroEconometricModels.jl/stable/api/plotting/) |
-| `0x0800` | `control` | `16` | schema, run (DAG), sweep, job.*, serve (MCP), daemon.*, cache.* | — |
-| `0x0FFF` | **Total** | **401** | `385` domain + `16` control (`frdc` v2.0.0 / MEMs v2.1.1) | [docs](https://api.friedman.jp/MacroEconometricModels.jl/stable/) |
+| `0x0800` | `control` | `18` | schema, run (DAG), sweep, job.*, serve (MCP), daemon.*, cache.* | — |
+| `0x0FFF` | **Total** | **403** | `385` domain + `18` control (`frdc` v2.0.0 / MEMs v2.1.1) | [docs](https://api.friedman.jp/MacroEconometricModels.jl/stable/) |
 <!-- END GENERATED: PILLAR_TABLE -->
 
 ## 3. Execution Mode Decision Tree

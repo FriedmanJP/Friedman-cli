@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "description": "D5a closed-book deterministic econometric agent evaluation suite: 18 tasks covering all 11 domain pillars, control orchestration, and RFC 6902 error self-heal.",
+  "description": "D5a closed-book deterministic econometric agent evaluation suite: 19 tasks covering all 11 domain pillars, control orchestration, offline skill & MCP resources, and RFC 6902 error self-heal.",
   "tasks": [
     {
       "id": "T01_schema_discovery",
@@ -490,6 +490,94 @@
               "expected_contains": "callaway_santanna",
               "has_suggested_patch": true
             }
+          }
+        }
+      ]
+    },
+    {
+      "id": "T19_skill_and_mcp_resources",
+      "pillar": "control",
+      "prompt": "Print embedded SKILL.md and recipes via skill.print, install the offline skill bundle with overwrite guard verification via skill.install, and verify MCP initialize instructions plus resources/list, resources/templates/list, and resources/read.",
+      "steps": [
+        {
+          "args": ["--format", "text", "skill", "print"],
+          "expect_exit": 0,
+          "output_kind": "raw_text",
+          "assert": {
+            "text_contains": ["name: friedman-cli", "# Friedman-cli"]
+          }
+        },
+        {
+          "args": ["skill", "print", "--file", "recipes"],
+          "expect_exit": 0,
+          "output_kind": "envelope",
+          "assert": {
+            "status": "ok",
+            "mode": "single",
+            "op": "skill.print",
+            "min_tables": 1
+          }
+        },
+        {
+          "args": ["skill", "install", "--target", "eval_skills"],
+          "expect_exit": 0,
+          "output_kind": "envelope",
+          "assert": {
+            "status": "ok",
+            "mode": "single",
+            "op": "skill.install",
+            "min_tables": 1,
+            "files_exist": [
+              "eval_skills/friedman-cli/SKILL.md",
+              "eval_skills/friedman-cli/references/recipes.md",
+              "eval_skills/friedman-cli/references/structural-dsl.md",
+              "eval_skills/friedman-cli/references/error-recovery.md",
+              "eval_skills/friedman-cli/references/overwatch-env.md"
+            ]
+          }
+        },
+        {
+          "args": ["skill", "install", "--target", "eval_skills"],
+          "expect_exit": 3,
+          "output_kind": "envelope",
+          "assert": {
+            "status": "error",
+            "mode": "single",
+            "op": "skill.install",
+            "error": {
+              "code": "data/already-exists",
+              "exit_code": 3,
+              "retryable": true,
+              "field": "force",
+              "has_suggested_patch": true
+            }
+          }
+        },
+        {
+          "args": ["skill", "install", "--target", "eval_skills", "--force"],
+          "expect_exit": 0,
+          "output_kind": "envelope",
+          "assert": {
+            "status": "ok",
+            "mode": "single",
+            "op": "skill.install",
+            "min_tables": 1
+          }
+        },
+        {
+          "args": ["serve", "--mcp"],
+          "stdin_lines": [
+            "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2024-11-05\",\"capabilities\":{},\"clientInfo\":{\"name\":\"eval-agent\",\"version\":\"1.0\"}}}",
+            "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"resources/list\",\"params\":{}}",
+            "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"resources/templates/list\",\"params\":{}}",
+            "{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"resources/read\",\"params\":{\"uri\":\"frdc://docs/quickref\"}}",
+            "{\"jsonrpc\":\"2.0\",\"id\":5,\"method\":\"resources/read\",\"params\":{\"uri\":\"frdc://schema/estimate.multivariate.var\"}}",
+            "{\"jsonrpc\":\"2.0\",\"id\":6,\"method\":\"resources/read\",\"params\":{\"uri\":\"frdc://docs/nonexistent\"}}"
+          ],
+          "expect_exit": 0,
+          "output_kind": "mcp_ndjson",
+          "assert": {
+            "mcp_resources_probe": true
           }
         }
       ]

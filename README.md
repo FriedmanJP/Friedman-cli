@@ -5,7 +5,7 @@
 [![codecov](https://codecov.io/gh/FriedmanJP/Friedman-cli/graph/badge.svg)](https://app.codecov.io/gh/FriedmanJP/Friedman-cli)
 [![License: GPL v3](https://img.shields.io/badge/License-GPLv3-blue.svg)](https://www.gnu.org/licenses/gpl-3.0)
 
-`frdc` **v2.0.0**: agent-first econometric & structural-macro CLI/MCP engine over [MacroEconometricModels.jl](https://github.com/FriedmanJP/MacroEconometricModels.jl) (`=2.1.1`, Julia `1.13+`) — **401 ops**, pure JLD2 v2 handles, FRDIPC v3 Overwatch pool.
+`frdc` **v2.0.0**: agent-first econometric & structural-macro CLI/MCP engine over [MacroEconometricModels.jl](https://github.com/FriedmanJP/MacroEconometricModels.jl) (`=2.1.1`, Julia `1.13+`) — **403 ops**, pure JLD2 v2 handles, FRDIPC v3 Overwatch pool.
 
 ## Install
 
@@ -41,7 +41,7 @@ frdc schema --search "huggett"             # BM25 keyword search # frdc-c99-smok
 frdc schema --op estimate.multivariate.var # Depth 2: Draft 2020-12 JSON Schema # frdc-c99-smoke
 ```
 
-## 12-Pillar Overview (401 Operations)
+## 12-Pillar Overview (403 Operations)
 
 <!-- BEGIN GENERATED: PILLAR_TABLE -->
 | Bit | Pillar | Ops | Scope | MEMs API |
@@ -57,8 +57,8 @@ frdc schema --op estimate.multivariate.var # Depth 2: Draft 2020-12 JSON Schema 
 | `0x0100` | `io` | `24` | Leontief/Ghosh multipliers, RAS, linkages, SDA, Baqaee-Farhi networks | [io](https://api.friedman.jp/MacroEconometricModels.jl/stable/api/io/) |
 | `0x0200` | `reporting` | `2` | Polymorphic tri-backend report (text/latex/html) & citations | [reporting](https://api.friedman.jp/MacroEconometricModels.jl/stable/api/reporting/) |
 | `0x0400` | `plotting` | `1` | Headless SVG/PNG/PDF/HTML plotting (--describe, --var-labels, --batch) | [plotting](https://api.friedman.jp/MacroEconometricModels.jl/stable/api/plotting/) |
-| `0x0800` | `control` | `16` | schema, run (DAG), sweep, job.*, serve (MCP), daemon.*, cache.* | — |
-| `0x0FFF` | **Total** | **401** | `385` domain + `16` control (`frdc` v2.0.0 / MEMs v2.1.1) | [docs](https://api.friedman.jp/MacroEconometricModels.jl/stable/) |
+| `0x0800` | `control` | `18` | schema, run (DAG), sweep, job.*, serve (MCP), daemon.*, cache.* | — |
+| `0x0FFF` | **Total** | **403** | `385` domain + `18` control (`frdc` v2.0.0 / MEMs v2.1.1) | [docs](https://api.friedman.jp/MacroEconometricModels.jl/stable/) |
 <!-- END GENERATED: PILLAR_TABLE -->
 
 ## Single-Shot Parallel DAG (`frdc run`)
@@ -81,7 +81,7 @@ Run via `frdc run @pipeline.json` or `frdc run --spec - < pipeline.json` (zero-c
 
 ## MCP Server (`frdc serve --mcp`)
 
-Multiplexed stdio JSON-RPC `2.0` (`2024-11-05`, `128` slots, `64 KiB` auto-spill -> `.frdc-spill/<agent>/`):
+Multiplexed stdio JSON-RPC `2.0` (`2024-11-05`, `128` slots, `64 KiB` auto-spill -> `.frdc-spill/<agent>/`). `initialize` automatically delivers `instructions` + zero-Julia `resources` (`frdc://docs/{quickref,footguns,recipes,skill}`, `frdc://schema/{op_id}`):
 
 ```json
 {"mcpServers": {"friedman": {"command": "frdc", "args": ["serve", "--mcp", "--mode", "all", "--pillars", "all"], "env": {"FRDC_DATA_ROOT": "/path/to/workspace", "FRDC_MAX_OUTPUT_BYTES": "65536"}}}}
@@ -90,7 +90,7 @@ Multiplexed stdio JSON-RPC `2.0` (`2024-11-05`, `128` slots, `64 KiB` auto-spill
 | Mode & Scoping | Tools | Use |
 |:---|:---|:---|
 | `--mode minimal` | `6` | Minimal (`discover`, `exec`, `run_dag`, `handle`, `job`, `sweep`) |
-| `--mode all --pillars all` *(default)* | `18` | `7` control + `11` pillar routers (401 ops) |
+| `--mode all --pillars all` *(default)* | `18` | `7` control + `11` pillar routers (403 ops) |
 | `--mode all --pillars multivariate,structural` | `7` | `5` core control + `k` pillar routers (`5 + k`) |
 | `--mode flat --pillars structural` | `39` | `5` control + leaf tools (`<= 64` cap; or `--ops`) |
 
@@ -112,6 +112,7 @@ Stdout emits one [Envelope v2](schema/envelope-v2.json) JSON object (`"NaN"`/`"I
 ## Agent Docs & Skill Endpoints
 
 - [llms.txt](https://api.friedman.jp/Friedman-cli/llms.txt) | [llms-full.txt](https://api.friedman.jp/Friedman-cli/stable/llms-full.txt) | [AGENTS.md](AGENTS.md) | [SKILL.md](skills/friedman-cli/SKILL.md)
+- Offline Skill (`< 2 ms` C99, zero checkout): `frdc skill install` (`--agent generic|claude|codex|antigravity|cursor`) or `frdc --format text skill print`
 - [Friedman-cli Docs](https://api.friedman.jp/Friedman-cli/stable/) | [MacroEconometricModels.jl Docs](https://api.friedman.jp/MacroEconometricModels.jl/stable/)
 - [envelope-v2.json](schema/envelope-v2.json) | [dag-v2.json](schema/dag-v2.json) | [clirule.md](docs/clirule.md) | [CHANGELOG.md](CHANGELOG.md)
 
