@@ -28,7 +28,7 @@ function _sa_json_dict(raw, field::String)::Dict{String,Any}
     return Dict{String,Any}(string(k) => v for (k, v) in pairs(raw))
 end
 
-function _sa_load_json_file(spec_file::String, ctx::ExecutionContext, field::String)::Dict{String,Any}
+function _sa_load_json_file(spec_file::AbstractString, ctx::ExecutionContext, field::String)::Dict{String,Any}
     fpath = resolve_confined_path(spec_file, ctx)
     isfile(fpath) || _sa_err("data/io-error", "JSON spec file not found: '$(spec_file)'.", field; exit_code = 3, got = spec_file)
     parsed = try

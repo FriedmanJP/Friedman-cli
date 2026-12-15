@@ -603,7 +603,9 @@ function _handle_structural_identification(params::Dict{Symbol,Any}, ctx::Execut
             MEM.search_invertible_observables(obj, params[:k_obs]; kws...)
     end
     if obj isa MEM.EstimationProblem
-        return MEM.identification_diagnostics(obj; theta = params[:theta], n_lags = params[:n_lags], tol_rel = params[:tol_rel])
+        return params[:theta] === nothing ?
+            MEM.identification_diagnostics(obj; n_lags = params[:n_lags], tol_rel = params[:tol_rel]) :
+            MEM.identification_diagnostics(obj; theta = params[:theta], n_lags = params[:n_lags], tol_rel = params[:tol_rel])
     end
     econ_ref = obj isa MEM.Economy ? obj : (obj isa MEM.EconomySteadyState ? obj.economy : nothing)
     econ_ref === nothing && _se_err("spec/wrong-handle-type", "Action 'rank' requires Economy, EconomySteadyState, or EstimationProblem, got $(nameof(typeof(obj))).", "handle"; exit_code = 4)

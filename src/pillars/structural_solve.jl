@@ -86,7 +86,11 @@ function _ss_parse_shock_path(raw, econ, shock_raw, shock_size::Float64, n_per::
         raw isa AbstractVector && !isempty(raw) && return _ss_parse_num_arr(raw, "shock_path")
         _ss_err("usage/invalid-type", "Parameter '--shock-path' must be a 1D/2D array or {shock: [...]} object.", "shock_path")
     end
-    snames = Symbol[s.name for s in econ.ir.shocks]
+    snames = (isempty(econ.ir.agents) && all(b -> b isa MEM.EquationBlock, econ.blocks)) ? Symbol[s for s in MEM.compile(econ).exog] : begin
+        collected = Symbol[s.name for s in econ.ir.shocks]
+        for b in econ.ir.blocks, s in b.shocks; s.name in collected || push!(collected, s.name); end
+        collected
+    end
     n_shk, col = max(length(snames), 1), 1
     if shock_raw !== nothing && !isempty(strip(shock_raw))
         s = strip(shock_raw); idx = tryparse(Int, s)
@@ -99,8 +103,7 @@ function _ss_parse_shock_path(raw, econ, shock_raw, shock_size::Float64, n_per::
             col = pos
         end
     end
-    M = zeros(Float64, n_per, n_shk); M[1, col] = shock_size
-    return M
+    M = zeros(Float64, n_per, n_shk); M[1, col] = shock_size; return M
 end
 
 function _ss_solution_varnames(obj, n_cols::Int)::Vector{String}
@@ -497,9 +500,10 @@ function _handle_structural_information(params::Dict{Symbol,Any}, ctx::Execution
         return (model = String[string(nameof(typeof(sol)))], horizon = Int[params[:horizon]], implied_cg_slope = Float64[Float64(slope)])
     end
     (params[:realized] === nothing || params[:forecast] === nothing) && _ss_err("usage/missing-required", "Action 'cg-test' requires --realized and --forecast.", params[:realized] === nothing ? "realized" : "forecast")
-    y_vec, f_now_raw = load_vector_input(params[:realized]; ctx = ctx), load_vector_input(params[:forecast]; ctx = ctx)
+    y_vec, _ = load_vector_input(params[:realized]; ctx = ctx)
+    f_now_raw, _ = load_vector_input(params[:forecast]; ctx = ctx)
     y_use, f_now, f_lag = (params[:forecast_lag] !== nothing && !isempty(strip(params[:forecast_lag]))) ?
-        (y_vec, f_now_raw, load_vector_input(params[:forecast_lag]; ctx = ctx)) :
+        (y_vec, f_now_raw, first(load_vector_input(params[:forecast_lag]; ctx = ctx))) :
         (length(f_now_raw) >= 5 ? (y_vec[2:end], f_now_raw[2:end], f_now_raw[1:(end - 1)]) : _ss_err("data/insufficient-obs", "Need >= 5 observations to infer lagged forecasts.", "forecast"; exit_code = 3))
     hac_raw = lowercase(strip(params[:hac_lags]))
     hac_val = if hac_raw == "auto"

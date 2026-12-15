@@ -478,7 +478,12 @@ function _execute_mcp_tool_call(
     for spec in list_ops(; pillar_mask = pillar_mask)
         spec.pillar === :control && continue
         if _mcp_flat_leaf_name(spec.id) == tool_name && _matches_ops_filter(spec.id, ops_filter)
-            envelope = execute_op(spec.id, args, ctx)
+            spec_keys = Set{String}(String(p.name) for p in spec.params)
+            leaf_args = Dict{String,Any}(
+                string(k) => v for (k, v) in pairs(args)
+                if !(string(k) in ("format", "seed", "max_output_bytes", "unsafe_allow_heavy", "agent_id") && !(string(k) in spec_keys))
+            )
+            envelope = execute_op(spec.id, leaf_args, ctx)
             return _mcp_tool_content(render_output(envelope, ctx); is_error = (envelope.status == "error"))
         end
     end

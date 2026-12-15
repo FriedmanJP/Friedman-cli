@@ -149,7 +149,7 @@ end
 function _math_extract_vcov_inputs(params::Dict{Symbol,Any}, ctx::ExecutionContext)
     handle_ref = params[:handle]
     if handle_ref !== nothing
-        obj = load_handle(handle_ref; ctx = ctx)
+        obj = _load_source_object(handle_ref, ctx)
         if hasproperty(obj, :X) && hasproperty(obj, :residuals)
             X = Matrix{Float64}(getproperty(obj, :X))
             u_raw = getproperty(obj, :residuals)
@@ -204,7 +204,7 @@ function _handle_math_vcov(params::Dict{Symbol,Any}, ctx::ExecutionContext)
         elseif params[:design] !== nothing
             load_matrix_input(params[:design]; ctx = ctx)
         elseif params[:handle] !== nothing
-            obj = load_handle(params[:handle]; ctx = ctx)
+            obj = _load_source_object(params[:handle], ctx)
             if obj isa MEM.TimeSeriesData || obj isa MEM.PanelData || obj isa MEM.CrossSectionData
                 (Matrix{Float64}(obj.data), String[String(v) for v in obj.varnames])
             elseif hasproperty(obj, :X) && hasproperty(obj, :residuals)
@@ -261,7 +261,7 @@ function _handle_math_vcov(params::Dict{Symbol,Any}, ctx::ExecutionContext)
 end
 
 function _handle_math_conley_se(params::Dict{Symbol,Any}, ctx::ExecutionContext)
-    obj = load_handle(params[:handle]; ctx = ctx)
+    obj = _load_source_object(params[:handle], ctx)
     obj isa MEM.RegModel || throw(FrdcError(
         "data/wrong-kind",
         "math.conley-se requires a RegModel handle, got $(nameof(typeof(obj))).";
@@ -307,7 +307,7 @@ function _handle_math_conley_se(params::Dict{Symbol,Any}, ctx::ExecutionContext)
 end
 
 function _handle_math_wild_cluster(params::Dict{Symbol,Any}, ctx::ExecutionContext)
-    obj = load_handle(params[:handle]; ctx = ctx)
+    obj = _load_source_object(params[:handle], ctx)
     (obj isa MEM.RegModel || obj isa MEM.PanelRegModel) || throw(FrdcError(
         "data/wrong-kind",
         "math.wild-cluster requires a RegModel or PanelRegModel handle, got $(nameof(typeof(obj))).";
@@ -355,7 +355,7 @@ end
 function _handle_math_midas_weights(params::Dict{Symbol,Any}, ctx::ExecutionContext)
     handle_ref = params[:handle]
     w = if handle_ref !== nothing
-        obj = load_handle(handle_ref; ctx = ctx)
+        obj = _load_source_object(handle_ref, ctx)
         obj isa MEM.MIDASModel || throw(FrdcError(
             "data/wrong-kind",
             "math.midas-weights --handle requires a MIDASModel, got $(nameof(typeof(obj))).";
@@ -401,7 +401,7 @@ function _handle_math_midas_weights(params::Dict{Symbol,Any}, ctx::ExecutionCont
 end
 
 function _handle_math_news_impact(params::Dict{Symbol,Any}, ctx::ExecutionContext)
-    obj = load_handle(params[:handle]; ctx = ctx)
+    obj = _load_source_object(params[:handle], ctx)
     obj isa MEM.AbstractVolatilityModel || throw(FrdcError(
         "data/wrong-kind",
         "math.news-impact requires an AbstractVolatilityModel handle, got $(nameof(typeof(obj))).";

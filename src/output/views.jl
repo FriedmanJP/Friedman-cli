@@ -22,7 +22,7 @@ function _to_scalar_cell(val)
     elseif val isa Tuple
         return join([string(_to_scalar_cell(x)) for x in val], ", ")
     else
-        s = string(val)
+        s = try string(val) catch; string(nameof(typeof(val))) end
         return ncodeunits(s) > 160 ? (first(s, 157) * "...") : s
     end
 end
@@ -170,8 +170,9 @@ function _views_for_steady_state(obj)::Vector{_TableView}
     views = _TableView[]
     agg = _safe_getprop(obj, :aggregates, nothing)
     if agg isa AbstractDict && !isempty(agg)
-        ks = sort!(String[string(k) for k in keys(agg)])
-        vs = Any[_to_scalar_cell(agg[k]) for k in ks]
+        k_orig = sort!(collect(keys(agg)); by = string)
+        ks = String[string(k) for k in k_orig]
+        vs = Any[_to_scalar_cell(agg[k]) for k in k_orig]
         push!(views, (name = "aggregates", columns = (variable = ks, value = vs)))
     elseif agg isa NamedTuple && !isempty(agg)
         ks = String[String(k) for k in keys(agg)]
@@ -180,8 +181,9 @@ function _views_for_steady_state(obj)::Vector{_TableView}
     end
     prices = _safe_getprop(obj, :prices, nothing)
     if prices isa AbstractDict && !isempty(prices)
-        ks = sort!(String[string(k) for k in keys(prices)])
-        vs = Any[_to_scalar_cell(prices[k]) for k in ks]
+        k_orig = sort!(collect(keys(prices)); by = string)
+        ks = String[string(k) for k in k_orig]
+        vs = Any[_to_scalar_cell(prices[k]) for k in k_orig]
         push!(views, (name = "prices", columns = (price = ks, value = vs)))
     end
     push!(views, (name = "summary", columns = _summary_kv_table(obj)))
@@ -693,6 +695,21 @@ function _all_tables_for(obj)::Vector{_TableView}
         return _TableView[(name = "result", columns = NamedTuple{Tuple(syms)}(Tuple(vecs)))]
     end
 
+    if obj isa AbstractVector{<:MEM.LPModel} && !isempty(obj)
+        cnames = propertynames(Tables.columns(obj[1]))
+        sh_col = Int[]
+        acc = Dict{Symbol,Vector{Any}}(c => Any[] for c in cnames)
+        for (si, m) in enumerate(obj)
+            cols = Tables.columns(m)
+            n_m = isempty(cnames) ? 0 : length(getproperty(cols, cnames[1]))
+            append!(sh_col, fill(Int(_safe_getprop(m, :shock_var, si)), n_m))
+            for c in cnames
+                append!(acc[c], getproperty(cols, c))
+            end
+        end
+        isempty(sh_col) || return _TableView[(name = "lp_cholesky", columns = NamedTuple{(:shock, cnames...)}((sh_col, (_sanitize_column_vec(acc[c]) for c in cnames)...)))]
+    end
+
     if obj isa AbstractVector
         return _TableView[(
             name = "result",
@@ -714,39 +731,20 @@ function _all_tables_for(obj)::Vector{_TableView}
         return _views_for_economy(obj)
     elseif obj isa MEM.AbstractSteadyState
         return _views_for_steady_state(obj)
-    elseif obj isa MEM.AbstractNonGaussianSVAR ||
-           obj isa MEM.AriasSVARResult ||
-           obj isa MEM.UhligSVARResult ||
-           obj isa MEM.BayesianSetIdentifiedSVAR ||
-           obj isa MEM.SignIdentifiedSet ||
-           obj isa MEM.RobustBayesResult ||
-           obj isa MEM.MaxShareResult ||
-           obj isa MEM.SVECResult
+    elseif obj isa Union{MEM.AbstractNonGaussianSVAR,MEM.AriasSVARResult,MEM.UhligSVARResult,MEM.BayesianSetIdentifiedSVAR,MEM.SignIdentifiedSet,MEM.RobustBayesResult,MEM.MaxShareResult,MEM.SVECResult}
         return _views_for_svar_id(obj)
-    elseif obj isa MEM.AbstractIOResult || obj isa MEM.ProductionNetwork
-        return _views_for_io_result(obj)
-    elseif obj isa MEM.AbstractCounterfactual
-        return _views_for_counterfactual(obj)
-    elseif obj isa MEM.StochasticSteadyState
-        return _views_for_stochastic_ss(obj)
-    elseif obj isa MEM.AssetPricingMoments
-        return _views_for_asset_pricing_moments(obj)
-    elseif obj isa MEM.StickyInfoSolution
-        return _views_for_sticky_info(obj)
-    elseif obj isa MEM.GERISolution || obj isa MEM.DispersedInfoSolution
-        return _views_for_ge_info(obj)
-    elseif obj isa MEM.SovereignDefaultSolution
-        return _views_for_sovereign_default(obj)
-    elseif obj isa MEM.SovereignMoments
-        return _views_for_sovereign_moments(obj)
-    elseif obj isa MEM.DebtLafferCurve
-        return _views_for_debt_laffer_curve(obj)
-    elseif obj isa MEM.SovereignEventStudy
-        return _views_for_sovereign_event_study(obj)
-    elseif obj isa MEM.KalmanSmootherResult
-        return _views_for_kalman_smoother(obj)
+    elseif obj isa MEM.AbstractIOResult || obj isa MEM.ProductionNetwork; return _views_for_io_result(obj)
+    elseif obj isa MEM.AbstractCounterfactual; return _views_for_counterfactual(obj)
+    elseif obj isa MEM.StochasticSteadyState; return _views_for_stochastic_ss(obj)
+    elseif obj isa MEM.AssetPricingMoments; return _views_for_asset_pricing_moments(obj)
+    elseif obj isa MEM.StickyInfoSolution; return _views_for_sticky_info(obj)
+    elseif obj isa MEM.GERISolution || obj isa MEM.DispersedInfoSolution; return _views_for_ge_info(obj)
+    elseif obj isa MEM.SovereignDefaultSolution; return _views_for_sovereign_default(obj)
+    elseif obj isa MEM.SovereignMoments; return _views_for_sovereign_moments(obj)
+    elseif obj isa MEM.DebtLafferCurve; return _views_for_debt_laffer_curve(obj)
+    elseif obj isa MEM.SovereignEventStudy; return _views_for_sovereign_event_study(obj)
+    elseif obj isa MEM.KalmanSmootherResult; return _views_for_kalman_smoother(obj)
     end
-
     return _views_for_generic_struct(obj)
 end
 
@@ -757,31 +755,18 @@ Extract one or more named columnar `NamedTuple` tables from any `MacroEconometri
 object, `Tables.jl` table, dictionary, matrix, vector, or scalar directly into columnar vectors. When `view` is specified, returns only the matching view or throws
 `FrdcError("usage/unknown-view", ...; exit_code=2)`.
 """
-function extract_tables(
-    obj;
-    view::Union{Nothing,AbstractString} = nothing,
-)::Vector{_TableView}
+function extract_tables(obj; view::Union{Nothing,AbstractString} = nothing)::Vector{_TableView}
     all_views = _all_tables_for(obj)
     view === nothing && return all_views
     v_str = strip(String(view))
     isempty(v_str) && return all_views
-
     matched = _TableView[v for v in all_views if v.name == v_str]
-    if isempty(matched)
-        avail = String[v.name for v in all_views]
-        throw(FrdcError(
-            "usage/unknown-view",
-            "Unknown view '$(v_str)' for $(nameof(typeof(obj))).";
-            exit_code = 2,
-            retryable = true,
-            field = "view",
-            expected = isempty(avail) ? "none" : join(avail, ", "),
-            got = v_str,
-            fix_hint = isempty(avail) ? "This object exposes no named views." :
-                ("Available views: " * join(avail, ", ")),
-        ))
-    end
-    return matched
+    isempty(matched) || return matched
+    avail = String[v.name for v in all_views]
+    throw(FrdcError("usage/unknown-view", "Unknown view '$(v_str)' for $(nameof(typeof(obj))).";
+        exit_code = 2, retryable = true, field = "view",
+        expected = isempty(avail) ? "none" : join(avail, ", "), got = v_str,
+        fix_hint = isempty(avail) ? "This object exposes no named views." : ("Available views: " * join(avail, ", "))))
 end
 
 """
@@ -789,6 +774,4 @@ end
 
 Return the ordered list of tabular view names available for `obj`.
 """
-function list_views(obj)::Vector{String}
-    return String[v.name for v in _all_tables_for(obj)]
-end
+list_views(obj)::Vector{String} = String[v.name for v in _all_tables_for(obj)]

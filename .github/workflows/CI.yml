@@ -89,7 +89,7 @@ jobs:
   unit-and-contracts:
     name: Tests (${{ matrix.suite }} / Julia ${{ matrix.version }} / ${{ matrix.os }})
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 50
+    timeout-minutes: 60
     permissions:
       actions: write
       contents: read
@@ -108,13 +108,19 @@ jobs:
             version: "1.13"
             suite: contracts-core
             coverage: true
-            test_args: "--jobs=2 contracts/test_contracts_data_math_io contracts/test_contracts_timeseries contracts/test_contracts_regression_teststat contracts/test_jobs_sweep_distributed"
+            test_args: "--jobs=2 contracts/test_contracts_data_math_io contracts/test_contracts_data_math_io_full contracts/test_contracts_timeseries contracts/test_contracts_timeseries_full contracts/test_jobs_sweep_distributed"
           - os: ubuntu-latest
             arch: x64
             version: "1.13"
-            suite: contracts-multi-struct
+            suite: contracts-multi-reg
             coverage: true
-            test_args: "--jobs=2 contracts/test_contracts_multivariate contracts/test_contracts_structural_dag contracts/test_contracts_structural_v21"
+            test_args: "--jobs=2 contracts/test_contracts_multivariate contracts/test_contracts_multivariate_est_full contracts/test_contracts_multivariate_id_post_full contracts/test_contracts_regression_teststat contracts/test_contracts_regression_full contracts/test_contracts_teststat_full contracts/test_contracts_post_est_and_diag_edges"
+          - os: ubuntu-latest
+            arch: x64
+            version: "1.13"
+            suite: contracts-structural
+            coverage: true
+            test_args: "--jobs=2 contracts/test_contracts_structural_dag contracts/test_contracts_structural_v21 contracts/test_contracts_structural_full contracts/test_contracts_structural_deep"
           - os: ubuntu-latest
             arch: x64
             version: "1.14+opt"
@@ -124,9 +130,21 @@ jobs:
           - os: windows-latest
             arch: x64
             version: "1.13"
-            suite: unit-and-contracts
+            suite: unit-windows
+            coverage: true
+            test_args: "--unit --jobs=2"
+          - os: windows-latest
+            arch: x64
+            version: "1.13"
+            suite: contracts-windows-core
             coverage: false
-            test_args: "--unit --contracts --jobs=2"
+            test_args: "--jobs=2 contracts/test_contracts_data_math_io contracts/test_contracts_data_math_io_full contracts/test_contracts_timeseries contracts/test_contracts_timeseries_full contracts/test_jobs_sweep_distributed contracts/test_contracts_multivariate contracts/test_contracts_multivariate_est_full contracts/test_contracts_multivariate_id_post_full"
+          - os: windows-latest
+            arch: x64
+            version: "1.13"
+            suite: contracts-windows-deep
+            coverage: false
+            test_args: "--jobs=2 contracts/test_contracts_regression_teststat contracts/test_contracts_regression_full contracts/test_contracts_teststat_full contracts/test_contracts_post_est_and_diag_edges contracts/test_contracts_structural_dag contracts/test_contracts_structural_v21 contracts/test_contracts_structural_full contracts/test_contracts_structural_deep"
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
 
@@ -146,8 +164,11 @@ jobs:
         shell: bash
         run: echo "JULIA_OBJCACHE=0" >> "$GITHUB_ENV"
 
-      # Keep default include-matrix: true so concurrent matrix shards never collide on cache keys.
+      # Scope cache keys explicitly by matrix identity (omitting long test_args to stay under the 512-char cache key limit).
       - uses: julia-actions/cache@d10a6fd8f31b12404a54613ebad242900567f2b9 # v2
+        with:
+          cache-name: julia-cache;workflow=CI;job=unit-and-contracts;os=${{ matrix.os }};arch=${{ matrix.arch }};v=${{ matrix.version }};suite=${{ matrix.suite }}
+          include-matrix: false
 
       - name: Install dependencies
         shell: bash
@@ -219,31 +240,22 @@ jobs:
         env:
           OPENBLAS_NUM_THREADS: "1"
         run: |
-          if [ "${{ matrix.os }}" = "ubuntu-latest" ]; then
-            julia --project=. --check-bounds=yes -e '
-              using Pkg
-              Pkg.test(; coverage=true, julia_args=["--check-bounds=yes"], test_args=["--concurrency", "--jobs=1", "--worker-threads=4"])
-            '
-          else
-            julia --project=. --check-bounds=yes -e '
-              using Pkg
-              Pkg.test(; coverage=false, julia_args=["--check-bounds=yes"], test_args=["--concurrency", "--jobs=1", "--worker-threads=4"])
-            '
-          fi
+          julia --project=. --check-bounds=yes -e '
+            using Pkg
+            Pkg.test(; coverage=true, julia_args=["--check-bounds=yes"], test_args=["--concurrency", "--jobs=1", "--worker-threads=4"])
+          '
 
       - name: Process coverage
-        if: matrix.os == 'ubuntu-latest'
         uses: julia-actions/julia-processcoverage@03114f09f119417c3242a9fb6e0b722676aedf38 # v1
         with:
           directories: src
 
       - name: Upload coverage to Codecov
-        if: matrix.os == 'ubuntu-latest'
         uses: codecov/codecov-action@0fb7174895f61a3b6b78fc075e0cd60383518dac # v5
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
           files: lcov.info
-          name: concurrency-chaos
+          name: concurrency-chaos-${{ matrix.os }}
           fail_ci_if_error: true
 
   docs-check:

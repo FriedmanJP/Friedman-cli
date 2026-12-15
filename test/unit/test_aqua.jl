@@ -13,5 +13,6 @@ using Friedman
         Friedman;
         ambiguities = false,
         deps_compat = (check_extras = false,),
+        persistent_tasks = (tmax = 60,),
     )
 end

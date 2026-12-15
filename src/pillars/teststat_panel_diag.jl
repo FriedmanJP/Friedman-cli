@@ -28,7 +28,7 @@ function _tp_int_or_sym(raw::String, allowed::Tuple{Vararg{Symbol}}, field::Stri
     _tp_err("usage/invalid-choice", "Invalid $(field) '$(raw)': expected $(join(string.(allowed), ", ")) or int."; field = field, got = raw)
 end
 
-function _tp_find_col(names::Vector{String}, sel::String, field::String)::Int
+function _tp_find_col(names::Vector{String}, sel::AbstractString, field::String)::Int
     idx = findfirst(==(sel), names)
     idx !== nothing && return idx
     p = tryparse(Int, strip(sel))
