@@ -12,6 +12,8 @@ const _GEN_REF_DIR = joinpath(@__DIR__, "src", "reference")
 const _GEN_MEMS_BASE = "https://api.friedman.jp/MacroEconometricModels.jl/stable"
 const _GEN_PILLAR_BEGIN = "<!-- BEGIN GENERATED: PILLAR_TABLE -->"
 const _GEN_PILLAR_END = "<!-- END GENERATED: PILLAR_TABLE -->"
+const _GEN_DOC_PILLAR_BEGIN = "```@raw html\n<!-- BEGIN GENERATED: PILLAR_TABLE -->\n```"
+const _GEN_DOC_PILLAR_END = "```@raw html\n<!-- END GENERATED: PILLAR_TABLE -->\n```"
 
 const _GEN_PILLAR_SCOPE = Dict{Symbol,String}(
     :core => "JLD2 v2 handle inspect, keys, show, compare, manifest & repro",
@@ -223,11 +225,6 @@ function _gen_render_presets_and_datasets()::String
     solvers = collect(Friedman._SOLVER_CANONICAL_NAMES)
 
     io = IOBuffer()
-    println(
-        io,
-        "<!-- frdc-meta: {\"page_id\":\"frdc_ref_presets_datasets\",\"tier\":\"core\",\"pillars\":[\"data\",\"structural\"],\"live_cmd\":\"frdc structural.preset --list && frdc data.example --list && frdc data.simulate --list && frdc data.truth --list\",\"mems_ref\":\"$(_GEN_MEMS_BASE)/api/structural/\"} -->",
-    )
-    println(io)
     println(io, "# [Presets, Datasets & Structural Catalog](@id frdc_ref_presets_datasets)")
     println(io)
     println(
@@ -347,11 +344,6 @@ function _gen_render_errors_and_env(root::AbstractString)::String
     )
 
     io = IOBuffer()
-    println(
-        io,
-        "<!-- frdc-meta: {\"page_id\":\"frdc_ref_errors_env\",\"tier\":\"core\",\"pillars\":[\"core\",\"control\"],\"live_cmd\":\"frdc schema --op daemon.status\",\"mems_ref\":\"$(_GEN_MEMS_BASE)/api/core/\"} -->",
-    )
-    println(io)
     println(io, "# [Error Codes & Environment Variables](@id frdc_ref_errors_env)")
     println(io)
     println(
@@ -423,11 +415,6 @@ function _gen_render_ops_index()::String
     end
 
     io = IOBuffer()
-    println(
-        io,
-        "<!-- frdc-meta: {\"page_id\":\"frdc_ref_ops_index\",\"tier\":\"optional\",\"pillars\":[\"core\",\"math\",\"data\",\"timeseries\",\"multivariate\",\"regression\",\"teststat\",\"structural\",\"io\",\"reporting\",\"plotting\",\"control\"],\"live_cmd\":\"frdc schema --op <op_id>\",\"mems_ref\":\"$(_GEN_MEMS_BASE)/\"} -->",
-    )
-    println(io)
     println(io, "# [Operation Index ($(length(all_ops)) Operations)](@id frdc_ref_ops_index)")
     println(io)
     println(
@@ -460,7 +447,25 @@ function _gen_render_ops_index()::String
     return String(take!(io))
 end
 
-function _gen_sync_pillar_block(raw::String, table_md::String)::Tuple{Bool,String}
+function _gen_sync_pillar_block(raw::String, table_md::String; documenter::Bool = false)::Tuple{Bool,String}
+    if documenter
+        r_begin = findfirst(_GEN_DOC_PILLAR_BEGIN, raw)
+        r_end = findfirst(_GEN_DOC_PILLAR_END, raw)
+        if r_begin !== nothing && r_end !== nothing && first(r_end) > last(r_begin)
+            prefix = raw[1:last(r_begin)]
+            suffix = raw[first(r_end):end]
+            return (true, prefix * "\n\n" * table_md * "\n\n" * suffix)
+        end
+        rb_raw = findfirst(_GEN_PILLAR_BEGIN, raw)
+        re_raw = findfirst(_GEN_PILLAR_END, raw)
+        if rb_raw !== nothing && re_raw !== nothing && first(re_raw) > last(rb_raw)
+            prefix = rstrip(raw[1:prevind(raw, first(rb_raw))], '\n')
+            suffix = lstrip(raw[nextind(raw, last(re_raw)):end], '\n')
+            updated = prefix * "\n\n" * _GEN_DOC_PILLAR_BEGIN * "\n\n" * table_md * "\n\n" * _GEN_DOC_PILLAR_END * "\n\n" * suffix
+            return (true, updated)
+        end
+        return (false, raw)
+    end
     r_begin = findfirst(_GEN_PILLAR_BEGIN, raw)
     r_end = findfirst(_GEN_PILLAR_END, raw)
     if r_begin === nothing || r_end === nothing || first(r_end) <= last(r_begin)
@@ -505,9 +510,9 @@ function run_generate(; check::Bool = false, root::AbstractString = _GEN_ROOT)::
     ]
     pillar_table = render_pillar_table()
     sync_targets = (
-        "README.md",
-        joinpath("docs", "src", "index.md"),
-        joinpath("skills", "friedman-cli", "SKILL.md"),
+        ("README.md", false),
+        (joinpath("docs", "src", "index.md"), true),
+        (joinpath("skills", "friedman-cli", "SKILL.md"), false),
     )
 
     if !check
@@ -515,11 +520,11 @@ function run_generate(; check::Bool = false, root::AbstractString = _GEN_ROOT)::
             _gen_write_atomic(joinpath(root, rel), content)
         end
         synced = String[]
-        for rel in sync_targets
+        for (rel, is_doc) in sync_targets
             full = joinpath(root, rel)
             isfile(full) || continue
             raw = read(full, String)
-            has_markers, updated = _gen_sync_pillar_block(raw, pillar_table)
+            has_markers, updated = _gen_sync_pillar_block(raw, pillar_table; documenter = is_doc)
             if has_markers
                 updated == raw || _gen_write_atomic(full, updated)
                 push!(synced, rel)
@@ -545,11 +550,11 @@ function run_generate(; check::Bool = false, root::AbstractString = _GEN_ROOT)::
                 push!(drifts, "$(rel): out of sync with live registry (run `julia --project=. docs/generate_reference.jl`)")
             end
         end
-        for rel in sync_targets
+        for (rel, is_doc) in sync_targets
             committed = joinpath(root, rel)
             isfile(committed) || continue
             raw = read(committed, String)
-            has_markers, expected = _gen_sync_pillar_block(raw, pillar_table)
+            has_markers, expected = _gen_sync_pillar_block(raw, pillar_table; documenter = is_doc)
             has_markers || continue
             staged = joinpath(tmpdir, rel)
             mkpath(dirname(staged))

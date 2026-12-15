@@ -394,49 +394,111 @@ function _check_mems_links!(violations::Vector{Violation}, rel::String, path::St
     return nothing
 end
 
-function _check_table_align_and_meta!(
-    violations::Vector{Violation}, rel::String, path::String, seen_page_ids::Dict{String,String},
-)::Nothing
-    lines = readlines(path)
-    if isempty(lines)
-        push!(violations, Violation(rel, 1, "FRDC-META", "empty page missing line-1 <!-- frdc-meta: {...} --> comment"))
+function _normalize_page_meta_map(raw_parsed)::Union{Nothing,Dict{String,Dict{String,Any}}}
+    raw_parsed isa Dict{String,Any} || return nothing
+    src = (haskey(raw_parsed, "pages") && (raw_parsed["pages"] isa Dict || raw_parsed["pages"] isa AbstractVector)) ?
+        raw_parsed["pages"] : raw_parsed
+    out = Dict{String,Dict{String,Any}}()
+    if src isa Dict
+        for (k, v) in pairs(src)
+            endswith(String(k), ".md") || continue
+            v isa Dict || return nothing
+            out[replace(String(k), '\\' => '/')] = Dict{String,Any}(string(ik) => iv for (ik, iv) in pairs(v))
+        end
+    elseif src isa AbstractVector
+        for item in src
+            item isa Dict || return nothing
+            rel = get(item, "rel", get(item, "path", get(item, "file", nothing)))
+            rel isa AbstractString || return nothing
+            out[replace(String(rel), '\\' => '/')] = Dict{String,Any}(string(ik) => iv for (ik, iv) in pairs(item))
+        end
+    else
         return nothing
     end
-    m_meta = match(r"^<!--\s*frdc-meta:\s*(\{.*\})\s*-->$", strip(lines[1]))
-    if m_meta === nothing
-        push!(violations, Violation(rel, 1, "FRDC-META", "line 1 must be a single-line <!-- frdc-meta: {...} --> JSON comment"))
-    else
-        meta = try _materialize_json(JSON3.read(String(m_meta.captures[1]))) catch ex
-            push!(violations, Violation(rel, 1, "FRDC-META", "invalid JSON in frdc-meta: $(sprint(showerror, ex))"))
-            nothing
+    return out
+end
+
+function _check_page_meta!(violations::Vector{Violation}, actual_src_mds::Set{String})::Nothing
+    meta_path = joinpath(DOCS_DIR, "page_meta.json")
+    if !isfile(meta_path)
+        push!(violations, Violation("docs/page_meta.json", 0, "PAGE-META", "missing required docs/page_meta.json"))
+        return nothing
+    end
+    raw_parsed = try _materialize_json(JSON3.read(read(meta_path, String))) catch ex
+        push!(violations, Violation("docs/page_meta.json", 0, "PAGE-META", "invalid JSON: $(sprint(showerror, ex))"))
+        return nothing
+    end
+    pmap = _normalize_page_meta_map(raw_parsed)
+    if pmap === nothing
+        push!(violations, Violation("docs/page_meta.json", 0, "PAGE-META", "expected JSON object mapping docs/src .md paths to metadata objects"))
+        return nothing
+    end
+    for rel in sort!(collect(actual_src_mds))
+        haskey(pmap, rel) || push!(violations, Violation("docs/page_meta.json", 0, "PAGE-META", "missing metadata entry for docs/src/$(rel)"))
+    end
+    seen_ids = Dict{String,String}()
+    for rel in sort!(collect(keys(pmap)))
+        (rel in actual_src_mds) || push!(violations, Violation("docs/page_meta.json", 0, "PAGE-META", "orphan metadata entry '$(rel)' has no docs/src/$(rel)"))
+        meta = pmap[rel]
+        pid = get(meta, "page_id", nothing)
+        if !(pid isa AbstractString) || isempty(strip(String(pid)))
+            push!(violations, Violation("docs/page_meta.json", 0, "PAGE-META", "$(rel): missing non-empty string 'page_id'"))
+        elseif haskey(seen_ids, String(pid))
+            push!(violations, Violation("docs/page_meta.json", 0, "PAGE-META", "$(rel): duplicate page_id '$(pid)' (also in $(seen_ids[String(pid)]))"))
+        else
+            seen_ids[String(pid)] = rel
         end
-        if meta isa Dict{String,Any}
-            pid = get(meta, "page_id", nothing)
-            if !(pid isa AbstractString) || isempty(strip(String(pid)))
-                push!(violations, Violation(rel, 1, "FRDC-META", "frdc-meta missing non-empty string 'page_id'"))
-            elseif haskey(seen_page_ids, String(pid))
-                push!(violations, Violation(rel, 1, "FRDC-META", "duplicate frdc-meta page_id '$(pid)' (also in $(seen_page_ids[String(pid)]))"))
-            else
-                seen_page_ids[String(pid)] = rel
-            end
-            tier = get(meta, "tier", nothing)
-            (tier isa AbstractString && String(tier) in ("core", "optional")) ||
-                push!(violations, Violation(rel, 1, "FRDC-META", "frdc-meta 'tier' must be 'core' or 'optional' (got $(repr(tier)))"))
-            pillars = get(meta, "pillars", nothing)
-            (pillars isa AbstractVector && all(x -> x isa AbstractString, pillars)) ||
-                push!(violations, Violation(rel, 1, "FRDC-META", "frdc-meta 'pillars' must be a JSON array of strings"))
-        elseif meta !== nothing
-            push!(violations, Violation(rel, 1, "FRDC-META", "frdc-meta payload must be a JSON object"))
+        tier = get(meta, "tier", nothing)
+        (tier isa AbstractString && String(tier) in ("core", "optional")) ||
+            push!(violations, Violation("docs/page_meta.json", 0, "PAGE-META", "$(rel): 'tier' must be 'core' or 'optional' (got $(repr(tier)))"))
+        pillars = get(meta, "pillars", nothing)
+        (pillars isa AbstractVector && !isempty(pillars) && all(x -> x isa AbstractString, pillars)) ||
+            push!(violations, Violation("docs/page_meta.json", 0, "PAGE-META", "$(rel): 'pillars' must be a non-empty array of strings"))
+        live_cmd = get(meta, "live_cmd", nothing)
+        (live_cmd isa AbstractString && !isempty(strip(String(live_cmd)))) ||
+            push!(violations, Violation("docs/page_meta.json", 0, "PAGE-META", "$(rel): missing non-empty string 'live_cmd'"))
+        mems_ref = get(meta, "mems_ref", nothing)
+        if !(mems_ref isa AbstractString) || !startswith(String(mems_ref), "https://api.friedman.jp/MacroEconometricModels.jl/")
+            push!(violations, Violation("docs/page_meta.json", 0, "PAGE-META", "$(rel): 'mems_ref' must be a MacroEconometricModels.jl docs URL"))
+        elseif occursin(_BARE_MEMS_404_RX, String(mems_ref))
+            push!(violations, Violation("docs/page_meta.json", 0, "MEMS-LINK", "$(rel): bare category 404 mems_ref '$(mems_ref)'"))
         end
     end
-    for (ln, line) in _strip_fences(lines)
-        is_delim, cells = _is_table_delim_row(line)
-        is_delim || continue
-        for cell in cells
-            if !startswith(cell, ':') || endswith(cell, ':')
-                push!(violations, Violation(rel, ln, "TABLE-ALIGN", "markdown table delimiter '$(cell)' must use left-aligned ':---'"))
-                break
+    return nothing
+end
+
+function _check_table_align_and_raw_html!(violations::Vector{Violation}, rel::String, path::String)::Nothing
+    lines = readlines(path)
+    in_fence, fence_char, fence_len, in_raw_html = false, '`', 0, false
+    for (ln, line) in enumerate(lines)
+        s = lstrip(line)
+        m_f = match(r"^(`{3,}|~{3,})(.*)$", s)
+        if m_f !== nothing
+            tok, rest = m_f.captures[1], strip(String(m_f.captures[2]))
+            ch, len = tok[1], length(tok)
+            if !in_fence
+                in_fence, fence_char, fence_len = true, ch, len
+                in_raw_html = (lowercase(rest) == "@raw html")
+                continue
+            elseif ch == fence_char && len >= fence_len && isempty(rest)
+                in_fence, in_raw_html = false, false
+                continue
             end
+        end
+        if !in_fence
+            occursin("<!--", line) &&
+                push!(violations, Violation(rel, ln, "NO-RAW-HTML-COMMENT", "raw HTML comment '<!--' renders literally in Documenter.jl; wrap in ```@raw html ... ``` or move metadata to docs/page_meta.json"))
+            is_delim, cells = _is_table_delim_row(line)
+            if is_delim
+                for cell in cells
+                    if !startswith(cell, ':') || endswith(cell, ':')
+                        push!(violations, Violation(rel, ln, "TABLE-ALIGN", "markdown table delimiter '$(cell)' must use left-aligned ':---'"))
+                        break
+                    end
+                end
+            end
+        elseif !in_raw_html && occursin("<!-- frdc-meta:", line)
+            push!(violations, Violation(rel, ln, "NO-RAW-HTML-COMMENT", "frdc-meta comment must live in docs/page_meta.json, not inside $(rel)"))
         end
     end
     return nothing

@@ -1,4 +1,3 @@
-<!-- frdc-meta: {"page_id":"orchestration","tier":"core","pillars":["control","multivariate","structural"],"live_cmd":"frdc schema --pillar control","mems_ref":"https://api.friedman.jp/MacroEconometricModels.jl/stable/"} -->
 # [Orchestration: DAGs, Async Jobs, Sweeps & MCP](@id frdc_orchestration)
 
 `Friedman-cli` exposes five execution patterns so agents minimize shell round trips, avoid disk thrash, and protect context windows.

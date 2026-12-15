@@ -357,15 +357,34 @@ function _run_post_build_checks!(violations::Vector{Violation})::Vector{String}
             push!(violations, Violation("docs/build/schema/" * fname, 0, "ASSET-BUDGET", "docs/build/schema/$(fname) differs from schema/$(fname)"))
         end
     end
+    # 5. HTML-NO-LEAK: scan every built docs/build/**/*.html for leaked comments/markers and catppuccin links
+    html_count = 0
+    for (d, _, fs) in walkdir(BUILD_DIR), f in sort!(fs)
+        endswith(f, ".html") || continue
+        html_count += 1
+        hp = joinpath(d, f)
+        hrel = "docs/build/" * replace(relpath(hp, BUILD_DIR), '\\' => '/')
+        hraw = read(hp, String)
+        occursin("&lt;!\u2013", hraw) && push!(violations, Violation(hrel, 0, "HTML-NO-LEAK", "leaked escaped HTML comment '&lt;!–' in $(hrel)"))
+        occursin("&lt;!--", hraw) && push!(violations, Violation(hrel, 0, "HTML-NO-LEAK", "leaked escaped HTML comment '&lt;!--' in $(hrel)"))
+        occursin("frdc-meta", hraw) && push!(violations, Violation(hrel, 0, "HTML-NO-LEAK", "leaked 'frdc-meta' marker in $(hrel)"))
+        hraw_nocode = replace(hraw, r"<code\b[^>]*>.*?</code>"is => "")
+        occursin(r"<(?:p|td)\b[^>]*>(?:(?!</(?:p|td)>).)*(?:BEGIN|END)\s+GENERATED"is, hraw_nocode) &&
+            push!(violations, Violation(hrel, 0, "HTML-NO-LEAK", "leaked BEGIN/END GENERATED marker inside <p>/<td> in $(hrel)"))
+        occursin(r"<p\b[^>]*>(?:(?!</p>).)*(?:frdc-dag-smoke|frdc-dsl-smoke)"is, hraw_nocode) &&
+            push!(violations, Violation(hrel, 0, "HTML-NO-LEAK", "leaked frdc-dag-smoke/frdc-dsl-smoke marker inside <p> in $(hrel)"))
+        occursin(r"<link\b[^>]*catppuccin-"i, hraw) &&
+            push!(violations, Violation(hrel, 0, "HTML-NO-LEAK", "dangling <link ... catppuccin-*> stylesheet tag in $(hrel)"))
+    end
     total_build_bytes = sum(filesize(joinpath(d, f)) for (d, _, fs) in walkdir(BUILD_DIR) for f in fs; init = 0)
-    push!(report_lines, "  docs/build/ total: $(total_build_bytes) B ($(mirror_count) .md mirrors, $(cat_count) catppuccin themes)")
+    push!(report_lines, "  docs/build/ total: $(total_build_bytes) B ($(html_count) .html, $(mirror_count) .md mirrors, $(cat_count) catppuccin themes)")
     return report_lines
 end
 
 function _run_pre_build()::Nothing
     violations = Violation[]
     all_ids, refs_used = Dict{String,Vector{String}}(), Tuple{String,Int,String}[]
-    seen_page_ids, metrics = Dict{String,String}(), Tuple{String,Int,Int}[]
+    metrics = Tuple{String,Int,Int}[]
     valid_ops = Set{String}(s.id for s in Friedman.list_ops(; pillar_mask = Friedman.PILLAR_ALL_MASK))
     valid_examples = Set{String}(e.name for e in Friedman._EXAMPLE_CATALOG)
     valid_env_vars = _extract_env_vars_from_source()
@@ -405,7 +424,7 @@ function _run_pre_build()::Nothing
         _check_relative_links!(violations, srel, full; confine_to = SRCDOCS)
         _collect_documenter_anchors!(violations, srel, full, all_ids, refs_used)
         _check_mems_links!(violations, srel, full)
-        _check_table_align_and_meta!(violations, srel, full, seen_page_ids)
+        _check_table_align_and_raw_html!(violations, srel, full)
         _check_stale_idents!(violations, srel, full, valid_ops, valid_examples, valid_env_vars)
         nb, toks = _check_token_cap!(violations, srel, full, get(TOKEN_CAPS_SRC, rel, 5500))
         push!(metrics, (srel, nb, toks))
@@ -438,6 +457,7 @@ function _run_pre_build()::Nothing
             push!(metrics, (top_rel, nb, toks))
         end
     end
+    _check_page_meta!(violations, actual_src_mds)
     _check_readme_hygiene!(violations)
     _check_skill_spec!(violations, valid_ops, valid_examples, valid_env_vars, metrics)
     _check_schemas!(violations)

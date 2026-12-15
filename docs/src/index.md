@@ -1,4 +1,3 @@
-<!-- frdc-meta: {"page_id":"index","tier":"core","pillars":["all"],"live_cmd":"frdc schema","mems_ref":"https://api.friedman.jp/MacroEconometricModels.jl/stable/"} -->
 # [Friedman-cli (`frdc`)](@id frdc_index)
 
 `Friedman-cli` (`frdc` **v2.0.0**) is an agent-native econometric and structural-macro CLI/MCP runtime over [MacroEconometricModels.jl](https://api.friedman.jp/MacroEconometricModels.jl/stable/) (`=2.1.1`) and Julia `1.13+`: **401** deterministic operations, pure JLD2 v2 storage, zero-GC C99 Overwatch (`FRDIPC v3`), **4** non-stdlib `[deps]` (`MacroEconometricModels`, `JLD2`, `JSON3`, `Tables`), and **`GPL-3.0-only`** licensing.
@@ -19,7 +18,10 @@ Use `frdc schema --pillar <name>` for Depth 1 operation listings inside one pill
 
 Every op maps to a 12-bit `--pillars` bitmask (`0x0FFF` = all 401; `control` `0x0800` is always active).
 
+```@raw html
 <!-- BEGIN GENERATED: PILLAR_TABLE -->
+```
+
 | Bit | Pillar | Ops | Scope | MEMs API |
 | :--- | :--- | :--- | :--- | :--- |
 | `0x0001` | `core` | `8` | JLD2 v2 handle inspect, keys, show, compare, manifest & repro | [core](https://api.friedman.jp/MacroEconometricModels.jl/stable/api/core/) |
@@ -35,7 +37,10 @@ Every op maps to a 12-bit `--pillars` bitmask (`0x0FFF` = all 401; `control` `0x
 | `0x0400` | `plotting` | `1` | Headless SVG/PNG/PDF/HTML plotting (--describe, --var-labels, --batch) | [plotting](https://api.friedman.jp/MacroEconometricModels.jl/stable/api/plotting/) |
 | `0x0800` | `control` | `16` | schema, run (DAG), sweep, job.*, serve (MCP), daemon.*, cache.* | — |
 | `0x0FFF` | **Total** | **401** | `385` domain + `16` control (`frdc` v2.0.0 / MEMs v2.1.1) | [docs](https://api.friedman.jp/MacroEconometricModels.jl/stable/) |
+
+```@raw html
 <!-- END GENERATED: PILLAR_TABLE -->
+```
 
 ## Guide Navigation Matrix
 

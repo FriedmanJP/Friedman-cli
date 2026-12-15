@@ -1,4 +1,3 @@
-<!-- frdc-meta: {"page_id":"structural-macro","tier":"core","pillars":["structural"],"live_cmd":"frdc schema --pillar structural","mems_ref":"https://api.friedman.jp/MacroEconometricModels.jl/stable/api/structural/"} -->
 # [Structural Macro & DSL](@id frdc_structural_macro)
 
 Pillar 8 (`structural`, bitmask `0x0080`, **34 operations**) wraps the complete [MacroEconometricModels.jl Structural API](https://api.friedman.jp/MacroEconometricModels.jl/stable/api/structural/) (`v2.1.1`): representative-agent DSGE, Epstein–Zin macro-finance, sticky/dispersed information and GE rational inattention (GE-RI), DMP/SAM labor markets, sovereign default, heterogeneous-agent economies (HANK, Huggett, Krusell–Smith, Khan–Thomas, OLG, continuous-time HJB–KFE), Bayesian/moment estimation with nonlinear filters, and policy counterfactuals.
@@ -61,7 +60,10 @@ Pass `.jl` structural definitions to `structural.build --dsl model.jl` (or inlin
 
 ### Verified Mode B `@model` Example
 
+```@raw html
 <!-- frdc-dsl-smoke -->
+```
+
 ```julia
 @model TinyNK begin
     @parameters begin

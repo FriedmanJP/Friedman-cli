@@ -160,7 +160,15 @@ function _extract_fenced_blocks(rel::String, path::String)::Vector{FencedBlock}
                 end
                 push!(body_lines, lines[i]); i += 1
             end
-            push!(blocks, FencedBlock(rel, start_ln, lang, pending_tag, join(body_lines, "\n")))
+            body_str = join(body_lines, "\n")
+            if lowercase(rest) == "@raw html"
+                m_raw_tag = match(r"^<!--\s*(frdc-(?:op|dag|dsl|c99)-smoke)\s*-->$", strip(body_str))
+                if m_raw_tag !== nothing
+                    pending_tag, blank_gap = String(m_raw_tag.captures[1]), 0
+                    continue
+                end
+            end
+            push!(blocks, FencedBlock(rel, start_ln, lang, pending_tag, body_str))
             pending_tag, blank_gap = nothing, 0
             continue
         end

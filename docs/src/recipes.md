@@ -1,7 +1,6 @@
-<!-- frdc-meta: {"page_id":"recipes","tier":"core","pillars":["all"],"live_cmd":"frdc schema","mems_ref":"https://api.friedman.jp/MacroEconometricModels.jl/stable/"} -->
 # [Canonical Agent Recipes](@id frdc_recipes)
 
-Thirteen empirically verified recipes covering all 11 econometric pillars plus DAG orchestration, homotopy sweeps, async jobs, and MCP configuration. Tagged commands execute directly in CI (`# frdc-op-smoke` in Julia, `<!-- frdc-dag-smoke -->` via DAG validation/execution, and `# frdc-c99-smoke` against the compiled C99 binary).
+Thirteen empirically verified recipes covering all 11 econometric pillars plus DAG orchestration, homotopy sweeps, async jobs, and MCP configuration. Tagged commands execute directly in CI (`# frdc-op-smoke` in Julia, `frdc-dag-smoke` JSON DAG validation/execution, and `# frdc-c99-smoke` against the compiled C99 binary).
 
 ## 1. Progressive Zero-Julia Discovery (`control`)
 
@@ -114,7 +113,10 @@ frdc structural estimate --economy sw.jld2 --data obs.csv --observe "y,pinf,robs
 
 Execute VAR estimation -> parallel IRF (with headless `.svg` plot) + Forecast (with LaTeX report) in one zero-copy `ObjectArena` request:
 
+```@raw html
 <!-- frdc-dag-smoke -->
+```
+
 ```json
 {
   "schema_version": 2,

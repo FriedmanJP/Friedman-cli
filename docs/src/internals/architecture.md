@@ -1,4 +1,3 @@
-<!-- frdc-meta: {"page_id":"architecture","tier":"optional","pillars":["control","core"],"live_cmd":"frdc daemon status","mems_ref":"https://api.friedman.jp/MacroEconometricModels.jl/stable/api/core/"} -->
 # [Runtime Architecture](@id frdc_architecture)
 
 `Friedman-cli` separates sub-10 ms metadata/protocol handling and OS-level memory governance from resident multi-threaded numerical compute via a zero-GC C99 frontend and supervisor (`bin/frdc` / `bin/frdc __overwatch`) orchestrating an elastic pool of concurrent Julia workers (`bin/frdc-engine __worker`). For the complete `FRDC_*` environment variable inventory, see [Error Codes & Environment Variables](@ref frdc_ref_errors_env).

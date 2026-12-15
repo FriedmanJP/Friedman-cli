@@ -1,5 +1,3 @@
-<!-- frdc-meta: {"page_id":"frdc_ref_errors_env","tier":"core","pillars":["core","control"],"live_cmd":"frdc schema --op daemon.status","mems_ref":"https://api.friedman.jp/MacroEconometricModels.jl/stable/api/core/"} -->
-
 # [Error Codes & Environment Variables](@id frdc_ref_errors_env)
 
 Auto-generated from live `Friedman` v2.0.0 (`src/` + `packaging/` + scripts via `docs/generate_reference.jl`). Enumerates all **160** canonical error codes across **6** exit-code namespaces (`0..6`, `130`) and all **32** `FRDC_*` environment variables.

@@ -1,5 +1,3 @@
-<!-- frdc-meta: {"page_id":"frdc_ref_ops_index","tier":"optional","pillars":["core","math","data","timeseries","multivariate","regression","teststat","structural","io","reporting","plotting","control"],"live_cmd":"frdc schema --op <op_id>","mems_ref":"https://api.friedman.jp/MacroEconometricModels.jl/stable/"} -->
-
 # [Operation Index (401 Operations)](@id frdc_ref_ops_index)
 
 Auto-generated from live `Friedman` v2.0.0 / `MacroEconometricModels.jl` v2.1.1 (401 ops across 11 domain pillars + `control`; MCP tools: 18 `all` / 6 `minimal`). Run `frdc schema --op <id>` for full Draft 2020-12 JSON Schema and `--kebab-case` flags. Cost: `F`=fast, `S`=standard, `H`=heavy. Flags: `H`=`accepts_handle`, `O`=`produces_handle`, `P`=`supports_plot`, `C`=`pure_compute`.

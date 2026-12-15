@@ -1,4 +1,3 @@
-<!-- frdc-meta: {"page_id":"agent-contract","tier":"core","pillars":["core","reporting","plotting","control"],"live_cmd":"frdc schema --op handle.info","mems_ref":"https://api.friedman.jp/MacroEconometricModels.jl/stable/api/core/"} -->
 # [Agent Contract](@id frdc_agent_contract)
 
 Normative machine interface for invoking `frdc` v2.0.0 from scripts, LLM tool loops, and multi-agent pipelines. Responses conform to [envelope-v2.json](https://api.friedman.jp/Friedman-cli/stable/schema/envelope-v2.json) (Draft 2020-12).

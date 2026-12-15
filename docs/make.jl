@@ -10,6 +10,7 @@ const _DOCS_DIR = @__DIR__
 const _REPO_ROOT = dirname(_DOCS_DIR)
 const _SRC_DIR = joinpath(_DOCS_DIR, "src")
 const _BUILD_DIR = joinpath(_DOCS_DIR, "build")
+const _PAGE_META_PATH = joinpath(_DOCS_DIR, "page_meta.json")
 const _CANONICAL_URL = "https://api.friedman.jp/Friedman-cli/stable/"
 const _BASE_URL = get(ENV, "GITHUB_REF_NAME", "") == "dev" ?
     "https://api.friedman.jp/Friedman-cli/dev" :
@@ -31,7 +32,7 @@ const _PAGE_CATALOG = (
 )
 
 # -----------------------------------------------------------------------------
-# Pure-Base minimal JSON parser for line-1 `<!-- frdc-meta: {...} -->` comments
+# Pure-Base minimal JSON parser for `docs/page_meta.json` metadata sidecar
 # -----------------------------------------------------------------------------
 
 mutable struct _JsonCursor
@@ -189,20 +190,31 @@ function _yaml_scalar(v)::String
     return "\"" * esc * "\""
 end
 
+function _load_page_meta(path::String)::Dict{String,Vector{Pair{String,Any}}}
+    isfile(path) || error("Missing page metadata file: $(path)")
+    top = _parse_frdc_meta_json(read(path, String))
+    out = Dict{String,Vector{Pair{String,Any}}}()
+    for (k, v) in top
+        v isa Vector{Pair{String,Any}} || error("docs/page_meta.json entry '$(k)' must be a JSON object")
+        out[k] = v
+    end
+    return out
+end
+
 function _render_yaml_frontmatter(meta_pairs::Vector{Pair{String,Any}}, rel::String)::String
     io = IOBuffer()
     println(io, "---")
     has_src = false
     for (k, v) in meta_pairs
         k == "source_url" && (has_src = true)
-        if v isa AbstractVector
-            items = String[_yaml_scalar(el) for el in v]
-            println(io, "$(k): [" * join(items, ", ") * "]")
-        elseif v isa AbstractVector{Pair{String,Any}}
+        if v isa AbstractVector{Pair{String,Any}}
             println(io, "$(k):")
             for (sk, sv) in v
                 println(io, "  $(sk): $(_yaml_scalar(sv))")
             end
+        elseif v isa AbstractVector
+            items = String[_yaml_scalar(el) for el in v]
+            println(io, "$(k): [" * join(items, ", ") * "]")
         else
             println(io, "$(k): $(_yaml_scalar(v))")
         end
@@ -361,19 +373,15 @@ end
 function _lower_doc_page(
     src_path::String,
     rel::String,
+    meta_pairs::Vector{Pair{String,Any}},
     known_rels::Set{String},
     id_map::Dict{String,String},
     title_map::Dict{String,String},
 )::Tuple{String,String}
     raw_lines = readlines(src_path)
-    meta_pairs = Pair{String,Any}[]
     start_idx = 1
-    if !isempty(raw_lines)
-        m_meta = match(r"^\s*<!--\s*frdc-meta:\s*(\{.*\})\s*-->\s*$", raw_lines[1])
-        if m_meta !== nothing
-            meta_pairs = _parse_frdc_meta_json(m_meta.captures[1])
-            start_idx = 2
-        end
+    if !isempty(raw_lines) && occursin(r"^\s*<!--\s*frdc-meta:\s*\{.*\}\s*-->\s*$", raw_lines[1])
+        start_idx = 2
     end
 
     out_lines = String[]
@@ -433,12 +441,25 @@ end
 
 function _strip_unused_themes!(build_dir::String)::Int
     themes_dir = joinpath(build_dir, "assets", "themes")
-    isdir(themes_dir) || return 0
     removed = 0
-    for f in readdir(themes_dir)
-        if startswith(f, "catppuccin-") && endswith(f, ".css")
-            rm(joinpath(themes_dir, f); force = true)
-            removed += 1
+    if isdir(themes_dir)
+        for f in readdir(themes_dir)
+            if startswith(f, "catppuccin-") && endswith(f, ".css")
+                rm(joinpath(themes_dir, f); force = true)
+                removed += 1
+            end
+        end
+    end
+    link_rx = r"<link\b[^>]*catppuccin-[^>]*?/?>"
+    opt_rx = r"<option\b[^>]*catppuccin-[^>]*>[^<]*</option>"
+    for (dir, _, files) in walkdir(build_dir)
+        for f in files
+            endswith(f, ".html") || continue
+            fpath = joinpath(dir, f)
+            raw = read(fpath, String)
+            occursin("catppuccin-", raw) || continue
+            cleaned = replace(replace(raw, link_rx => ""), opt_rx => "")
+            cleaned == raw || write(fpath, cleaned)
         end
     end
     return removed
@@ -607,7 +628,15 @@ function _emit_llms_txt(build_dir::String)::Nothing
     return nothing
 end
 
-function _emit_mirrors_and_llms!(src_dir::String, build_dir::String)::Nothing
+function _meta_tier(meta_pairs::Vector{Pair{String,Any}})::String
+    for (k, v) in meta_pairs
+        k == "tier" && return string(v)
+    end
+    return "core"
+end
+
+function _emit_mirrors_and_llms!(src_dir::String, build_dir::String, meta_path::String)::Nothing
+    page_meta = _load_page_meta(meta_path)
     all_rels = String[]
     for (dir, _, files) in walkdir(src_dir)
         for f in files
@@ -621,7 +650,9 @@ function _emit_mirrors_and_llms!(src_dir::String, build_dir::String)::Nothing
 
     bodies = Dict{String,String}()
     for rel in all_rels
-        fm, body = _lower_doc_page(joinpath(src_dir, rel), rel, known_rels, id_map, title_map)
+        mp = get(page_meta, rel, nothing)
+        mp === nothing && error("docs/page_meta.json is missing metadata entry for '$(rel)'")
+        fm, body = _lower_doc_page(joinpath(src_dir, rel), rel, mp, known_rels, id_map, title_map)
         out_path = joinpath(build_dir, rel)
         mkpath(dirname(out_path))
         write(out_path, fm * "\n" * body)
@@ -630,14 +661,16 @@ function _emit_mirrors_and_llms!(src_dir::String, build_dir::String)::Nothing
 
     _emit_llms_txt(build_dir)
 
-    # Concatenate ONLY the 9 Core pages (sections :core and :reference; exclude :optional)
+    # Concatenate ONLY the 9 Core pages (tier == "core" in docs/page_meta.json; exclude optional)
     full_io = IOBuffer()
     println(full_io, "# Friedman-cli (frdc) — Complete Core Documentation")
     println(full_io)
     println(full_io, "> Concatenated core documentation (9 core pages; excludes optional operation index and runtime architecture internals).")
     println(full_io, "> Index: $(_BASE_URL)/llms.txt")
     for p in _PAGE_CATALOG
-        p.section === :optional && continue
+        mp = get(page_meta, p.rel, nothing)
+        mp === nothing && error("docs/page_meta.json is missing metadata entry for '$(p.rel)'")
+        _meta_tier(mp) == "optional" && continue
         body = get(bodies, p.rel, nothing)
         body === nothing && error("Missing lowered body for core page: $(p.rel)")
         println(full_io)
@@ -688,7 +721,7 @@ makedocs(;
 _strip_unused_themes!(_BUILD_DIR)
 _compact_search_index!(_BUILD_DIR)
 _copy_schemas!(_REPO_ROOT, _BUILD_DIR)
-_emit_mirrors_and_llms!(_SRC_DIR, _BUILD_DIR)
+_emit_mirrors_and_llms!(_SRC_DIR, _BUILD_DIR, _PAGE_META_PATH)
 
 if get(ENV, "FRDC_DOCS_NO_DEPLOY", "0") != "1"
     deploydocs(;
