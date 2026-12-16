@@ -64,9 +64,11 @@ jobs:
       - name: Deploy documentation (Documenter)
         shell: bash
         run: |
+          test -s docs/build/index.html || { echo "Missing docs/build/index.html before deploy" >&2; exit 1; }
           julia --project=docs -e '
             using Documenter
             deploydocs(;
+              root = joinpath(pwd(), "docs"),
               repo = "github.com/FriedmanJP/Friedman-cli.git",
               devbranch = "master",
               push_preview = true,
