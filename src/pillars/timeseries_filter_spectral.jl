@@ -276,6 +276,8 @@ function _handle_spectral_transfer(params::Dict{Symbol,Any}, ctx::ExecutionConte
         params[:filter];
         lambda = params[:lambda],
         K = params[:truncation],
+        pl = params[:pl],
+        pu = params[:pu],
         h = params[:horizon],
         n_freq = params[:n_freq],
     )
@@ -589,12 +591,16 @@ function register_timeseries_filter_spectral_ops!()::Nothing
                 description = "HP smoothing parameter (used when filter=hp)."),
             ParamSpec(:truncation; type = :int, default = 12, upstream_kwarg = :K,
                 description = "Baxter-King truncation lag K (used when filter=baxter_king)."),
+            ParamSpec(:pl; type = :float, default = 6.0, upstream_kwarg = :pl,
+                description = "Baxter-King minimum oscillation period (> 2)."),
+            ParamSpec(:pu; type = :float, default = 32.0, upstream_kwarg = :pu,
+                description = "Baxter-King maximum oscillation period (> pl)."),
             ParamSpec(:horizon; type = :int, default = 8, upstream_kwarg = :h,
                 description = "Hamilton horizon h (used when filter=hamilton)."),
             ParamSpec(:n_freq; type = :int, default = 256, upstream_kwarg = :n_freq,
                 description = "Number of angular frequency grid points in [0, pi]."),
         ],
-        upstream_fn = :transfer_function, upstream_kwargs = [:lambda, :K, :h, :n_freq],
+        upstream_fn = :transfer_function, upstream_kwargs = [:lambda, :K, :pl, :pu, :h, :n_freq],
         produces_handle = true, supports_plot = true,
         tags = ["spectral", "transfer-function", "filter", "gain", "phase", "timeseries"],
     ))

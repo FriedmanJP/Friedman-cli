@@ -1,6 +1,6 @@
 # [Structural Macro & DSL](@id frdc_structural_macro)
 
-Pillar 8 (`structural`, bitmask `0x0080`, **34 operations**) wraps the complete [MacroEconometricModels.jl Structural API](https://api.friedman.jp/MacroEconometricModels.jl/stable/api/structural/) (`v2.1.1`): representative-agent DSGE, Epstein–Zin macro-finance, sticky/dispersed information and GE rational inattention (GE-RI), DMP/SAM labor markets, sovereign default, heterogeneous-agent economies (HANK, Huggett, Krusell–Smith, Khan–Thomas, OLG, continuous-time HJB–KFE), Bayesian/moment estimation with nonlinear filters, and policy counterfactuals.
+Pillar 8 (`structural`, bitmask `0x0080`, **34 operations**) wraps the complete [MacroEconometricModels.jl Structural API](https://api.friedman.jp/MacroEconometricModels.jl/stable/api/structural/) (`v2.1.3`): representative-agent DSGE, Epstein–Zin macro-finance, sticky/dispersed information and GE rational inattention (GE-RI), DMP/SAM labor markets, sovereign default, heterogeneous-agent economies (HANK, Huggett, Krusell–Smith, Khan–Thomas, OLG, continuous-time HJB–KFE), Bayesian/moment estimation with nonlinear filters, and policy counterfactuals.
 
 For the auto-generated full tables of all **33 canonical presets**, **15 reusable blocks**, **16 solvers**, **10 estimators**, and **4 nonlinear filters**, see [Presets, Blocks & Datasets](@ref frdc_ref_presets_datasets).
 

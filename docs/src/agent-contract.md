@@ -66,7 +66,7 @@ Under `--format json`, stdout emits **one RFC-8259 JSON object** (`additionalPro
 ```json
 {
   "schema_version": 2, "mode": "single", "status": "ok", "op": "estimate.multivariate.var",
-  "meta": {"cli_version": "2.0.0", "mems_version": "2.1.1", "julia_version": "1.13.0", "request_id": "req-1", "elapsed_ms": 14.2, "seed": 42, "table_layout": "columnar", "detail": "full", "wire_precision": "exact", "repro_manifest": {"seed": 42, "rng_type": "Xoshiro", "n_threads": 4, "blas_threads": 1, "package_version": "2.1.1"}},
+  "meta": {"cli_version": "2.0.0", "mems_version": "2.1.3", "julia_version": "1.13.0", "request_id": "req-1", "elapsed_ms": 14.2, "seed": 42, "table_layout": "columnar", "detail": "full", "wire_precision": "exact", "repro_manifest": {"seed": 42, "rng_type": "Xoshiro", "n_threads": 4, "blas_threads": 1, "package_version": "2.1.3"}},
   "tables": [{"name": "result", "layout": "columnar", "schema": [{"name": "term", "type": "string"}, {"name": "estimate", "type": "float64"}], "nrows_total": 36, "nrows_returned": 36, "truncated": false, "columns": {"term": ["const"], "estimate": [0.1428]}}],
   "reports": {}, "artifacts": [], "nodes": null, "warnings": [], "error": null
 }

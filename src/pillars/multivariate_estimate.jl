@@ -291,10 +291,11 @@ end
 
 function _handle_est_lp(params::Dict{Symbol,Any}, ctx::ExecutionContext)
     ts = _mve_ts(params, ctx)
+    ctrl = params[:control_vars] === nothing ? collect(1:size(ts.data, 2)) : params[:control_vars]
     return MEM.estimate_lp(
         ts, _mve_col_index(params[:shock], ts.varnames, "shock"), params[:horizons];
         lags = params[:lags], response_vars = _mve_col_indices(params[:response_vars], ts.varnames, "response_vars"),
-        cov_type = params[:cov_type], bandwidth = params[:bandwidth], conf_level = params[:conf_level],
+        control_vars = ctrl, cov_type = params[:cov_type], bandwidth = params[:bandwidth], conf_level = params[:conf_level],
     )
 end
 
@@ -366,7 +367,13 @@ end
 
 function _handle_est_lp_gmm(params::Dict{Symbol,Any}, ctx::ExecutionContext)
     ts = _mve_ts(params, ctx)
-    return MEM.estimate_lp_gmm(ts, _mve_col_index(params[:shock], ts.varnames, "shock"), params[:horizons]; lags = params[:lags], weighting = params[:weighting])
+    shk = _mve_col_index(params[:shock], ts.varnames, "shock")
+    rvar = params[:response_var] === nothing ? shk : params[:response_var]
+    return MEM.estimate_lp_gmm(
+        ts, shk, params[:horizons];
+        response_var = rvar, lags = params[:lags], weighting = params[:weighting],
+        hac = params[:hac], bandwidth = params[:bandwidth],
+    )
 end
 
 function _handle_est_lp_multi(params::Dict{Symbol,Any}, ctx::ExecutionContext)
@@ -448,7 +455,7 @@ function register_multivariate_estimate_ops!()::Nothing
         vcat(_mve_data_params(), ParamSpec[
             _mve_p(:lags, :int; default = 2, desc = "VAR-in-levels lag order p >= 1."),
             _mve_p(:rank, :string; default = "auto", desc = "Cointegrating rank ('auto' or integer).", uk = :rank),
-            _mve_p(:deterministic, :symbol; default = :constant, choices = ["none", "constant", "trend"], desc = "Deterministic specification.", uk = :deterministic),
+            _mve_p(:deterministic, :symbol; default = :constant, choices = ["none", "constant", "unrestricted_constant", "trend", "unrestricted_trend"], desc = "Deterministic specification.", uk = :deterministic),
             _mve_p(:method, :symbol; default = :johansen, choices = ["johansen", "engle_granger"], desc = "Estimation method.", uk = :method),
             _mve_p(:significance, :float; default = 0.05, desc = "Rank test significance level.", uk = :significance),
         ]),
@@ -569,8 +576,9 @@ function register_multivariate_estimate_ops!()::Nothing
             _mve_p(:shock, :string; default = "1", desc = "Shock variable index (1-based) or column name."),
             _mve_p(:horizons, :int; default = 12, desc = "Maximum horizon H >= 1."),
             _mve_p(:conf_level, :float; default = 0.95, desc = "Confidence level in (0, 1).", uk = :conf_level),
+            _mve_p(:control_vars, :array_int; desc = "Optional 1-based control variable indices for lagged controls (default all).", uk = :control_vars),
         ], _mve_lp_tail_params()),
-        :estimate_lp, [:lags, :response_vars, :cov_type, :bandwidth, :conf_level], ["lp", "local-projection", "jorda", "multivariate", "estimate"])
+        :estimate_lp, [:lags, :response_vars, :control_vars, :cov_type, :bandwidth, :conf_level], ["lp", "local-projection", "jorda", "multivariate", "estimate"])
 
     _mve_reg!("estimate.multivariate.lp-iv", _handle_est_lp_iv,
         "Estimate Instrumental-Variables Local Projections (LP-IV / 2SLS).",
@@ -655,11 +663,14 @@ function register_multivariate_estimate_ops!()::Nothing
         "Estimate horizon-by-horizon Local Projections by GMM.",
         vcat(_mve_data_params(), ParamSpec[
             _mve_p(:shock, :string; default = "1", desc = "Shock variable index or name."),
+            _mve_p(:response_var, :int; desc = "Optional 1-based response variable index (default: shock variable).", uk = :response_var),
             _mve_p(:horizons, :int; default = 12, desc = "Maximum horizon H >= 1."),
             _mve_p(:lags, :int; default = 4, desc = "Control lags.", uk = :lags),
             _mve_p(:weighting, :symbol; default = :two_step, choices = ["identity", "optimal", "two_step", "iterated"], desc = "GMM weighting.", uk = :weighting),
+            _mve_p(:hac, :bool; default = true, desc = "Use Newey-West HAC moment covariance.", uk = :hac),
+            _mve_p(:bandwidth, :int; default = 0, desc = "HAC bandwidth (0 for automatic).", uk = :bandwidth),
         ]),
-        :estimate_lp_gmm, [:lags, :weighting], ["lp-gmm", "gmm", "local-projection", "multivariate", "estimate"]; produces = false, plot = false)
+        :estimate_lp_gmm, [:response_var, :lags, :weighting, :hac, :bandwidth], ["lp-gmm", "gmm", "local-projection", "multivariate", "estimate"]; produces = false, plot = false)
 
     _mve_reg!("estimate.multivariate.lp-multi", _handle_est_lp_multi,
         "Estimate Local Projections across multiple specified shock variables.",

@@ -67,6 +67,9 @@ end
         y_cat = Int[clamp(floor(Int, 2.0 + 0.8 * x_reg[i] + 0.5 * randn(rng)) + 1, 1, 4) for i in 1:T_s]
         ml_m = _TSTF_MEM.estimate_mlogit(y_cat, hcat(ones(T_s), x_reg); varnames = ["c", "x"])
         Friedman.save_handle(ml_m, "ml_m.jld2"; ctx = ctx)
+        cl_ml = Int[mod1(i, 8) for i in 1:T_s]
+        ml_cl = _TSTF_MEM.estimate_mlogit(y_cat, hcat(ones(T_s), x_reg); cov_type = :cluster, clusters = cl_ml, varnames = ["c", "x"])
+        Friedman.save_handle(ml_cl, "ml_cl.jld2"; ctx = ctx)
 
         g_sim = _TSTF_MEM.dgp_garch_family(rng; kind = :garch, T = 120)
         Friedman.save_handle(_TSTF_MEM.estimate_garch(g_sim.y, 1, 1), "garch_m.jld2"; ctx = ctx)
@@ -85,6 +88,10 @@ end
         Friedman.save_handle(ll_gmm, "ll_gmm.jld2"; ctx = ctx)
         vecm_m = _TSTF_MEM.estimate_vecm(_TSTF_MEM.load_example(:denmark), 2; rank = 1)
         Friedman.save_handle(vecm_m, "vecm_m.jld2"; ctx = ctx)
+        z_lp1 = ts_v2.data[:, 1] .+ 0.3 .* randn(rng, size(ts_v2.data, 1))
+        z_lp2 = 0.5 .* ts_v2.data[:, 1] .+ 0.5 .* randn(rng, size(ts_v2.data, 1))
+        lpiv_over = _TSTF_MEM.estimate_lp_iv(ts_v2, 1, hcat(z_lp1, z_lp2), 2; lags = 1)
+        Friedman.save_handle(lpiv_over, "lpiv_over.jld2"; ctx = ctx)
 
         @testset "1. Unit-Root, Long-Memory, Bubble, Cointegration & Structural-Break Tests" begin
             _tstf_ok("test.adf-2break", Dict{String,Any}("data" => "y_st.jld2", "lags" => "1"), ctx)
@@ -127,11 +134,14 @@ end
                 ("test.llc", Dict{String,Any}("lags" => "1")),
                 ("test.ips", Dict{String,Any}("lags" => "1")),
                 ("test.hadri", Dict{String,Any}()),
+                ("test.hadri", Dict{String,Any}("kernel" => "bartlett", "bandwidth" => 2)),
                 ("test.breitung", Dict{String,Any}("lags" => 1)),
                 ("test.fisher-panel", Dict{String,Any}("lags" => "1")),
                 ("test.pesaran-cips", Dict{String,Any}("lags" => "1")),
                 ("test.moon-perron", Dict{String,Any}("n_factors" => "1")),
+                ("test.moon-perron", Dict{String,Any}("n_factors" => "1", "trend" => "trend")),
                 ("test.panic", Dict{String,Any}("n_factors" => "1")),
+                ("test.panic", Dict{String,Any}("n_factors" => "1", "lags" => 1, "trend" => "trend")),
                 ("test.panel-unit-root-summary", Dict{String,Any}("n_factors" => "1", "lags" => "1")),
             )
                 _tstf_ok(op, merge(Dict{String,Any}("data" => ":grunfeld", "col" => "invest"), extra), ctx)
@@ -162,14 +172,22 @@ end
             _tstf_err("test.granger", Dict{String,Any}("handle" => "v1.jld2", "cause" => Int[], "effect" => 2), ctx, "usage/missing-required")
             _tstf_ok("test.reset", Dict{String,Any}("handle" => "reg_ols.jld2"), ctx)
             _tstf_ok("test.sargan", Dict{String,Any}("handle" => "iv_m.jld2"), ctx)
+            _tstf_ok("test.sargan", Dict{String,Any}("handle" => "lpiv_over.jld2", "horizon" => 1), ctx)
+            _tstf_ok("test.sargan", Dict{String,Any}("handle" => "lpiv_over.jld2", "horizon" => 1, "response" => 2), ctx)
             _tstf_ok("test.anderson-rubin", Dict{String,Any}("handle" => "iv_m.jld2", "beta0" => [1.0]), ctx)
             _tstf_ok("test.weak-instruments", Dict{String,Any}("handle" => "iv_m.jld2"), ctx)
             _tstf_ok("test.weak-instruments", Dict{String,Any}("f_stats" => [15.2, 4.1]), ctx)
             _tstf_err("test.weak-instruments", Dict{String,Any}(), ctx, "usage/missing-required")
             _tstf_ok("test.overidentification", Dict{String,Any}("handle" => "ica_id.jld2", "var_handle" => "v1.jld2", "n_boot" => 15), ctx)
             _tstf_ok("test.hausman-iia", Dict{String,Any}("handle" => "ml_m.jld2", "omit_category" => 4), ctx)
+            _tstf_ok("test.hausman-iia", Dict{String,Any}("handle" => "ml_cl.jld2", "omit_category" => 4, "clusters" => cl_ml), ctx)
+            _tstf_err("test.hausman-iia", Dict{String,Any}("handle" => "ml_cl.jld2", "omit_category" => 4), ctx, "spec/invalid")
             _tstf_ok("test.shock-independence", Dict{String,Any}("handle" => "ica_id.jld2", "max_lag" => 3), ctx)
-            _tstf_ok("test.gaussian-vs-nongaussian", Dict{String,Any}("handle" => "v1.jld2"), ctx)
+            ctx_g1 = Friedman.ExecutionContext(; request_id = "gng1", cwd = dir, data_root = dir, seed = UInt64(9911), rng = Random.Xoshiro(9911), format = :json)
+            ctx_g2 = Friedman.ExecutionContext(; request_id = "gng2", cwd = dir, data_root = dir, seed = UInt64(9911), rng = Random.Xoshiro(9911), format = :json)
+            gng1 = _tstf_ok("test.gaussian-vs-nongaussian", Dict{String,Any}("handle" => "v1.jld2"), ctx_g1)
+            gng2 = _tstf_ok("test.gaussian-vs-nongaussian", Dict{String,Any}("handle" => "v1.jld2"), ctx_g2)
+            @test gng1.tables[1].columns == gng2.tables[1].columns
             _tstf_ok("test.fundamentalness", Dict{String,Any}("handle" => "v1.jld2", "max_lag" => 2, "n_boot" => 15), ctx)
 
             # Normality (5 ops: via VAR handle, RegModel handle, raw data, error)
@@ -235,8 +253,12 @@ end
             Friedman.save_handle(_TSTF_MEM.CrossSectionData(hcat(y_reg, g_col, x_reg); varnames = ["val", "grp", "x"]), "cls3.jld2"; ctx = ctx)
             _tstf_ok("test.anova", Dict{String,Any}("data" => "cls3.jld2", "value_col" => "val", "group_col" => "grp"), ctx)
             _tstf_ok("test.t", Dict{String,Any}("data" => "cls3.jld2", "col1" => "val", "mu" => 0.0), ctx)
-            _tstf_ok("test.t", Dict{String,Any}("data" => "cls3.jld2", "col1" => "val", "col2" => "x"), ctx)
-            _tstf_ok("test.t", Dict{String,Any}("data" => "cls3.jld2", "col1" => "val", "data2" => "cls3.jld2", "col2" => "x", "paired" => true), ctx)
+            t2_0 = _tstf_ok("test.t", Dict{String,Any}("data" => "cls3.jld2", "col1" => "val", "col2" => "x"), ctx)
+            t2_1 = _tstf_ok("test.t", Dict{String,Any}("data" => "cls3.jld2", "col1" => "val", "col2" => "x", "mu" => 1.0), ctx)
+            @test t2_0.tables[1].columns != t2_1.tables[1].columns
+            tp_0 = _tstf_ok("test.t", Dict{String,Any}("data" => "cls3.jld2", "col1" => "val", "data2" => "cls3.jld2", "col2" => "x", "paired" => true), ctx)
+            tp_1 = _tstf_ok("test.t", Dict{String,Any}("data" => "cls3.jld2", "col1" => "val", "data2" => "cls3.jld2", "col2" => "x", "paired" => true, "mu" => 0.5), ctx)
+            @test tp_0.tables[1].columns != tp_1.tables[1].columns
             _tstf_ok("test.cor", Dict{String,Any}("data" => "cls3.jld2", "col1" => "val", "col2" => "x"), ctx)
             _tstf_ok("test.cor", Dict{String,Any}("data" => "cls3.jld2", "col1" => "val", "data2" => "cls3.jld2", "col2" => "x", "method" => "spearman"), ctx)
             _tstf_ok("test.equality", Dict{String,Any}("data" => "cls3.jld2", "value_col" => "val", "group_col" => "grp", "test" => "mann_whitney"), ctx)

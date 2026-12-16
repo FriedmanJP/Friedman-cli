@@ -446,7 +446,7 @@ end
 """
     eval_dsl_string(code::AbstractString; filename="dsl.jl", return_bindings=false)
 
-Evaluate a `MacroEconometricModels` v2.1.1 declarative DSL snippet (`@model`,
+Evaluate a `MacroEconometricModels` v2.1.3 declarative DSL snippet (`@model`,
 `@block`, `@agent`, `@observe`, `@priors`, `Economy(...)`, `Presets.*`) via a
 zero-`eval` 3-stage capability-bound AST interpreter with zero world-age churn.
 """

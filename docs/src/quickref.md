@@ -1,6 +1,6 @@
 # [Agent Quickref](@id frdc_quickref)
 
-Single-page operational cheat sheet for LLM agents invoking `frdc` v2.0.0 (`MacroEconometricModels.jl` `=2.1.1`). For full normative rules, see [Agent Contract](@ref frdc_agent_contract); for full catalogs, see [Presets, Blocks & Datasets](@ref frdc_ref_presets_datasets) and [Error Codes & Environment Variables](@ref frdc_ref_errors_env).
+Single-page operational cheat sheet for LLM agents invoking `frdc` v2.0.0 (`MacroEconometricModels.jl` `=2.1.3`). For full normative rules, see [Agent Contract](@ref frdc_agent_contract); for full catalogs, see [Presets, Blocks & Datasets](@ref frdc_ref_presets_datasets) and [Error Codes & Environment Variables](@ref frdc_ref_errors_env).
 
 ## Invocation Grammar
 

@@ -602,6 +602,9 @@ mkpath(_BUILD_PROJECT_DIR)
 
 cp(joinpath(_PROJECT_DIR, "src"), joinpath(_BUILD_PROJECT_DIR, "src"))
 cp(joinpath(_PROJECT_DIR, "schema"), joinpath(_BUILD_PROJECT_DIR, "schema"))
+mkpath(joinpath(_BUILD_PROJECT_DIR, "docs", "src")); mkpath(joinpath(_BUILD_PROJECT_DIR, "skills"))
+for f in ("quickref.md", "footguns-and-recovery.md", "recipes.md"); cp(joinpath(_PROJECT_DIR, "docs", "src", f), joinpath(_BUILD_PROJECT_DIR, "docs", "src", f)); end
+cp(joinpath(_PROJECT_DIR, "skills", "friedman-cli"), joinpath(_BUILD_PROJECT_DIR, "skills", "friedman-cli"))
 
 const _ORIGINAL_TOML = TOML.parsefile(joinpath(_PROJECT_DIR, "Project.toml"))
 const _CLI_VERSION = string(get(_ORIGINAL_TOML, "version", "2.0.0"))

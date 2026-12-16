@@ -164,11 +164,13 @@ end
             _regf_ok("estimate.regression.did-lp", Dict{String,Any}(
                 "data" => "sdid.jld2", "outcome" => sd_y, "treatment" => sd_tr, "horizon" => 2, "leads" => 2,
                 "pre_mean_diff" => "1", "post_pooled" => [0, 2],
-            ), ctx)
+            ), ctx; save = "lpdid_res.jld2")
             _regf_err("estimate.regression.did-lp", Dict{String,Any}("data" => "sdid.jld2", "outcome" => sd_y, "treatment" => sd_tr, "post_pooled" => [0]), ctx, "usage/invalid-type")
 
             _regf_ok("regression.bacon", Dict{String,Any}("data" => "sdid.jld2", "outcome" => sd_y, "treatment" => sd_tr), ctx)
+            _regf_ok("test.pretrend", Dict{String,Any}("handle" => "lpdid_res.jld2"), ctx)
             _regf_ok("regression.honest-did", Dict{String,Any}("handle" => "did_res.jld2", "restriction" => "sd", "m_bound" => 0.1), ctx)
+            _regf_ok("regression.honest-did", Dict{String,Any}("handle" => "lpdid_res.jld2", "restriction" => "sd", "m_bound" => 0.1), ctx)
             _regf_ok("regression.honest-did", Dict{String,Any}(
                 "betahat" => [0.05, 0.8, 1.1],
                 "sigma" => [[0.04, 0.0, 0.0], [0.0, 0.05, 0.01], [0.0, 0.01, 0.06]],
