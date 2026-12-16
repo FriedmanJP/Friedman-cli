@@ -88,18 +88,23 @@ jobs:
             (Join-Path $DummyApp "bin"), `
             (Join-Path $DummyApp "share\frdc"), `
             (Join-Path $DummyApp "share\mems\data"), `
-            (Join-Path $DummyApp "share\mems\assets"), `
+            (Join-Path $DummyApp "share\mems\assets\fonts"), `
             (Join-Path $DummyApp "share\licenses") -Force | Out-Null
           try {
             Copy-Item "$env:SystemRoot\System32\where.exe" (Join-Path $DummyApp "bin\frdc.exe")
             Copy-Item "$env:SystemRoot\System32\where.exe" (Join-Path $DummyApp "bin\frdc-engine.exe")
             [System.IO.File]::WriteAllText((Join-Path $DummyApp "share\frdc\cli_cache.bin"), "FRDCACHE-PREFLIGHT")
-            [System.IO.File]::WriteAllText((Join-Path $DummyApp "share\mems\data\preflight.txt"), "ok")
-            [System.IO.File]::WriteAllText((Join-Path $DummyApp "share\mems\assets\preflight.txt"), "ok")
+            [System.IO.File]::WriteAllText((Join-Path $DummyApp "share\mems\data\denmark.toml"), "preflight = true`n")
+            [System.IO.File]::WriteAllText((Join-Path $DummyApp "share\mems\data\critical_values.toml"), "preflight = true`n")
+            [System.IO.File]::WriteAllText((Join-Path $DummyApp "share\mems\data\references.toml"), "preflight = true`n")
+            [System.IO.File]::WriteAllText((Join-Path $DummyApp "share\mems\assets\d3.v7.min.js"), "// preflight`n")
+            [System.IO.File]::WriteAllText((Join-Path $DummyApp "share\mems\assets\fonts\DejaVuSans.ttf"), "preflight")
+            [System.IO.File]::WriteAllText((Join-Path $DummyApp "share\mems\assets\fonts\DejaVuSans-Bold.ttf"), "preflight")
             Copy-Item "LICENSE" (Join-Path $DummyApp "LICENSE")
             Copy-Item "SOURCE_OFFER.txt" (Join-Path $DummyApp "SOURCE_OFFER.txt")
             Copy-Item "THIRD_PARTY_LICENSES.md" (Join-Path $DummyApp "share\licenses\THIRD_PARTY_LICENSES.md")
             Copy-Item "DATA_LICENSES.md" (Join-Path $DummyApp "share\licenses\DATA_LICENSES.md")
+            [System.IO.File]::WriteAllText((Join-Path $DummyApp "share\licenses\sbom-licenses.json"), "{}`n")
             & packaging/msix/pack_msix.ps1 -AppDir $DummyApp -Version "$Ver" -OutputPath $SideloadMsix -Mode "sideload"
             & packaging/msix/pack_msix.ps1 -AppDir $DummyApp -Version "$Ver" -OutputPath $StoreMsix -Mode "store"
             Add-Type -AssemblyName System.IO.Compression.FileSystem
