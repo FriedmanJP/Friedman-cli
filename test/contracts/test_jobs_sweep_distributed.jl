@@ -241,6 +241,40 @@ end
             @test length(p_var["tables"]) == 1
             @test Int(p_var["tables"][1]["nrows_total"]) == 3 && Int(p_var["tables"][1]["nrows_returned"]) == 3
             @test all(s -> String(s) == "ok", p_var["tables"][1]["columns"]["status"])
+
+            # Issue #383: sweep --save-bundle defaults to :merge (preserving sibling keys),
+            # while explicit --bundle-mode replace overwrites existing keys.
+            _jsd_exec_ok("estimate.multivariate.var", Dict{String,Any}("data" => ":denmark", "lags" => 1), ctx; save = "shared_ws.jld2#sib_var1")
+            _jsd_exec_ok("estimate.multivariate.var", Dict{String,Any}("data" => ":denmark", "lags" => 2), ctx; save = "shared_ws.jld2#sib_var2")
+            _jsd_exec_ok(
+                "sweep",
+                Dict{String,Any}(
+                    "op" => "estimate.multivariate.var",
+                    "base_params" => Dict{String,Any}("data" => ":denmark"),
+                    "grid" => Dict{String,Any}("lags" => Any[1, 2]),
+                    "save_bundle" => "shared_ws.jld2",
+                ),
+                ctx,
+            )
+            merged_keys = Set(String.(Friedman.list_handle_keys("shared_ws.jld2"; ctx = ctx)))
+            @test "sib_var1" in merged_keys && "sib_var2" in merged_keys
+            @test "pt_0001" in merged_keys && "pt_0002" in merged_keys
+            @test length(merged_keys) == 4
+            @test Friedman.load_handle("shared_ws.jld2#sib_var1"; ctx = ctx) isa MacroEconometricModels.VARModel
+
+            _jsd_exec_ok(
+                "sweep",
+                Dict{String,Any}(
+                    "op" => "estimate.multivariate.var",
+                    "base_params" => Dict{String,Any}("data" => ":denmark"),
+                    "grid" => Dict{String,Any}("lags" => Any[3]),
+                    "save_bundle" => "shared_ws.jld2",
+                    "bundle_mode" => "replace",
+                ),
+                ctx,
+            )
+            replaced_keys = Set(String.(Friedman.list_handle_keys("shared_ws.jld2"; ctx = ctx)))
+            @test replaced_keys == Set(["pt_0001"])
         end
     end
 

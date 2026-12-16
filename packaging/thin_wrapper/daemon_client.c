@@ -21,6 +21,7 @@
 
 #include <ctype.h>
 #include <errno.h>
+#include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -481,10 +482,14 @@ static int win_ends_with_cmd(const char *path) {
               tolower((unsigned char)ext[3]) == 't')));
 }
 
-static HANDLE win_connect_or_autostart(
+static HANDLE win_connect_or_start_impl(
     const char *sock_path,
     const char *engine_path,
-    int allow_autostart)
+    int allow_autostart,
+    int bypass_no_autostart,
+    int idle_seconds,
+    int soft_rss_mb,
+    int hard_rss_mb)
 {
     wchar_t wpipe[FRDC_PATH_MAX];
     if (win_utf8_to_wide(sock_path, wpipe, (int)FRDC_PATH_MAX) != 0) {
@@ -494,7 +499,7 @@ static HANDLE win_connect_or_autostart(
     HANDLE h = win_pipe_open(wpipe);
     if (h != INVALID_HANDLE_VALUE) return h;
 
-    if (!allow_autostart || ipc_autostart_blocked_by_env() ||
+    if (!allow_autostart || (!bypass_no_autostart && ipc_autostart_blocked_by_env()) ||
         !engine_path || engine_path[0] == '\0') {
         return INVALID_HANDLE_VALUE;
     }
@@ -517,23 +522,56 @@ static HANDLE win_connect_or_autostart(
         return h;
     }
 
-    char cmd_utf8[FRDC_PATH_MAX * 3];
+    char extra_flags[192];
+    extra_flags[0] = '\0';
+    size_t eoff = 0U;
+    int use_overwatch = 0;
     char self_exe[FRDC_PATH_MAX];
-    int cn = -1;
+    self_exe[0] = '\0';
     if (frdc_overwatch_enabled() &&
         frdc_get_self_exe_path(self_exe, sizeof(self_exe)) == 0 &&
         self_exe[0] != '\0') {
+        use_overwatch = 1;
+    }
+
+    if (idle_seconds >= 0 && eoff < sizeof(extra_flags)) {
+        int n = snprintf(extra_flags + eoff, sizeof(extra_flags) - eoff,
+                         " --idle-seconds %d", idle_seconds);
+        if (n > 0 && (size_t)n < sizeof(extra_flags) - eoff) eoff += (size_t)n;
+    }
+    if (use_overwatch) {
+        if (hard_rss_mb > 0 && eoff < sizeof(extra_flags)) {
+            int n = snprintf(extra_flags + eoff, sizeof(extra_flags) - eoff,
+                             " --memory-limit-mb %d", hard_rss_mb);
+            if (n > 0 && (size_t)n < sizeof(extra_flags) - eoff) eoff += (size_t)n;
+        }
+    } else {
+        if (soft_rss_mb >= 0 && eoff < sizeof(extra_flags)) {
+            int n = snprintf(extra_flags + eoff, sizeof(extra_flags) - eoff,
+                             " --soft-rss-mb %d", soft_rss_mb);
+            if (n > 0 && (size_t)n < sizeof(extra_flags) - eoff) eoff += (size_t)n;
+        }
+        if (hard_rss_mb >= 0 && eoff < sizeof(extra_flags)) {
+            int n = snprintf(extra_flags + eoff, sizeof(extra_flags) - eoff,
+                             " --hard-rss-mb %d", hard_rss_mb);
+            if (n > 0 && (size_t)n < sizeof(extra_flags) - eoff) eoff += (size_t)n;
+        }
+    }
+
+    char cmd_utf8[FRDC_PATH_MAX * 3];
+    int cn = -1;
+    if (use_overwatch) {
         cn = snprintf(cmd_utf8, sizeof(cmd_utf8),
-                      "\"%s\" __overwatch --socket \"%s\" --engine \"%s\"",
-                      self_exe, sock_path, engine_path);
+                      "\"%s\" __overwatch --socket \"%s\" --engine \"%s\"%s",
+                      self_exe, sock_path, engine_path, extra_flags);
     } else if (win_ends_with_cmd(engine_path)) {
         cn = snprintf(cmd_utf8, sizeof(cmd_utf8),
-                      "cmd.exe /c \"\"%s\" daemon start --socket \"%s\"\"",
-                      engine_path, sock_path);
+                      "cmd.exe /c \"\"%s\" daemon start --socket \"%s\"%s\"",
+                      engine_path, sock_path, extra_flags);
     } else {
         cn = snprintf(cmd_utf8, sizeof(cmd_utf8),
-                      "\"%s\" daemon start --socket \"%s\"",
-                      engine_path, sock_path);
+                      "\"%s\" daemon start --socket \"%s\"%s",
+                      engine_path, sock_path, extra_flags);
     }
 
     HANDLE child_proc = NULL;
@@ -576,6 +614,78 @@ static HANDLE win_connect_or_autostart(
         CloseHandle(hMutex);
     }
     return h;
+}
+
+static HANDLE win_connect_or_autostart(
+    const char *sock_path,
+    const char *engine_path,
+    int allow_autostart)
+{
+    return win_connect_or_start_impl(sock_path, engine_path, allow_autostart, 0, -1, -1, -1);
+}
+
+void frdc_unlink_autostart_lock(const char *sock_path) {
+    (void)sock_path;
+}
+
+int frdc_daemon_wait_stopped(
+    const char *sock_path,
+    uint64_t old_pid,
+    uint32_t timeout_ms)
+{
+    if (!sock_path || sock_path[0] == '\0') return -1;
+    wchar_t wpipe[FRDC_PATH_MAX];
+    if (win_utf8_to_wide(sock_path, wpipe, (int)FRDC_PATH_MAX) != 0) {
+        return -1;
+    }
+    double deadline = frdc_monotonic_ms() + (double)(timeout_ms > 0U ? timeout_ms : 15000U);
+    while (frdc_monotonic_ms() < deadline) {
+        HANDLE h = win_pipe_open(wpipe);
+        if (h != INVALID_HANDLE_VALUE) {
+            CloseHandle(h);
+        } else {
+            int pid_gone = 1;
+            if (old_pid > 0ULL && old_pid <= 0xFFFFFFFFULL) {
+                HANDLE hp = OpenProcess(SYNCHRONIZE, FALSE, (DWORD)old_pid);
+                if (hp != NULL) {
+                    DWORD wrc = WaitForSingleObject(hp, 0);
+                    CloseHandle(hp);
+                    pid_gone = (wrc == WAIT_OBJECT_0) ? 1 : 0;
+                }
+            }
+            if (pid_gone) return 0;
+        }
+        Sleep(25);
+    }
+    return -1;
+}
+
+int frdc_daemon_force_start(
+    const char *sock_path,
+    const char *engine_path,
+    int idle_seconds,
+    int soft_rss_mb,
+    int hard_rss_mb,
+    char *err_buf,
+    size_t err_cap)
+{
+    if (err_buf && err_cap > 0U) err_buf[0] = '\0';
+    if (!sock_path || sock_path[0] == '\0' || !engine_path || engine_path[0] == '\0') {
+        if (err_buf && err_cap > 0U) {
+            snprintf(err_buf, err_cap, "Unable to resolve daemon pipe or engine path.");
+        }
+        return -1;
+    }
+    HANDLE h = win_connect_or_start_impl(
+        sock_path, engine_path, 1, 1, idle_seconds, soft_rss_mb, hard_rss_mb);
+    if (h == INVALID_HANDLE_VALUE) {
+        if (err_buf && err_cap > 0U) {
+            snprintf(err_buf, err_cap, "Failed to start resident daemon at '%.180s'.", sock_path);
+        }
+        return -1;
+    }
+    CloseHandle(h);
+    return 0;
 }
 
 #else /* POSIX */
@@ -695,15 +805,74 @@ static void posix_sleep_ms(unsigned int ms) {
     (void)nanosleep(&ts, NULL);
 }
 
-static int posix_connect_or_autostart(
+void frdc_unlink_autostart_lock(const char *sock_path) {
+    if (!sock_path || sock_path[0] == '\0') return;
+    char lock_path[FRDC_PATH_MAX];
+    int ln = snprintf(lock_path, sizeof(lock_path), "%s.lock", sock_path);
+    if (ln <= 0 || (size_t)ln >= sizeof(lock_path)) return;
+
+    int lfd = open(lock_path, O_RDONLY | O_NONBLOCK | O_NOFOLLOW | O_CLOEXEC);
+    if (lfd < 0) return;
+
+    if (flock(lfd, LOCK_EX | LOCK_NB) == 0) {
+        struct stat st_fd;
+        struct stat st_path;
+        if (fstat(lfd, &st_fd) == 0 && lstat(lock_path, &st_path) == 0 &&
+            st_fd.st_dev == st_path.st_dev && st_fd.st_ino == st_path.st_ino) {
+            (void)unlink(lock_path);
+        }
+        (void)flock(lfd, LOCK_UN);
+    }
+    close(lfd);
+}
+
+int frdc_daemon_wait_stopped(
+    const char *sock_path,
+    uint64_t old_pid,
+    uint32_t timeout_ms)
+{
+    if (!sock_path || sock_path[0] == '\0') return -1;
+    double deadline = frdc_monotonic_ms() + (double)(timeout_ms > 0U ? timeout_ms : 15000U);
+    while (frdc_monotonic_ms() < deadline && g_cancel_sig == 0) {
+        int fd = posix_connect_unix(sock_path);
+        if (fd >= 0) {
+            close(fd);
+        } else {
+            int sock_gone = (access(sock_path, F_OK) != 0) ? 1 : 0;
+            int pid_gone = 1;
+            if (old_pid > 0ULL && old_pid <= (uint64_t)INT_MAX) {
+                pid_gone = (kill((pid_t)old_pid, 0) != 0 && errno == ESRCH) ? 1 : 0;
+            }
+            if (sock_gone || pid_gone) {
+                if (!sock_gone && pid_gone) {
+                    (void)unlink(sock_path);
+                }
+                frdc_unlink_autostart_lock(sock_path);
+                return 0;
+            }
+        }
+        posix_sleep_ms(25U);
+    }
+    if (access(sock_path, F_OK) != 0) {
+        frdc_unlink_autostart_lock(sock_path);
+    }
+    return -1;
+}
+
+static int posix_connect_or_start_impl(
     const char *sock_path,
     const char *engine_path,
-    int allow_autostart)
+    int allow_autostart,
+    int bypass_no_autostart,
+    int idle_seconds,
+    int soft_rss_mb,
+    int hard_rss_mb)
 {
     int fd = posix_connect_unix(sock_path);
     if (fd >= 0) return fd;
 
-    if (g_cancel_sig != 0 || !allow_autostart || ipc_autostart_blocked_by_env() ||
+    if (g_cancel_sig != 0 || !allow_autostart ||
+        (!bypass_no_autostart && ipc_autostart_blocked_by_env()) ||
         !engine_path || engine_path[0] == '\0') {
         return -1;
     }
@@ -719,16 +888,32 @@ static int posix_connect_or_autostart(
         snprintf(lock_path, sizeof(lock_path), "/tmp/frdc-v2-%s.lock", user);
     }
 
-    int lock_fd = open(lock_path, O_CREAT | O_RDWR, 0600);
-    if (lock_fd >= 0) {
-        while (flock(lock_fd, LOCK_EX) != 0) {
+    /* Race-free POSIX flock acquisition (resilient against concurrent lockfile unlink) */
+    int lock_fd = -1;
+    for (int attempt = 0; attempt < 8 && g_cancel_sig == 0; attempt++) {
+        int lfd = open(lock_path, O_CREAT | O_RDWR | O_CLOEXEC, 0600);
+        if (lfd < 0) break;
+        int flock_ok = 0;
+        while (flock(lfd, LOCK_EX) != 0) {
             if (errno != EINTR || g_cancel_sig != 0) break;
         }
         if (g_cancel_sig != 0) {
-            (void)flock(lock_fd, LOCK_UN);
-            close(lock_fd);
+            (void)flock(lfd, LOCK_UN);
+            close(lfd);
             return -1;
         }
+        struct stat st_fd;
+        struct stat st_path;
+        if (fstat(lfd, &st_fd) == 0 && stat(lock_path, &st_path) == 0 &&
+            st_fd.st_dev == st_path.st_dev && st_fd.st_ino == st_path.st_ino) {
+            flock_ok = 1;
+        }
+        if (flock_ok) {
+            lock_fd = lfd;
+            break;
+        }
+        (void)flock(lfd, LOCK_UN);
+        close(lfd);
     }
 
     fd = posix_connect_unix(sock_path);
@@ -750,6 +935,16 @@ static int posix_connect_or_autostart(
         use_overwatch = 1;
     }
 
+    char idle_buf[32];
+    char soft_buf[32];
+    char hard_buf[32];
+    idle_buf[0] = '\0';
+    soft_buf[0] = '\0';
+    hard_buf[0] = '\0';
+    if (idle_seconds >= 0) snprintf(idle_buf, sizeof(idle_buf), "%d", idle_seconds);
+    if (soft_rss_mb >= 0) snprintf(soft_buf, sizeof(soft_buf), "%d", soft_rss_mb);
+    if (hard_rss_mb >= 0) snprintf(hard_buf, sizeof(hard_buf), "%d", hard_rss_mb);
+
     /* Classic double-fork so long-lived parents (e.g. mcp_proxy) never reap zombies */
     pid_t mid = fork();
     if (mid == 0) {
@@ -769,13 +964,45 @@ static int posix_connect_or_autostart(
             (void)dup2(devnull, STDERR_FILENO);
             if (devnull > STDERR_FILENO) close(devnull);
         }
+        char *child_argv[16];
+        int ci = 0;
         if (use_overwatch) {
-            execl(self_exe, self_exe, "__overwatch",
-                  "--socket", sock_path,
-                  "--engine", engine_path, (char *)NULL);
+            child_argv[ci++] = self_exe;
+            child_argv[ci++] = (char *)"__overwatch";
+            child_argv[ci++] = (char *)"--socket";
+            child_argv[ci++] = (char *)sock_path;
+            child_argv[ci++] = (char *)"--engine";
+            child_argv[ci++] = (char *)engine_path;
+            if (idle_buf[0] != '\0') {
+                child_argv[ci++] = (char *)"--idle-seconds";
+                child_argv[ci++] = idle_buf;
+            }
+            if (hard_rss_mb > 0 && hard_buf[0] != '\0') {
+                child_argv[ci++] = (char *)"--memory-limit-mb";
+                child_argv[ci++] = hard_buf;
+            }
+            child_argv[ci] = NULL;
+            execv(self_exe, child_argv);
         } else {
-            execl(engine_path, engine_path, "daemon", "start",
-                  "--socket", sock_path, (char *)NULL);
+            child_argv[ci++] = (char *)engine_path;
+            child_argv[ci++] = (char *)"daemon";
+            child_argv[ci++] = (char *)"start";
+            child_argv[ci++] = (char *)"--socket";
+            child_argv[ci++] = (char *)sock_path;
+            if (idle_buf[0] != '\0') {
+                child_argv[ci++] = (char *)"--idle-seconds";
+                child_argv[ci++] = idle_buf;
+            }
+            if (soft_buf[0] != '\0') {
+                child_argv[ci++] = (char *)"--soft-rss-mb";
+                child_argv[ci++] = soft_buf;
+            }
+            if (hard_buf[0] != '\0') {
+                child_argv[ci++] = (char *)"--hard-rss-mb";
+                child_argv[ci++] = hard_buf;
+            }
+            child_argv[ci] = NULL;
+            execv(engine_path, child_argv);
         }
         _exit(127);
     }
@@ -805,6 +1032,42 @@ static int posix_connect_or_autostart(
         close(lock_fd);
     }
     return fd;
+}
+
+static int posix_connect_or_autostart(
+    const char *sock_path,
+    const char *engine_path,
+    int allow_autostart)
+{
+    return posix_connect_or_start_impl(sock_path, engine_path, allow_autostart, 0, -1, -1, -1);
+}
+
+int frdc_daemon_force_start(
+    const char *sock_path,
+    const char *engine_path,
+    int idle_seconds,
+    int soft_rss_mb,
+    int hard_rss_mb,
+    char *err_buf,
+    size_t err_cap)
+{
+    if (err_buf && err_cap > 0U) err_buf[0] = '\0';
+    if (!sock_path || sock_path[0] == '\0' || !engine_path || engine_path[0] == '\0') {
+        if (err_buf && err_cap > 0U) {
+            snprintf(err_buf, err_cap, "Unable to resolve daemon socket or engine path.");
+        }
+        return -1;
+    }
+    int fd = posix_connect_or_start_impl(
+        sock_path, engine_path, 1, 1, idle_seconds, soft_rss_mb, hard_rss_mb);
+    if (fd < 0) {
+        if (err_buf && err_cap > 0U) {
+            snprintf(err_buf, err_cap, "Failed to start resident daemon at '%.180s'.", sock_path);
+        }
+        return -1;
+    }
+    close(fd);
+    return 0;
 }
 
 #endif /* _WIN32 */

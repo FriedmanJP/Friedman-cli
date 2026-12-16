@@ -2027,7 +2027,8 @@ static int handle_serve_cli(
 typedef struct {
     const char *key;
     yyjson_val *val;
-    int         synth_kind; /* 0 = val, 1 = bool true, 2 = bool false, 3 = string sock_path */
+    int         synth_kind; /* 0 = val, 1 = bool true, 2 = bool false, 3 = string sock_path, 4 = uint64 */
+    uint64_t    synth_u64;
 } daemon_kv_t;
 
 static int cmp_daemon_kv(const void *a, const void *b) {
@@ -2093,6 +2094,8 @@ static void emit_kv_table_envelope(
                 yyjson_mut_arr_add_bool(doc, vcol, false);
             } else if (entries[i].synth_kind == 3) {
                 yyjson_mut_arr_add_strcpy(doc, vcol, sock_path ? sock_path : "");
+            } else if (entries[i].synth_kind == 4) {
+                yyjson_mut_arr_add_uint(doc, vcol, entries[i].synth_u64);
             } else {
                 yyjson_val *v = entries[i].val;
                 if (!v || yyjson_is_null(v)) {
@@ -2404,6 +2407,265 @@ int frdc_daemon_stop_cli(
     double t0_ms)
 {
     return daemon_control_cli(pack, argc, argv, first_cmd_idx, t0_ms, 1);
+}
+
+static int parse_nonneg_int_local(const char *s, int *out) {
+    if (!s || !out) return -1;
+    while (*s == ' ' || *s == '\t' || *s == '\r' || *s == '\n') s++;
+    if (*s == '\0' || !isdigit((unsigned char)*s)) return -1;
+    char *endp = NULL;
+    errno = 0;
+    long v = strtol(s, &endp, 10);
+    if (errno != 0 || !endp || endp == s) return -1;
+    while (*endp == ' ' || *endp == '\t' || *endp == '\r' || *endp == '\n') endp++;
+    if (*endp != '\0' || v < 0L || v > 86400000L) return -1;
+    *out = (int)v;
+    return 0;
+}
+
+int frdc_daemon_restart_cli(
+    const frdc_pack_t *pack,
+    const char *engine_path,
+    int argc,
+    char **argv,
+    int first_cmd_idx,
+    double t0_ms)
+{
+    if (first_cmd_idx < 1 || first_cmd_idx >= argc || !argv[first_cmd_idx]) {
+        return -1;
+    }
+
+    int cmd_end_idx = first_cmd_idx;
+    if (strcmp(argv[first_cmd_idx], "daemon.restart") == 0) {
+        cmd_end_idx = first_cmd_idx;
+    } else if (strcmp(argv[first_cmd_idx], "daemon") == 0 &&
+               first_cmd_idx + 1 < argc &&
+               argv[first_cmd_idx + 1] &&
+               strcmp(argv[first_cmd_idx + 1], "restart") == 0) {
+        cmd_end_idx = first_cmd_idx + 1;
+    } else {
+        return -1;
+    }
+
+    const char *sock_override = NULL;
+    int idle_seconds = -1;
+    int soft_rss_mb = -1;
+    int hard_rss_mb = -1;
+
+    for (int i = 1; i < argc; i++) {
+        if (i >= first_cmd_idx && i <= cmd_end_idx) continue;
+        const char *tok = argv[i];
+        if (!tok) continue;
+        if (strncmp(tok, "--", 2) != 0) {
+            return -1;
+        }
+
+        char flag[64];
+        const char *inline_val = split_flag_val(tok, flag, sizeof(flag));
+
+        if (strcmp(flag, "--no-daemon") == 0) {
+            if (inline_val) {
+                int bv = 0;
+                if (parse_bool_str_local(inline_val, &bv) != 0) return -1;
+            }
+            continue;
+        } else if (strcmp(flag, "--socket") == 0) {
+            const char *val = inline_val;
+            if (!val) {
+                if (i + 1 >= argc || i + 1 == first_cmd_idx ||
+                    !argv[i + 1] || strncmp(argv[i + 1], "--", 2) == 0) {
+                    frdc_emit_error_envelope(
+                        pack, "daemon.restart", "usage/missing-value", 2, 1,
+                        "Flag '--socket' requires a value.", "--socket", NULL, NULL,
+                        "Provide a socket path after --socket.", frdc_monotonic_ms() - t0_ms);
+                    return 2;
+                }
+                val = argv[++i];
+            }
+            sock_override = val;
+        } else if (strcmp(flag, "--idle-seconds") == 0 ||
+                   strcmp(flag, "--soft-rss-mb") == 0 ||
+                   strcmp(flag, "--hard-rss-mb") == 0) {
+            const char *val = inline_val;
+            if (!val) {
+                if (i + 1 >= argc || i + 1 == first_cmd_idx ||
+                    !argv[i + 1] || strncmp(argv[i + 1], "--", 2) == 0) {
+                    char msg[128];
+                    snprintf(msg, sizeof(msg), "Flag '%s' requires an integer value.", flag);
+                    frdc_emit_error_envelope(
+                        pack, "daemon.restart", "usage/missing-value", 2, 1,
+                        msg, flag, "non-negative integer", NULL,
+                        "Provide a non-negative integer value.", frdc_monotonic_ms() - t0_ms);
+                    return 2;
+                }
+                val = argv[++i];
+            }
+            int parsed_v = 0;
+            if (parse_nonneg_int_local(val, &parsed_v) != 0) {
+                char msg[160];
+                snprintf(msg, sizeof(msg), "Invalid integer value '%s' for '%s'.", val, flag);
+                frdc_emit_error_envelope(
+                    pack, "daemon.restart", "usage/invalid-type", 2, 1,
+                    msg, flag, "non-negative integer", val,
+                    "Pass a non-negative integer value.", frdc_monotonic_ms() - t0_ms);
+                return 2;
+            }
+            if (strcmp(flag, "--idle-seconds") == 0) idle_seconds = parsed_v;
+            else if (strcmp(flag, "--soft-rss-mb") == 0) soft_rss_mb = parsed_v;
+            else hard_rss_mb = parsed_v;
+        } else if (strcmp(flag, "--format") == 0) {
+            const char *val = inline_val;
+            if (!val) {
+                if (i + 1 >= argc || i + 1 == first_cmd_idx ||
+                    !argv[i + 1] || strncmp(argv[i + 1], "--", 2) == 0) {
+                    frdc_emit_error_envelope(
+                        pack, "daemon.restart", "usage/missing-value", 2, 1,
+                        "Flag '--format' requires a value.", "--format", NULL, NULL,
+                        "Provide a value after --format.", frdc_monotonic_ms() - t0_ms);
+                    return 2;
+                }
+                val = argv[++i];
+            }
+            char fl[32];
+            str_trim_lower(val, fl, sizeof(fl));
+            if (strcmp(fl, "json") != 0) {
+                return -1;
+            }
+        } else {
+            return -1;
+        }
+    }
+
+    char sock_path[FRDC_PATH_MAX];
+    if (frdc_resolve_socket_path(sock_override, sock_path, sizeof(sock_path)) != 0) {
+        frdc_emit_error_envelope(
+            pack, "daemon.restart", "env/daemon-unavailable", 6, 1,
+            "Unable to resolve daemon socket path.", NULL, NULL, NULL,
+            "Pass --socket <path> or check FRDC_SOCKET.", frdc_monotonic_ms() - t0_ms);
+        return 6;
+    }
+
+    static const uint8_t empty_obj[2] = { '{', '}' };
+    frdc_ipc_frame_t stop_reply;
+    memset(&stop_reply, 0, sizeof(stop_reply));
+    char err_buf[256];
+    err_buf[0] = '\0';
+
+    uint64_t prev_pid = 0ULL;
+    int had_prev = 0;
+    int stop_rc = frdc_ipc_exchange(
+        sock_path, NULL, 0,
+        (uint8_t)FRDIPC_MSG_SHUTDOWN, 0U, 1U,
+        empty_obj, 2U, &stop_reply, err_buf, sizeof(err_buf));
+    if (stop_rc == 0) {
+        had_prev = 1;
+        if (stop_reply.payload && stop_reply.payload_len > 0U) {
+            yyjson_doc *sdoc = yyjson_read((const char *)stop_reply.payload, (size_t)stop_reply.payload_len, 0);
+            yyjson_val *sobj = sdoc ? yyjson_doc_get_root(sdoc) : NULL;
+            yyjson_val *pv = (sobj && yyjson_is_obj(sobj)) ? yyjson_obj_get(sobj, "pid") : NULL;
+            if (pv && yyjson_is_uint(pv)) prev_pid = yyjson_get_uint(pv);
+            else if (pv && yyjson_is_sint(pv) && yyjson_get_sint(pv) > 0) prev_pid = (uint64_t)yyjson_get_sint(pv);
+            if (sdoc) yyjson_doc_free(sdoc);
+        }
+    } else if (strncmp(err_buf, "Unable to connect", 17) != 0) {
+        had_prev = 1;
+    }
+    frdc_ipc_frame_free(&stop_reply);
+
+    if (had_prev) {
+        if (frdc_daemon_wait_stopped(sock_path, prev_pid, 15000U) != 0) {
+            char msg[FRDC_PATH_MAX + 96];
+            snprintf(msg, sizeof(msg), "Timed out waiting for existing daemon at '%s' to stop.", sock_path);
+            frdc_emit_error_envelope(
+                pack, "daemon.restart", "env/daemon-unavailable", 6, 1,
+                msg, NULL, NULL, NULL,
+                "Check running processes or stop the daemon before retrying.", frdc_monotonic_ms() - t0_ms);
+            return 6;
+        }
+    } else {
+        frdc_unlink_autostart_lock(sock_path);
+    }
+
+    err_buf[0] = '\0';
+    if (frdc_daemon_force_start(sock_path, engine_path, idle_seconds, soft_rss_mb, hard_rss_mb, err_buf, sizeof(err_buf)) != 0) {
+        frdc_emit_error_envelope(
+            pack, "daemon.restart", "env/daemon-unavailable", 6, 1,
+            err_buf[0] ? err_buf : "Failed to start fresh resident daemon.",
+            NULL, NULL, NULL,
+            "Verify FRDC_ENGINE / executable permissions and retry.", frdc_monotonic_ms() - t0_ms);
+        return 6;
+    }
+
+    frdc_ipc_frame_t ping_reply;
+    memset(&ping_reply, 0, sizeof(ping_reply));
+    err_buf[0] = '\0';
+    int ping_rc = frdc_ipc_exchange(
+        sock_path, NULL, 0,
+        (uint8_t)FRDIPC_MSG_PING, 0U, 2U,
+        empty_obj, 2U, &ping_reply, err_buf, sizeof(err_buf));
+
+    yyjson_doc *pdoc = NULL;
+    yyjson_val *pobj = NULL;
+    if (ping_rc == 0 && ping_reply.msg_type == FRDIPC_MSG_PONG &&
+        ping_reply.payload && ping_reply.payload_len > 0U) {
+        pdoc = yyjson_read((const char *)ping_reply.payload, (size_t)ping_reply.payload_len, 0);
+        pobj = pdoc ? yyjson_doc_get_root(pdoc) : NULL;
+        if (pobj && !yyjson_is_obj(pobj)) pobj = NULL;
+    }
+
+    size_t cap = (pobj ? yyjson_obj_size(pobj) : 0U) + 4U;
+    daemon_kv_t *entries = (daemon_kv_t *)calloc(cap, sizeof(daemon_kv_t));
+    if (entries) {
+        size_t count = 0;
+        entries[count].key = "restarted";
+        entries[count].synth_kind = 1;
+        count++;
+        entries[count].key = "running";
+        entries[count].synth_kind = 1;
+        count++;
+        entries[count].key = "socket";
+        entries[count].synth_kind = 3;
+        count++;
+        if (prev_pid > 0ULL) {
+            entries[count].key = "previous_pid";
+            entries[count].synth_kind = 4;
+            entries[count].synth_u64 = prev_pid;
+            count++;
+        }
+
+        if (pobj) {
+            size_t idx = 0, max = 0;
+            yyjson_val *k = NULL, *v = NULL;
+            yyjson_obj_foreach(pobj, idx, max, k, v) {
+                if (!k || !yyjson_is_str(k)) continue;
+                const char *ks = yyjson_get_str(k);
+                int replaced = 0;
+                for (size_t j = 0; j < count; j++) {
+                    if (strcmp(entries[j].key, ks) == 0) {
+                        entries[j].val = v;
+                        entries[j].synth_kind = 0;
+                        replaced = 1;
+                        break;
+                    }
+                }
+                if (!replaced && count < cap) {
+                    entries[count].key = ks;
+                    entries[count].val = v;
+                    entries[count].synth_kind = 0;
+                    count++;
+                }
+            }
+        }
+
+        emit_kv_table_envelope(
+            pack, "daemon.restart", entries, count, sock_path,
+            frdc_monotonic_ms() - t0_ms);
+        free(entries);
+    }
+
+    if (pdoc) yyjson_doc_free(pdoc);
+    frdc_ipc_frame_free(&ping_reply);
+    return 0;
 }
 
 /* -------------------------------------------------------------------------
@@ -4377,6 +4639,16 @@ static int frdc_run_main(int argc, char **argv) {
                        (strcmp(cmd, "daemon") == 0 && first_cmd_idx + 1 < eff_argc &&
                         eff_argv[first_cmd_idx + 1] && strcmp(eff_argv[first_cmd_idx + 1], "stop") == 0)) {
                 int rc = frdc_daemon_stop_cli(pack_ok ? &pack : NULL, eff_argc, eff_argv, first_cmd_idx, t0);
+                if (rc >= 0) {
+                    frdc_pack_free(&pack);
+                    free(filtered_argv);
+                    return rc;
+                }
+            } else if (strcmp(cmd, "daemon.restart") == 0 ||
+                       (strcmp(cmd, "daemon") == 0 && first_cmd_idx + 1 < eff_argc &&
+                        eff_argv[first_cmd_idx + 1] && strcmp(eff_argv[first_cmd_idx + 1], "restart") == 0)) {
+                int rc = frdc_daemon_restart_cli(
+                    pack_ok ? &pack : NULL, engine_path, eff_argc, eff_argv, first_cmd_idx, t0);
                 if (rc >= 0) {
                     frdc_pack_free(&pack);
                     free(filtered_argv);

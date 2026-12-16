@@ -6,6 +6,7 @@
 
 const _SWEEP_GRID_MODES = ["cartesian", "zip", "sobol"]
 const _SWEEP_SHARD_MODES = ["auto", "local", "broker"]
+const _SWEEP_BUNDLE_MODES = ["merge", "replace"]
 const _SWEEP_PRIMES = (2, 3, 5, 7, 11, 13, 17, 19, 23, 29, 31, 37, 41, 43, 47, 53, 59, 61, 67, 71, 73, 79, 83, 89, 97)
 
 _sw_err(code::String, msg::String, field::String; exit_code::Int = exit_code_for(code), expected = nothing, got = nothing, fix_hint = nothing) =
@@ -473,7 +474,8 @@ function _handle_sweep(params::Dict{Symbol,Any}, ctx::ExecutionContext)
     arts = ArtifactPayload[]
     if params[:save_bundle] !== nothing && !isempty(strip(String(params[:save_bundle])))
         pairs_b = Pair{String,Any}["pt_$(lpad(i, 4, '0'))" => results[i].obj for i in eachindex(results) if results[i].obj !== nothing]
-        !isempty(pairs_b) && append!(arts, save_bundle_batch!(pairs_b, strip(String(params[:save_bundle])); ctx = ctx, mode = :replace))
+        bmode = Symbol(get(params, :bundle_mode, :merge))
+        !isempty(pairs_b) && append!(arts, save_bundle_batch!(pairs_b, strip(String(params[:save_bundle])); ctx = ctx, mode = bmode))
     end
     return (isempty(arts) && isempty(warns)) ? tbl : HandlerResult(tbl; artifacts = arts, warnings = warns)
 end
@@ -499,7 +501,8 @@ function register_sweep_ops!()::Nothing
             ParamSpec(:metrics; type = :array_string, default = String[], description = "Dot-path scalar metrics to extract per grid point."),
             ParamSpec(:solve_order; type = :int, default = 1, description = "Perturbation solve order for structural sweeps (>= 1)."),
             ParamSpec(:homotopy; type = :bool, default = true, description = "Traverse Cartesian grids in snake order chaining steady states as warm starts."),
-            ParamSpec(:save_bundle; type = :path, description = "Optional .jld2 bundle path saving all succeeded point results in one atomic batch."),
+            ParamSpec(:save_bundle; type = :path, description = "Optional .jld2 bundle path saving all succeeded point results in one atomic batch (merges into existing bundles by default)."),
+            ParamSpec(:bundle_mode; type = :symbol, default = :merge, choices = _SWEEP_BUNDLE_MODES, description = "Write mode when --save-bundle targets an existing .jld2 archive (merge preserves sibling keys, replace overwrites)."),
             ParamSpec(:shard; type = :symbol, default = :auto, choices = _SWEEP_SHARD_MODES, description = "Execution sharding policy (auto, local, broker)."),
             ParamSpec(:max_points; type = :int, default = 512, description = "Maximum permitted grid points (>= 1)."),
         ],

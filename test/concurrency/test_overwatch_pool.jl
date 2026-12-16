@@ -481,6 +481,73 @@ end
                         @test !ispath(sock_path)
                         @test _ow_wait_pids_gone(tracked_pids; timeout_s = 5.0)
                     end
+
+                    # Issues #385 & #386: C99 native `daemon restart` recycles Overwatch cleanly
+                    # (never hangs foreground) and cleans up `<socket>.lock` on stop/restart.
+                    rst_sock, rst_extra = _ow_short_socket(dir, "rst")
+                    rst_state = joinpath(dir, "rst_state")
+                    rst_env = Pair{String,String}[
+                        "FRDC_SOCKET" => rst_sock,
+                        "FRDC_STATE_DIR" => rst_state,
+                        "FRDC_DAEMON" => "1",
+                        "FRDC_NO_AUTOSTART" => "0",
+                        "FRDC_JULIA" => Base.julia_cmd().exec[1],
+                        "FRDC_WORKERS" => "1",
+                        "FRDC_THREADS" => "2",
+                        "FRDC_IDLE_SECONDS" => "300",
+                        "OPENBLAS_NUM_THREADS" => "1",
+                        "FRDC_DAEMON_START_TIMEOUT_MS" => "60000",
+                    ]
+                    rst_pids = Int[]
+                    try
+                        # Cold-autostart Overwatch via a fast daemon.restart (no prior daemon running)
+                        r_cold = _ow_run_cmd(frdc_exe, String["daemon", "restart", "--socket", rst_sock, "--idle-seconds", "300"]; env_pairs = rst_env)
+                        @test r_cold.termsignal == 0 && r_cold.exit_code == 0
+                        cold_env = assert_envelope_v2(r_cold.stdout)
+                        @test cold_env["status"] == "ok" && cold_env["op"] == "daemon.restart"
+                        cold_kv = Dict(String(k) => v for (k, v) in zip(cold_env["tables"][1]["columns"]["key"], cold_env["tables"][1]["columns"]["value"]))
+                        @test cold_kv["restarted"] === true && cold_kv["running"] === true && cold_kv["overwatch"] === true
+                        pid1 = Int(cold_kv["pid"])
+                        @test pid1 > 0
+                        @test _ow_wait_pool_ready(rst_sock; timeout_s = 90.0) !== nothing
+
+                        # Invalid --idle-seconds fails fast with structured Envelope v2 usage/invalid-type
+                        r_bad = _ow_run_cmd(frdc_exe, String["daemon", "restart", "--socket", rst_sock, "--idle-seconds", "notanint"]; env_pairs = rst_env)
+                        @test r_bad.termsignal == 0 && r_bad.exit_code == 2
+                        @test assert_envelope_v2(r_bad.stdout)["error"]["code"] == "usage/invalid-type"
+
+                        # Live recycle via `daemon restart` replaces Overwatch PID cleanly without hanging
+                        r_live = _ow_run_cmd(frdc_exe, String["daemon", "restart", "--socket", rst_sock, "--idle-seconds", "300"]; env_pairs = rst_env)
+                        @test r_live.termsignal == 0 && r_live.exit_code == 0
+                        live_env = assert_envelope_v2(r_live.stdout)
+                        @test live_env["status"] == "ok" && live_env["op"] == "daemon.restart"
+                        live_kv = Dict(String(k) => v for (k, v) in zip(live_env["tables"][1]["columns"]["key"], live_env["tables"][1]["columns"]["value"]))
+                        pid2 = Int(live_kv["pid"])
+                        @test live_kv["restarted"] === true && live_kv["overwatch"] === true
+                        @test Int(live_kv["previous_pid"]) == pid1 && pid2 > 0 && pid2 != pid1
+                        ready2 = _ow_wait_pool_ready(rst_sock; timeout_s = 90.0)
+                        @test ready2 !== nothing
+                        rst_pids = _ow_extract_worker_pids(ready2)
+                        push!(rst_pids, pid2)
+
+                        # Clean stop removes socket AND companion `<socket>.lock` file (Issue #386)
+                        stop2 = _ow_run_cmd(frdc_exe, String["daemon", "stop", "--socket", rst_sock]; env_pairs = Pair{String,String}["FRDC_NO_AUTOSTART" => "1"])
+                        @test stop2.termsignal == 0 && stop2.exit_code == 0
+                        if !Sys.iswindows()
+                            @test _ow_wait_pids_gone(rst_pids; timeout_s = 15.0)
+                            @test _ow_wait_until(() -> !ispath(rst_sock) && !ispath(rst_sock * ".lock"); timeout_s = 5.0, step_s = 0.05)
+                        end
+                    finally
+                        try _ow_run_cmd(frdc_exe, String["daemon", "stop", "--socket", rst_sock]; env_pairs = Pair{String,String}["FRDC_NO_AUTOSTART" => "1"]) catch; end
+                        if !Sys.iswindows()
+                            for p in rst_pids
+                                _ow_pid_alive(p) && _ow_sigkill_pid(p)
+                            end
+                            ispath(rst_sock) && rm(rst_sock; force = true)
+                            ispath(rst_sock * ".lock") && rm(rst_sock * ".lock"; force = true)
+                        end
+                        rst_extra !== nothing && isdir(rst_extra) && rm(rst_extra; recursive = true, force = true)
+                    end
                 finally
                     if !stopped
                         try _ow_run_cmd(frdc_exe, String["daemon", "stop", "--socket", sock_path]; env_pairs = Pair{String,String}["FRDC_NO_AUTOSTART" => "1"]) catch; end

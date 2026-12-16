@@ -312,6 +312,9 @@ function _resolve_arena_value(val, arena::ObjectArena)
     return val
 end
 
+_is_bare_arena_ref(v)::Bool =
+    v isa AbstractString && startswith(v, "\$") && ncodeunits(v) >= 2 && !contains(v[2:end], ".")
+
 function _resolve_node_params(spec::OpSpec, raw_params::Dict{String,Any}, arena::ObjectArena)::Dict{String,Any}
     ptype_by_key = Dict{String,Symbol}()
     for p in spec.params
@@ -324,8 +327,14 @@ function _resolve_node_params(spec::OpSpec, raw_params::Dict{String,Any}, arena:
     for (k, v) in pairs(raw_params)
         ks = String(k)
         pt = get(ptype_by_key, ks, :any)
-        if pt == :handle && v isa AbstractString && startswith(v, "\$") && !contains(v[2:end], ".")
+        if (pt == :handle || pt == :path) && _is_bare_arena_ref(v)
             resolved[ks] = String(v)
+        elseif pt == :array_string && v isa AbstractVector
+            resolved[ks] = Any[
+                _is_bare_arena_ref(el) && !(arena_get(arena, String(el)[2:end]) isa AbstractString) ?
+                    String(el) : _resolve_arena_value(el, arena)
+                for el in v
+            ]
         else
             resolved[ks] = _resolve_arena_value(v, arena)
         end

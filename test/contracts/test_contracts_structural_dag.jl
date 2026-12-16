@@ -661,6 +661,33 @@ end
             @test rc_ff == 3
             parsed_ff_cli = assert_envelope_v2(out_ff)
             @test parsed_ff_cli["status"] == "error"
+
+            # Issue #384: zero-copy $step_id arena refs on :path ops (test.adf, test.johansen, math.lrvar)
+            # and :array_string handle lists (handle.compare fan-in).
+            arena_dag_spec = Dict{String,Any}(
+                "schema_version" => 2,
+                "seed" => 20264,
+                "on_error" => "fail_fast",
+                "nodes" => Any[
+                    Dict{String,Any}("id" => "d_den", "op" => "data.example", "params" => Dict{String,Any}("dataset" => "denmark"), "emit" => false),
+                    Dict{String,Any}("id" => "adf_lrm", "op" => "test.adf", "params" => Dict{String,Any}("data" => "\$d_den", "col" => "LRM")),
+                    Dict{String,Any}("id" => "joh", "op" => "test.johansen", "params" => Dict{String,Any}("data" => "\$d_den", "cols" => String["LRM", "LRY", "IBO", "IDE"], "lags" => 2)),
+                    Dict{String,Any}("id" => "lrvar", "op" => "math.lrvar", "params" => Dict{String,Any}("data" => "\$d_den", "col" => "LRM")),
+                    Dict{String,Any}("id" => "v1", "op" => "estimate.multivariate.var", "params" => Dict{String,Any}("data" => "\$d_den", "lags" => 1), "emit" => false),
+                    Dict{String,Any}("id" => "v2", "op" => "estimate.multivariate.var", "params" => Dict{String,Any}("data" => "\$d_den", "lags" => 2), "emit" => false),
+                    Dict{String,Any}("id" => "cmp", "op" => "handle.compare", "params" => Dict{String,Any}("handles" => String["\$v1", "\$v2"])),
+                ],
+            )
+            arena_ctx = Friedman.ExecutionContext(; cwd = dir, data_root = dir, seed = UInt64(20264), rng = Random.Xoshiro(20264))
+            env_arena = Friedman.execute_dag(arena_dag_spec, arena_ctx)
+            parsed_arena = assert_envelope_v2(Friedman.render_output(env_arena, arena_ctx))
+            @test parsed_arena["mode"] == "dag" && parsed_arena["status"] == "ok"
+            @test Int(parsed_arena["meta"]["nodes_succeeded"]) == 7
+            for nid in ("d_den", "adf_lrm", "joh", "lrvar", "v1", "v2", "cmp")
+                @test parsed_arena["nodes"][nid]["status"] == "ok"
+            end
+            @test !isempty(parsed_arena["nodes"]["cmp"]["tables"])
+            @test haskey(parsed_arena["nodes"]["cmp"]["tables"][1]["columns"], "delta_2_1")
         end
     end
 end

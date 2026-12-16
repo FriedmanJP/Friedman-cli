@@ -544,6 +544,7 @@ void frdc_sys_loop_destroy(frdc_ow_loop_t *loop) {
             st.st_dev == loop->listen_dev &&
             st.st_ino == loop->listen_ino) {
             (void)unlink(loop->listen_path);
+            frdc_unlink_autostart_lock(loop->listen_path);
         }
     }
 

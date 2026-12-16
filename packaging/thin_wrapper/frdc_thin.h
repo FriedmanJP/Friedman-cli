@@ -307,6 +307,19 @@ int  frdc_daemon_exec(
     int argc,
     char **argv,
     int *exit_code_out);
+void frdc_unlink_autostart_lock(const char *sock_path);
+int  frdc_daemon_wait_stopped(
+    const char *sock_path,
+    uint64_t old_pid,
+    uint32_t timeout_ms);
+int  frdc_daemon_force_start(
+    const char *sock_path,
+    const char *engine_path,
+    int idle_seconds,
+    int soft_rss_mb,
+    int hard_rss_mb,
+    char *err_buf,
+    size_t err_cap);
 int  frdc_daemon_status_cli(
     const frdc_pack_t *pack,
     int argc,
@@ -315,6 +328,13 @@ int  frdc_daemon_status_cli(
     double t0_ms);
 int  frdc_daemon_stop_cli(
     const frdc_pack_t *pack,
+    int argc,
+    char **argv,
+    int first_cmd_idx,
+    double t0_ms);
+int  frdc_daemon_restart_cli(
+    const frdc_pack_t *pack,
+    const char *engine_path,
     int argc,
     char **argv,
     int first_cmd_idx,
