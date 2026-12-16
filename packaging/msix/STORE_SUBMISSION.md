@@ -104,7 +104,7 @@ Copy and paste the following text into Partner Center under **Submission options
      `frdc-vX.Y.Z-windows-x86_64-store.msix` (unsigned; NOT attached to public GitHub Releases).
    - Alternatively, build locally on Windows x64:
      ```powershell
-     julia +1.14+opt build_release.jl
+     julia +1.13 build_release.jl
      pwsh -File packaging/msix/pack_msix.ps1 `
        -Version 2.0.0 `
        -OutputPath build\frdc-v2.0.0-windows-x86_64-store.msix `

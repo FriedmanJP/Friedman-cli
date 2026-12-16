@@ -137,9 +137,9 @@ jobs:
             Remove-Item -Path $Tmp -Recurse -Force -ErrorAction SilentlyContinue
           }
 
-      - uses: julia-actions/install-juliaup@ac1bed66e8369307bff3d25a4fa3f6b85cdfcfe7 # v3.1.7
+      - uses: julia-actions/setup-julia@4c0cb0fce8556fdb04a90347310e5db8b1f98fb9 # v2
         with:
-          channel: "1.14+opt"
+          version: "1.13"
 
       - name: Print Julia version
         shell: bash
