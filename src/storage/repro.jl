@@ -1,0 +1,178 @@
+# Friedman-cli
+# Copyright (C) 2025-2026 Wookyung Chung <chung@friedman.jp>
+#
+# This file is part of Friedman-cli.
+# Licensed under GPL-3.0-only. See LICENSE for details.
+
+function _repro_sanitize(val)
+    val === nothing && return nothing
+    val isa Missing && return nothing
+    if val isa Union{Bool,Integer,AbstractFloat,AbstractString}
+        return val
+    elseif val isa Symbol
+        return String(val)
+    elseif val isa VersionNumber
+        return string(val)
+    elseif val isa Dates.AbstractTime
+        return string(val)
+    elseif val isa AbstractDict
+        out = Dict{String,Any}()
+        for (k, v) in val
+            out[string(k)] = _repro_sanitize(v)
+        end
+        return out
+    elseif val isa AbstractVector || val isa Tuple
+        return Any[_repro_sanitize(v) for v in val]
+    else
+        return string(val)
+    end
+end
+
+"""
+    manifest_to_dict(m) -> Dict{String,Any}
+
+Extract a JSON-safe dictionary from a `MacroEconometricModels.ReproManifest`, a
+manifest-bearing result object, or a serialized manifest dictionary. Inspects
+properties defensively via `propertynames`/`getproperty` for forward compatibility.
+"""
+function manifest_to_dict(m)::Dict{String,Any}
+    m === nothing && return Dict{String,Any}()
+    if m isa AbstractDict
+        out = Dict{String,Any}()
+        for (k, v) in m
+            out[string(k)] = _repro_sanitize(v)
+        end
+        return out
+    end
+
+    target = m
+    if !(m isa MEM.ReproManifest)
+        if hasmethod(MEM.manifest, Tuple{typeof(m)})
+            extracted = MEM.manifest(m)
+            extracted === nothing && return Dict{String,Any}()
+            target = extracted
+        end
+    end
+
+    out = Dict{String,Any}()
+    for prop in propertynames(target)
+        val = try
+            getproperty(target, prop)
+        catch
+            nothing
+        end
+        out[String(prop)] = _repro_sanitize(val)
+    end
+    return out
+end
+
+function _diff_dict_recursive!(
+    diffs::Dict{String,Any},
+    d1::AbstractDict,
+    d2::AbstractDict,
+    prefix::String,
+    include_timestamp::Bool,
+)::Nothing
+    all_keys = sort!(collect(union(Set(String[string(k) for k in keys(d1)]),
+                                   Set(String[string(k) for k in keys(d2)]))))
+    for k in all_keys
+        path = isempty(prefix) ? k : (prefix * "." * k)
+        if !include_timestamp && path == "timestamp"
+            continue
+        end
+        has1 = haskey(d1, k)
+        has2 = haskey(d2, k)
+        v1 = has1 ? d1[k] : nothing
+        v2 = has2 ? d2[k] : nothing
+        if v1 isa AbstractDict && v2 isa AbstractDict
+            _diff_dict_recursive!(diffs, v1, v2, path, include_timestamp)
+        elseif !isequal(v1, v2) || (has1 != has2)
+            diffs[path] = Dict{String,Any}("left" => v1, "right" => v2)
+        end
+    end
+    return nothing
+end
+
+"""
+    diff_manifests(m1::AbstractDict, m2::AbstractDict; include_timestamp::Bool=false) -> Dict{String,Any}
+
+Compare two manifest dictionaries recursively and return a structured summary
+containing `matched`, `n_diffs`, and field-level `diffs`.
+"""
+function diff_manifests(
+    m1::AbstractDict,
+    m2::AbstractDict;
+    include_timestamp::Bool = false,
+)::Dict{String,Any}
+    n1 = manifest_to_dict(m1)
+    n2 = manifest_to_dict(m2)
+    diffs = Dict{String,Any}()
+    _diff_dict_recursive!(diffs, n1, n2, "", include_timestamp)
+    return Dict{String,Any}(
+        "matched" => isempty(diffs),
+        "n_diffs" => length(diffs),
+        "diffs" => diffs,
+    )
+end
+
+function diff_manifests(m1, m2; include_timestamp::Bool = false)::Dict{String,Any}
+    return diff_manifests(manifest_to_dict(m1), manifest_to_dict(m2); include_timestamp = include_timestamp)
+end
+
+"""
+    export_julia_script(meta::AbstractDict) -> String
+
+Generate a clean standalone Julia reproduction script for a saved `.jld2` handle
+from its inspected metadata or manifest dictionary.
+"""
+function export_julia_script(meta::AbstractDict)::String
+    m_raw = get(meta, "manifest", nothing)
+    m = m_raw isa AbstractDict ? manifest_to_dict(m_raw) : manifest_to_dict(meta)
+    path_str = string(get(meta, "path", "model.jld2"))
+    key_val = get(meta, "key", nothing)
+    tname = string(get(meta, "type", "Handle"))
+    pkg_ver = string(get(m, "package_version", get(meta, "package_version", MEMS_VERSION)))
+    jl_ver = string(get(m, "julia_version", get(meta, "julia_version", string(VERSION))))
+    n_threads = get(m, "n_threads", Threads.nthreads())
+    blas_threads = get(m, "blas_threads", 1)
+    blas_cfg = string(get(m, "blas_config", "unknown"))
+    rng_type = string(get(m, "rng_type", "Xoshiro"))
+    seed_val = get(m, "seed", nothing)
+    ts = string(get(m, "timestamp", get(meta, "created", "")))
+    git_sha = string(get(m, "git_sha", "unknown"))
+    payload_sha = get(meta, "payload_sha256", nothing)
+    data_sha = get(m, "data_sha256", nothing)
+    spec_sha = get(m, "spec_sha256", nothing)
+
+    io = IOBuffer()
+    println(io, "# Standalone reproduction script generated by Friedman-cli")
+    println(io, "# Handle type: ", tname)
+    !isempty(ts) && println(io, "# Captured: ", ts)
+    println(io, "# Environment: MacroEconometricModels v", pkg_ver, " | Julia ", jl_ver,
+            " | Threads=", n_threads, " | BLAS=", blas_threads, " (", blas_cfg, ")")
+    println(io, "# Git SHA: ", git_sha)
+    println(io, "# RNG: ", rng_type, " | seed=", seed_val === nothing ? "unset" : string(seed_val))
+    payload_sha !== nothing && println(io, "# payload_sha256: ", payload_sha)
+    data_sha !== nothing && println(io, "# data_sha256: ", data_sha)
+    spec_sha !== nothing && println(io, "# spec_sha256: ", spec_sha)
+    println(io, "# Run: JULIA_NUM_THREADS=", n_threads, " julia --project=. reproduce.jl")
+    println(io)
+    println(io, "using MacroEconometricModels")
+    println(io)
+    if key_val !== nothing && !isempty(string(key_val))
+        println(io, "obj = load_model(", repr(path_str), ", ", repr(string(key_val)), "; verify_integrity=true)")
+    else
+        println(io, "obj = load_model(", repr(path_str), "; verify_integrity=true)")
+    end
+    println(io, "if has_manifest(obj)")
+    println(io, "    rep = reproduce(obj)")
+    println(io, "    report(rep)")
+    println(io, "    if !(hasproperty(rep, :matched) && rep.matched === true)")
+    println(io, "        println(stderr, \"Reproduction mismatch\")")
+    println(io, "        exit(1)")
+    println(io, "    end")
+    println(io, "else")
+    println(io, "    report(obj)")
+    println(io, "end")
+    return String(take!(io))
+end

@@ -6,16 +6,89 @@ on:
       - master
       - dev
   pull_request:
+    branches:
+      - master
+      - dev
   workflow_dispatch:
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: ${{ startsWith(github.ref, 'refs/pull/') }}
 
+permissions:
+  actions: write
+  contents: read
+
 jobs:
-  # T0/T1/T2 — engine + contract + golden (fast; every push; 3 OS + Julia 1.14+opt)
-  engine:
-    name: Engine+contract (Julia ${{ matrix.version }} / ${{ matrix.os }})
+  lint-and-c99:
+    name: Lint & C99 strict check (Julia 1.13 / ubuntu-latest)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      actions: write
+      contents: read
+    env:
+      OPENBLAS_NUM_THREADS: "1"
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+
+      - name: Verify no tracked gitignored files
+        shell: bash
+        run: |
+          set -euo pipefail
+          tracked_ignored="$(git ls-files -i -c --exclude-standard)"
+          if [ -n "$tracked_ignored" ]; then
+            echo "Tracked gitignored files detected:" >&2
+            echo "$tracked_ignored" >&2
+            exit 1
+          fi
+
+      - uses: julia-actions/setup-julia@4c0cb0fce8556fdb04a90347310e5db8b1f98fb9 # v2
+        with:
+          version: "1.13"
+          arch: x64
+
+      - uses: julia-actions/cache@d10a6fd8f31b12404a54613ebad242900567f2b9 # v2
+
+      - name: Install dependencies
+        shell: bash
+        run: julia --project=. -e 'using Pkg; Pkg.instantiate()'
+
+      - name: Run constitutional lint suite
+        shell: bash
+        run: |
+          julia --project=. --check-bounds=yes -e '
+            using Pkg
+            Pkg.test(; julia_args=["--check-bounds=yes"], test_args=["--lint", "--jobs=1"])
+          '
+
+      - name: Build & smoke-test C99 thin wrapper (strict + ASan/UBSan)
+        shell: bash
+        run: |
+          set -euo pipefail
+          WRAP_DIR="$(mktemp -d)"
+          trap 'rm -rf "$WRAP_DIR"' EXIT
+          julia --startup-file=no --project=. tools/build_thin_wrapper.jl \
+            --output-dir "$WRAP_DIR" \
+            --strict \
+            --sanitize
+          "$WRAP_DIR/bin/frdc" --version
+          "$WRAP_DIR/bin/frdc" schema --search huggett >/dev/null
+          julia --startup-file=no --project=. docs/eval/run_doc_eval.jl --c99-bin "$WRAP_DIR/bin/frdc"
+
+      - name: Syntax-check C99 standalone driver (frdc_driver.c)
+        shell: bash
+        run: |
+          set -euo pipefail
+          JULIA_INC="$(julia -e 'println(normpath(joinpath(Sys.BINDIR, "..", "include", "julia")))')"
+          cc -std=c99 -Wall -Wextra -Werror -fsyntax-only \
+            -isystem "$JULIA_INC" \
+            -DNEW_DEFINE_FAST_TLS_SYNTAX \
+            -DJULIA_MAIN='"Friedman.julia_main"' \
+            packaging/c_driver/frdc_driver.c
+
+  unit-and-contracts:
+    name: Tests (${{ matrix.suite }} / Julia ${{ matrix.version }} / ${{ matrix.os }})
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
     permissions:
@@ -25,232 +98,123 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - version: "1.13"
-            os: ubuntu-latest
+          - os: ubuntu-latest
             arch: x64
-            allow_failure: false
-          - version: "1.13"
-            os: macos-latest
-            arch: arm64
-            allow_failure: false
-          - version: "1.13"
-            os: windows-latest
+            version: "1.13"
+            suite: unit
+            coverage: true
+            test_args: "--unit --jobs=2"
+          - os: ubuntu-latest
             arch: x64
-            allow_failure: false
-          - version: "1.14+opt"
-            os: ubuntu-latest
+            version: "1.13"
+            suite: contracts-core
+            coverage: true
+            test_args: "--jobs=2 contracts/test_contracts_data_math_io contracts/test_contracts_data_math_io_full contracts/test_contracts_timeseries contracts/test_contracts_timeseries_full contracts/test_jobs_sweep_distributed"
+          - os: ubuntu-latest
             arch: x64
-            allow_failure: false
-          - version: "1.14+opt"
-            os: windows-latest
+            version: "1.13"
+            suite: contracts-multi-reg
+            coverage: true
+            test_args: "--jobs=2 contracts/test_contracts_multivariate contracts/test_contracts_multivariate_est_full contracts/test_contracts_multivariate_id_post_full contracts/test_contracts_regression_teststat contracts/test_contracts_regression_full contracts/test_contracts_teststat_full contracts/test_contracts_post_est_and_diag_edges"
+          - os: ubuntu-latest
             arch: x64
-            allow_failure: false
-    continue-on-error: ${{ matrix.allow_failure }}
+            version: "1.13"
+            suite: contracts-structural
+            coverage: true
+            test_args: "--jobs=2 contracts/test_contracts_structural_dag contracts/test_contracts_structural_v21 contracts/test_contracts_structural_full contracts/test_contracts_structural_deep"
+          - os: ubuntu-latest
+            arch: x64
+            version: "1.14+opt"
+            suite: unit-and-contracts
+            coverage: false
+            test_args: "--unit --contracts --jobs=2"
+          - os: windows-latest
+            arch: x64
+            version: "1.13"
+            suite: unit-windows
+            coverage: false
+            test_args: "--unit --jobs=2"
+          - os: windows-latest
+            arch: x64
+            version: "1.13"
+            suite: contracts-windows-core
+            coverage: false
+            test_args: "--jobs=2 contracts/test_contracts_data_math_io contracts/test_contracts_data_math_io_full contracts/test_contracts_timeseries contracts/test_contracts_timeseries_full contracts/test_jobs_sweep_distributed contracts/test_contracts_multivariate contracts/test_contracts_multivariate_est_full contracts/test_contracts_multivariate_id_post_full"
+          - os: windows-latest
+            arch: x64
+            version: "1.13"
+            suite: contracts-windows-deep
+            coverage: false
+            test_args: "--jobs=2 contracts/test_contracts_regression_teststat contracts/test_contracts_regression_full contracts/test_contracts_teststat_full contracts/test_contracts_post_est_and_diag_edges contracts/test_contracts_structural_dag contracts/test_contracts_structural_v21 contracts/test_contracts_structural_full contracts/test_contracts_structural_deep"
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+
       - uses: julia-actions/setup-julia@4c0cb0fce8556fdb04a90347310e5db8b1f98fb9 # v2
         if: matrix.version != '1.14+opt'
         with:
           version: ${{ matrix.version }}
           arch: ${{ matrix.arch }}
+
       - uses: julia-actions/install-juliaup@ac1bed66e8369307bff3d25a4fa3f6b85cdfcfe7 # v3.1.7
         if: matrix.version == '1.14+opt'
         with:
-          channel: '1.14+opt'
+          channel: "1.14+opt"
+
+      - name: Disable Julia objcache on 1.14+opt
+        if: matrix.version == '1.14+opt'
+        shell: bash
+        run: echo "JULIA_OBJCACHE=0" >> "$GITHUB_ENV"
+
+      # Scope cache keys explicitly by matrix identity (omitting long test_args to stay under the 512-char cache key limit).
       - uses: julia-actions/cache@d10a6fd8f31b12404a54613ebad242900567f2b9 # v2
+        with:
+          cache-name: julia-cache;workflow=CI;job=unit-and-contracts;os=${{ matrix.os }};arch=${{ matrix.arch }};v=${{ matrix.version }};suite=${{ matrix.suite }}
+          include-matrix: false
+
       - name: Install dependencies
         shell: bash
-        run: julia --project -e 'using Pkg; Pkg.instantiate()'
-      - name: Fast-path metadata pack & thin wrapper parity (#293-#299)
-        if: matrix.version == '1.13'
+        run: julia --project=. -e 'using Pkg; Pkg.instantiate()'
+
+      - name: Run test suite (${{ matrix.suite }})
         shell: bash
-        run: |
-          julia --project test/tools/check_fastpath_pack.jl
-          julia --project test/test_fastpath.jl
-      - name: Run engine/unit tests (T0/T1/T2)
         env:
-          # T4 E2E subprocess battery runs in the dedicated `e2e` job below; avoid
-          # duplicating 40+ julia subprocesses (and --code-coverage=user overhead) here.
-          FRDC_E2E: "0"
-        shell: bash
+          OPENBLAS_NUM_THREADS: "1"
+          FRDC_TEST_ARGS: ${{ matrix.test_args }}
         run: |
-          if [ "${{ matrix.version }}" = "1.14+opt" ]; then
-            export JULIA_OBJCACHE=0
-          fi
-          if [ "${{ matrix.os }}" = "ubuntu-latest" ] && [ "${{ matrix.version }}" = "1.13" ]; then
-            julia --code-coverage=user --project test/runtests.jl
+          # coverage=true enables --code-coverage=user on Julia 1.13 only; never enabled on 1.14+opt.
+          if [ "${{ matrix.coverage }}" = "true" ] && [ "${{ matrix.version }}" != "1.14+opt" ]; then
+            julia --project=. --check-bounds=yes -e '
+              using Pkg
+              args = String.(split(ENV["FRDC_TEST_ARGS"]))
+              Pkg.test(; coverage=true, julia_args=["--check-bounds=yes"], test_args=args)
+            '
           else
-            julia --project test/runtests.jl
+            julia --project=. --check-bounds=yes -e '
+              using Pkg
+              args = String.(split(ENV["FRDC_TEST_ARGS"]))
+              Pkg.test(; coverage=false, julia_args=["--check-bounds=yes"], test_args=args)
+            '
           fi
+
       - name: Process coverage
-        if: matrix.os == 'ubuntu-latest' && matrix.version == '1.13'
+        if: matrix.coverage == true && matrix.version != '1.14+opt'
         uses: julia-actions/julia-processcoverage@03114f09f119417c3242a9fb6e0b722676aedf38 # v1
         with:
           directories: src
+
       - name: Upload coverage to Codecov
-        if: matrix.os == 'ubuntu-latest' && matrix.version == '1.13'
+        if: matrix.coverage == true && matrix.version != '1.14+opt'
         uses: codecov/codecov-action@0fb7174895f61a3b6b78fc075e0cd60383518dac # v5
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
           files: lcov.info
-          name: engine
+          name: ${{ matrix.suite }}
           fail_ci_if_error: true
 
-  # Contract, drift, docs & envelope schema gates (ubuntu / Julia 1.13; split from engine so
-  # both jobs stay well under 45 min even on cold cache)
-  contract-gates:
-    name: Contract & drift gates (Julia 1.13 / ubuntu-latest)
-    runs-on: ubuntu-latest
-    timeout-minutes: 45
-    permissions:
-      actions: write
-      contents: read
-    steps:
-      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
-      - uses: julia-actions/setup-julia@4c0cb0fce8556fdb04a90347310e5db8b1f98fb9 # v2
-        with:
-          version: "1.13"
-          arch: x64
-      - uses: julia-actions/cache@d10a6fd8f31b12404a54613ebad242900567f2b9 # v2
-      - name: Install dependencies
-        shell: bash
-        run: julia --project -e 'using Pkg; Pkg.instantiate()'
-      - name: Mock surface vs real MEMs (TS-3 / F32)
-        run: julia --project test/tools/check_mock_surface.jl
-      - name: Plot coverage drift (vs baseline)
-        run: julia --project test/tools/check_plot_coverage.jl
-      - name: Table-key drift gate (goldens)
-        run: julia --project test/tools/check_table_keys.jl
-      - name: Handle-kind drift gate
-        run: julia --project test/tools/check_handle_kinds.jl
-      - name: Live handle round-trip CI gate (#310)
-        run: julia --project test/tools/check_handle_roundtrips.jl
-      - name: Lossless handler precision gate (#328)
-        run: julia --project test/tools/check_lossless_handlers.jl
-      - name: CI defaults policy gate (68% macro / 90% micro, #334)
-        run: julia --project test/tools/check_ci_defaults.jl
-      - name: Coexisting abbreviations & short-flag uniformity gate (#340)
-        run: julia --project test/tools/check_abbreviations.jl
-      - name: Docs generation --check (P2-6 / C028)
-        run: |
-          julia --project docs/generate_cli_reference.jl --check
-          julia --project docs/lint_docs.jl
-          julia --project docs/capture_examples.jl --check
-      - name: Conformant envelope validation (schema + goldens)
-        run: |
-          pip install --quiet jsonschema
-          python3 test/tools/validate_envelopes.py
-
-  # T3 core — real MEMs sharded into 5 balanced parallel suites (ubuntu every push, Julia 1.13 & 1.14+opt)
-  # Each shard finishes in <35 min even with Julia 1.13 --code-coverage=user (<15 min on 1.14+opt);
-  # Codecov automatically merges all 5 t3-* lcov.info uploads with engine coverage.
-  integration-core:
-    name: Integration T3 (${{ matrix.suite }} / Julia ${{ matrix.version }})
-    runs-on: ubuntu-latest
-    timeout-minutes: 60
-    permissions:
-      actions: write
-      contents: read
-    strategy:
-      fail-fast: false
-      matrix:
-        version: ["1.13", "1.14+opt"]
-        suite: ["core1", "core2", "dsge", "hadsge1", "hadsge2"]
-    steps:
-      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
-      - uses: julia-actions/setup-julia@4c0cb0fce8556fdb04a90347310e5db8b1f98fb9 # v2
-        if: matrix.version != '1.14+opt'
-        with:
-          version: ${{ matrix.version }}
-      - uses: julia-actions/install-juliaup@ac1bed66e8369307bff3d25a4fa3f6b85cdfcfe7 # v3.1.7
-        if: matrix.version == '1.14+opt'
-        with:
-          channel: '1.14+opt'
-      - uses: julia-actions/cache@d10a6fd8f31b12404a54613ebad242900567f2b9 # v2
-      - name: Instantiate integration project
-        run: |
-          julia --project=test/integration -e '
-            using Pkg
-            try Pkg.rm("Friedman") catch end
-            Pkg.develop(path=".")
-            Pkg.instantiate()
-          '
-      - name: Run integration-core (${{ matrix.suite }})
-        env:
-          FRDC_T3_DUMP_ENVELOPES: ${{ runner.temp }}/envelopes
-          FRDC_T3_SUITE: ${{ matrix.suite }}
-        shell: bash
-        run: |
-          if [ "${{ matrix.version }}" = "1.14+opt" ]; then
-            export JULIA_OBJCACHE=0
-            julia --project=test/integration test/integration/runtests.jl
-          else
-            julia --code-coverage=user --project=test/integration test/integration/runtests.jl
-          fi
-      - name: Conformant envelope validation (T3 dump)
-        run: |
-          pip install --quiet jsonschema
-          python3 test/tools/validate_envelopes.py --dump "${{ runner.temp }}/envelopes"
-      - name: Table-key drift gate (T3 dump)
-        run: |
-          julia --project -e 'using Pkg; Pkg.instantiate()'
-          julia --project test/tools/check_table_keys.jl "${{ runner.temp }}/envelopes"
-      - name: Input-schema metaschema check
-        if: matrix.suite == 'core1'
-        run: |
-          julia --project=test/integration test/tools/dump_input_schemas.jl "${{ runner.temp }}/input_schemas"
-          python3 test/tools/validate_envelopes.py --input-schemas "${{ runner.temp }}/input_schemas"
-      - name: Process coverage
-        if: matrix.version == '1.13'
-        uses: julia-actions/julia-processcoverage@03114f09f119417c3242a9fb6e0b722676aedf38 # v1
-        with:
-          directories: src
-      - name: Upload coverage to Codecov
-        if: matrix.version == '1.13'
-        uses: codecov/codecov-action@0fb7174895f61a3b6b78fc075e0cd60383518dac # v5
-        with:
-          token: ${{ secrets.CODECOV_TOKEN }}
-          files: lcov.info
-          name: t3-${{ matrix.suite }}
-          fail_ci_if_error: true
-
-  # T4 E2E — subprocess battery on PRs (+ push) across Julia 1.13 & 1.14+opt
-  e2e:
-    name: E2E subprocess (T4 / Julia ${{ matrix.version }})
-    runs-on: ubuntu-latest
-    timeout-minutes: 40
-    permissions:
-      actions: write
-      contents: read
-    if: github.event_name == 'pull_request' || github.event_name == 'push' || github.event_name == 'workflow_dispatch'
-    strategy:
-      fail-fast: false
-      matrix:
-        version: ["1.13", "1.14+opt"]
-    steps:
-      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
-      - uses: julia-actions/setup-julia@4c0cb0fce8556fdb04a90347310e5db8b1f98fb9 # v2
-        if: matrix.version != '1.14+opt'
-        with:
-          version: ${{ matrix.version }}
-      - uses: julia-actions/install-juliaup@ac1bed66e8369307bff3d25a4fa3f6b85cdfcfe7 # v3.1.7
-        if: matrix.version == '1.14+opt'
-        with:
-          channel: '1.14+opt'
-      - uses: julia-actions/cache@d10a6fd8f31b12404a54613ebad242900567f2b9 # v2
-      - name: Install dependencies
-        run: julia --project -e 'using Pkg; Pkg.instantiate()'
-      - name: Run T4 E2E battery
-        env:
-          FRDC_E2E: "1"
-          CI: "1"
-        run: julia --project test/test_e2e.jl
-
-  # Multi-thread solver conflict matrix (JULIA_NUM_THREADS=4 OPENBLAS_NUM_THREADS=1) + daemon chaos (#357, #358, #359)
-  multithread-conflicts:
-    name: Multithread solver conflicts & daemon (${{ matrix.os }} / Julia 1.13)
+  concurrency-chaos:
+    name: Concurrency & chaos (${{ matrix.os }} / Julia 1.13)
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 45
+    timeout-minutes: 60
     permissions:
       actions: write
       contents: read
@@ -260,52 +224,90 @@ jobs:
         os: [ubuntu-latest, windows-latest]
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+
       - uses: julia-actions/setup-julia@4c0cb0fce8556fdb04a90347310e5db8b1f98fb9 # v2
         with:
           version: "1.13"
           arch: x64
-      - uses: julia-actions/cache@d10a6fd8f31b12404a54613ebad242900567f2b9 # v2
-      - name: Instantiate integration project
-        shell: bash
-        run: |
-          julia --project=test/integration -e '
-            using Pkg
-            try Pkg.rm("Friedman") catch end
-            Pkg.develop(path=".")
-            Pkg.instantiate()
-          '
-      - name: Run multi-thread solver conflict matrix (4T / OPENBLAS=1)
-        env:
-          JULIA_NUM_THREADS: "4"
-          OPENBLAS_NUM_THREADS: "1"
-        shell: bash
-        run: julia --project=test/integration test/integration/test_multithread_conflicts.jl
-      - name: Run multi-agent daemon chaos suite (POSIX)
-        if: runner.os != 'Windows'
-        shell: bash
-        run: |
-          julia --project -e 'using Pkg; Pkg.instantiate()'
-          julia --project test/test_daemon_chaos.jl
 
-  # Upstream early-warning radar: latest Julia + MEMs dev. Allowed to fail.
-  canary:
-    name: Canary — Julia latest + MEMs dev
+      - uses: julia-actions/cache@d10a6fd8f31b12404a54613ebad242900567f2b9 # v2
+
+      - name: Install dependencies
+        shell: bash
+        run: julia --project=. -e 'using Pkg; Pkg.instantiate()'
+
+      - name: Run concurrency & chaos suite
+        shell: bash
+        env:
+          OPENBLAS_NUM_THREADS: "1"
+        run: |
+          # Collect coverage on Ubuntu only; Windows runs without --code-coverage=user to avoid 2-3x JIT/runtime overhead.
+          if [ "${{ matrix.os }}" = "ubuntu-latest" ]; then
+            julia --project=. --check-bounds=yes -e '
+              using Pkg
+              Pkg.test(; coverage=true, julia_args=["--check-bounds=yes"], test_args=["--concurrency", "--jobs=1", "--worker-threads=4"])
+            '
+          else
+            julia --project=. --check-bounds=yes -e '
+              using Pkg
+              Pkg.test(; coverage=false, julia_args=["--check-bounds=yes"], test_args=["--concurrency", "--jobs=1", "--worker-threads=4"])
+            '
+          fi
+
+      - name: Process coverage
+        if: matrix.os == 'ubuntu-latest'
+        uses: julia-actions/julia-processcoverage@03114f09f119417c3242a9fb6e0b722676aedf38 # v1
+        with:
+          directories: src
+
+      - name: Upload coverage to Codecov
+        if: matrix.os == 'ubuntu-latest'
+        uses: codecov/codecov-action@0fb7174895f61a3b6b78fc075e0cd60383518dac # v5
+        with:
+          token: ${{ secrets.CODECOV_TOKEN }}
+          files: lcov.info
+          name: concurrency-chaos-${{ matrix.os }}
+          fail_ci_if_error: true
+
+  docs-check:
+    name: Docs lint & strict build (Julia 1.13 / ubuntu-latest)
     runs-on: ubuntu-latest
-    continue-on-error: true
-    timeout-minutes: 60
+    timeout-minutes: 30
+    permissions:
+      actions: write
+      contents: read
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+
       - uses: julia-actions/setup-julia@4c0cb0fce8556fdb04a90347310e5db8b1f98fb9 # v2
         with:
-          version: "1"
+          version: "1.13"
+          arch: x64
+
       - uses: julia-actions/cache@d10a6fd8f31b12404a54613ebad242900567f2b9 # v2
-      - name: Install dependencies (MEMs dev)
+
+      - name: Install dependencies
+        shell: bash
         run: |
-          julia --project -e '
-            using Pkg
-            Pkg.rm("MacroEconometricModels")
-            Pkg.add(url="https://github.com/FriedmanJP/MacroEconometricModels.jl.git", rev="dev")
-            Pkg.instantiate()
-          '
-      - name: Run tests
-        run: julia --project test/runtests.jl
+          julia --project=. -e 'using Pkg; Pkg.instantiate()'
+          julia --project=docs -e 'using Pkg; Pkg.instantiate()'
+
+      - name: Lint documentation (pre-build)
+        shell: bash
+        run: julia --project=. docs/lint_docs.jl
+
+      - name: Build documentation (strict)
+        shell: bash
+        env:
+          FRDC_DOCS_NO_DEPLOY: "1"
+        run: julia --project=docs docs/make.jl
+
+      - name: Lint built documentation (post-build)
+        shell: bash
+        run: julia --project=. docs/lint_docs.jl --check-build
+
+      - name: Run doc recipe smoke and closed-book agent eval
+        shell: bash
+        env:
+          OPENBLAS_NUM_THREADS: "1"
+        run: julia --startup-file=no --project=. docs/eval/run_doc_eval.jl

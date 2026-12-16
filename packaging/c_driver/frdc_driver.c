@@ -2,17 +2,26 @@
 // Derived from PackageCompiler.jl's src/embedding_wrapper.c (MIT License,
 // Copyright (c) 2018-2026 Kristoffer Carlsson and contributors).
 //
-// Modifications for Friedman-cli ([PERF-W2] #356):
+// Friedman-cli modifications:
+// Copyright (C) 2025-2026 Wookyung Chung <chung@friedman.jp>
+// Licensed under GPL-3.0-only. See LICENSE for details.
+//
+// Runtime initialization performed prior to jl_init():
+//   - Configures JULIA_NUM_THREADS (<T_def>,<T_int>, defaulting to 2 :interactive
+//     threads for the responsive daemon control plane), JULIA_NUM_GC_THREADS,
+//     JULIA_HEAP_SIZE_HINT (host/cgroup-aware), OPENBLAS_NUM_THREADS=1, and
+//     MEM_QZ_MAX_THREADS (Apple Silicon P-cores) unless explicitly overridden
+//     or managed externally via FRDC_OVERWATCH_MANAGED.
+//   - Resolves bundled MacroEconometricModels data and asset directories
+//     (MEMS_DATA_DIR / MEMS_ASSETS_DIR) when present under <root>/share/mems/.
 //   - Resolves a version+build-stamp-keyed per-user writable local cache dir
 //     (overridable via FRDC_CACHE_DIR) and validates recursive mkdir, local
 //     filesystem (rejecting NFS/SMB/CIFS/FUSE/network drives), and an actual
 //     write probe before enabling JULIA_OBJCACHE=1 and prepending the cache
 //     dir ahead of JULIA_DEPOT_PATH.
 //   - Respects FRDC_OBJCACHE=0 and JULIA_OBJCACHE=0 opt-outs with zero disk
-//     writes.
-//   - Fails open silently to JULIA_OBJCACHE=0 with ZERO stderr on any
-//     read-only, MSIX, sandboxed, network-FS, or unset-HOME environment.
-//   - Best-effort prunes stale `objcache-*` directories from older builds.
+//     writes, failing open silently on read-only, sandboxed, or network-FS
+//     environments, and best-effort pruning stale `objcache-*` directories.
 
 #ifdef __APPLE__
 #ifndef _DARWIN_C_SOURCE
@@ -104,6 +113,25 @@ static int drv_env_is_disabled(const char *val) {
     }
     low[i] = '\0';
     return (strcmp(low, "false") == 0 || strcmp(low, "off") == 0 || strcmp(low, "no") == 0);
+}
+
+static int drv_env_is_truthy(const char *val) {
+    if (!val || val[0] == '\0') return 0;
+    while (*val == ' ' || *val == '\t' || *val == '\r' || *val == '\n') val++;
+    size_t len = strlen(val);
+    while (len > 0 && (val[len - 1] == ' ' || val[len - 1] == '\t' ||
+                       val[len - 1] == '\r' || val[len - 1] == '\n')) {
+        len--;
+    }
+    if (len == 0) return 0;
+    if (len == 1 && val[0] == '1') return 1;
+    char low[16];
+    if (len >= sizeof(low)) return 0;
+    for (size_t i = 0; i < len; i++) {
+        low[i] = (char)tolower((unsigned char)val[i]);
+    }
+    low[len] = '\0';
+    return (strcmp(low, "true") == 0 || strcmp(low, "yes") == 0 || strcmp(low, "on") == 0);
 }
 
 static uint32_t drv_rd_u32_le(const uint8_t *p) {
@@ -518,7 +546,7 @@ static int drv_setup_objcache(const char *root_dir, char *cache_dir_out, size_t 
     return 1;
 }
 
-// Container- and P-core-aware `auto` thread budget: min(physical/P-cores, cgroup quota, 4) ([PERF-W4] #358).
+// Container- and P-core-aware `auto` thread budget: min(physical/P-cores, cgroup quota, 4).
 static int drv_detect_auto_threads(void) {
     int cores = 1;
 #ifdef _WIN32
@@ -605,10 +633,94 @@ static int drv_detect_auto_threads(void) {
     return cores;
 }
 
-static int drv_parse_threads_val(const char *raw, int *out_n) {
-    if (!raw) return -1;
-    while (*raw == ' ' || *raw == '\t' || *raw == '\r' || *raw == '\n') raw++;
-    size_t len = strlen(raw);
+// Detect available host/cgroup RAM in MiB (returns 0 if unavailable).
+static uint64_t drv_detect_ram_mb(void) {
+    uint64_t ram_mb = 0;
+#ifdef _WIN32
+    MEMORYSTATUSEX ms;
+    memset(&ms, 0, sizeof(ms));
+    ms.dwLength = sizeof(ms);
+    if (GlobalMemoryStatusEx(&ms) && ms.ullTotalPhys > 0) {
+        ram_mb = (uint64_t)(ms.ullTotalPhys / (1024ULL * 1024ULL));
+    }
+#elif defined(__APPLE__)
+    uint64_t memsize = 0;
+    size_t sz = sizeof(memsize);
+    if (sysctlbyname("hw.memsize", &memsize, &sz, NULL, 0) == 0 && memsize > 0) {
+        ram_mb = memsize / (1024ULL * 1024ULL);
+    }
+#elif defined(__linux__)
+    FILE *fm = fopen("/proc/meminfo", "r");
+    if (fm) {
+        char line[256];
+        while (fgets(line, sizeof(line), fm) != NULL) {
+            if (strncmp(line, "MemTotal:", 9) == 0) {
+                unsigned long long kb = 0;
+                if (sscanf(line + 9, "%llu", &kb) == 1 && kb > 0) {
+                    ram_mb = (uint64_t)(kb / 1024ULL);
+                }
+                break;
+            }
+        }
+        fclose(fm);
+    }
+    if (ram_mb == 0) {
+        long pages = sysconf(_SC_PHYS_PAGES);
+        long psize = sysconf(_SC_PAGESIZE);
+        if (pages > 0 && psize > 0) {
+            ram_mb = ((uint64_t)pages * (uint64_t)psize) / (1024ULL * 1024ULL);
+        }
+    }
+    FILE *fcg = fopen("/sys/fs/cgroup/memory.max", "r");
+    if (fcg) {
+        char mbuf[64];
+        if (fscanf(fcg, "%63s", mbuf) == 1 && strcmp(mbuf, "max") != 0) {
+            char *endp = NULL;
+            unsigned long long bytes = strtoull(mbuf, &endp, 10);
+            if (endp && *endp == '\0' && bytes > 0) {
+                uint64_t cg_mb = (uint64_t)(bytes / (1024ULL * 1024ULL));
+                if (cg_mb > 0 && (ram_mb == 0 || cg_mb < ram_mb)) {
+                    ram_mb = cg_mb;
+                }
+            }
+        }
+        fclose(fcg);
+    } else {
+        FILE *fcg1 = fopen("/sys/fs/cgroup/memory/memory.limit_in_bytes", "r");
+        if (fcg1) {
+            char mbuf[64];
+            if (fscanf(fcg1, "%63s", mbuf) == 1) {
+                char *endp = NULL;
+                unsigned long long bytes = strtoull(mbuf, &endp, 10);
+                if (endp && *endp == '\0' && bytes > 0) {
+                    uint64_t cg_mb = (uint64_t)(bytes / (1024ULL * 1024ULL));
+                    if (cg_mb > 0 && (ram_mb == 0 || cg_mb < ram_mb)) {
+                        ram_mb = cg_mb;
+                    }
+                }
+            }
+            fclose(fcg1);
+        }
+    }
+#else
+#ifdef _SC_PHYS_PAGES
+    {
+        long pages = sysconf(_SC_PHYS_PAGES);
+        long psize = sysconf(_SC_PAGESIZE);
+        if (pages > 0 && psize > 0) {
+            ram_mb = ((uint64_t)pages * (uint64_t)psize) / (1024ULL * 1024ULL);
+        }
+    }
+#endif
+#endif
+    return ram_mb;
+}
+
+static int drv_parse_thread_atom(const char *raw, size_t len, int allow_zero, int auto_val, int *out_n) {
+    while (len > 0 && (*raw == ' ' || *raw == '\t' || *raw == '\r' || *raw == '\n')) {
+        raw++;
+        len--;
+    }
     while (len > 0 && (raw[len - 1] == ' ' || raw[len - 1] == '\t' ||
                        raw[len - 1] == '\r' || raw[len - 1] == '\n')) {
         len--;
@@ -619,7 +731,7 @@ static int drv_parse_threads_val(const char *raw, int *out_n) {
         tolower((unsigned char)raw[1]) == 'u' &&
         tolower((unsigned char)raw[2]) == 't' &&
         tolower((unsigned char)raw[3]) == 'o') {
-        *out_n = drv_detect_auto_threads();
+        *out_n = auto_val;
         return 0;
     }
     int val = 0;
@@ -628,14 +740,54 @@ static int drv_parse_threads_val(const char *raw, int *out_n) {
         val = val * 10 + (raw[i] - '0');
         if (val > 1024) return -1;
     }
-    if (val < 1) return -1;
+    if (allow_zero ? (val < 0) : (val < 1)) return -1;
     *out_n = val;
     return 0;
 }
 
-// Parse --threads / FRDC_THREADS / JULIA_NUM_THREADS BEFORE jl_init() ([PERF-W4] #358).
-// Invalid values are left untouched so Julia's _extract_global_flags! emits schema-valid usage/bad-threads (exit 2).
+static int drv_parse_threads_spec(const char *raw, int *out_def, int *out_int, int *has_explicit_int) {
+    if (!raw) return -1;
+    const char *comma = strchr(raw, ',');
+    if (!comma) {
+        int d = 0;
+        if (drv_parse_thread_atom(raw, strlen(raw), 0, drv_detect_auto_threads(), &d) != 0) {
+            return -1;
+        }
+        *out_def = d;
+        *out_int = 2;
+        if (has_explicit_int) *has_explicit_int = 0;
+        return 0;
+    }
+    if (strchr(comma + 1, ',') != NULL) return -1;
+    int d = 0;
+    int inter = 0;
+    if (drv_parse_thread_atom(raw, (size_t)(comma - raw), 0, drv_detect_auto_threads(), &d) != 0) {
+        return -1;
+    }
+    if (drv_parse_thread_atom(comma + 1, strlen(comma + 1), 1, 1, &inter) != 0) {
+        return -1;
+    }
+    *out_def = d;
+    *out_int = inter;
+    if (has_explicit_int) *has_explicit_int = 1;
+    return 0;
+}
+
+// Parse --threads / FRDC_THREADS / JULIA_NUM_THREADS BEFORE jl_init().
+// Configures JULIA_NUM_THREADS (<T_def>,<T_int>), JULIA_NUM_GC_THREADS,
+// JULIA_HEAP_SIZE_HINT, OPENBLAS_NUM_THREADS=1, and Apple Silicon
+// MEM_QZ_MAX_THREADS strictly via environment variables unless bypassed
+// by FRDC_OVERWATCH_MANAGED or explicitly overridden by the caller.
 static void drv_setup_threads(int argc, char **argv) {
+    if (drv_env_is_truthy(getenv("FRDC_OVERWATCH_MANAGED"))) {
+        return;
+    }
+
+    const char *ob = getenv("OPENBLAS_NUM_THREADS");
+    if (!ob || ob[0] == '\0') {
+        drv_set_env("OPENBLAS_NUM_THREADS", "1");
+    }
+
     const char *cli_val = NULL;
     int cli_bad = 0;
     for (int i = 1; i < argc; i++) {
@@ -651,42 +803,127 @@ static void drv_setup_threads(int argc, char **argv) {
         }
     }
 
-    int effective = 1;
-    int set_julia_env = 0;
+    int effective = drv_detect_auto_threads();
+    int interactive = 2;
+    int set_julia_threads = 1;
+
     if (!cli_bad && cli_val != NULL) {
-        if (drv_parse_threads_val(cli_val, &effective) == 0) {
-            set_julia_env = 1;
-        } else {
-            return;
+        if (drv_parse_threads_spec(cli_val, &effective, &interactive, NULL) != 0) {
+            set_julia_threads = 0;
         }
     } else if (!cli_bad) {
         const char *env_frdc = getenv("FRDC_THREADS");
         if (env_frdc && env_frdc[0] != '\0') {
-            if (drv_parse_threads_val(env_frdc, &effective) == 0) {
-                set_julia_env = 1;
-            } else {
-                return;
+            if (drv_parse_threads_spec(env_frdc, &effective, &interactive, NULL) != 0) {
+                set_julia_threads = 0;
             }
         } else {
             const char *env_jl = getenv("JULIA_NUM_THREADS");
             if (env_jl && env_jl[0] != '\0') {
-                int tmp = 1;
-                if (drv_parse_threads_val(env_jl, &tmp) == 0) {
-                    effective = tmp;
+                int has_explicit_int = 0;
+                if (drv_parse_threads_spec(env_jl, &effective, &interactive, &has_explicit_int) == 0) {
+                    if (has_explicit_int) {
+                        // Caller explicitly configured default+interactive threadpools.
+                        set_julia_threads = 0;
+                    }
+                } else {
+                    set_julia_threads = 0;
                 }
             }
         }
+    } else {
+        set_julia_threads = 0;
     }
 
-    if (set_julia_env) {
+    if (effective < 1) effective = 1;
+    if (interactive < 0) interactive = 0;
+    if (set_julia_threads) {
         char nbuf[32];
-        snprintf(nbuf, sizeof(nbuf), "%d", effective);
+        snprintf(nbuf, sizeof(nbuf), "%d,%d", effective, interactive);
         drv_set_env("JULIA_NUM_THREADS", nbuf);
     }
-    if (effective > 1) {
-        const char *ob = getenv("OPENBLAS_NUM_THREADS");
-        if (!ob || ob[0] == '\0') {
-            drv_set_env("OPENBLAS_NUM_THREADS", "1");
+
+    const char *gc_env = getenv("JULIA_NUM_GC_THREADS");
+    if (!gc_env || gc_env[0] == '\0') {
+        int m_mark = (effective + 1) / 2;
+        if (m_mark < 1) m_mark = 1;
+        if (m_mark > 4) m_mark = 4;
+        char gbuf[32];
+        snprintf(gbuf, sizeof(gbuf), "%d,0", m_mark);
+        drv_set_env("JULIA_NUM_GC_THREADS", gbuf);
+    }
+
+    const char *heap_env = getenv("JULIA_HEAP_SIZE_HINT");
+    if (!heap_env || heap_env[0] == '\0') {
+        uint64_t ram_mb = drv_detect_ram_mb();
+        if (ram_mb > 0) {
+            uint64_t hint_mb = (ram_mb > 22756ULL) ? 8192ULL : ((ram_mb * 36ULL) / 100ULL);
+            if (hint_mb < 768ULL) hint_mb = 768ULL;
+            if (hint_mb > 8192ULL) hint_mb = 8192ULL;
+            char hbuf[32];
+            snprintf(hbuf, sizeof(hbuf), "%lluM", (unsigned long long)hint_mb);
+            drv_set_env("JULIA_HEAP_SIZE_HINT", hbuf);
+        }
+    }
+
+#ifdef __APPLE__
+    const char *qz_env = getenv("MEM_QZ_MAX_THREADS");
+    if (!qz_env || qz_env[0] == '\0') {
+        int pcores = 0;
+        size_t sz = sizeof(pcores);
+        if (sysctlbyname("hw.perflevel0.physicalcpu", &pcores, &sz, NULL, 0) == 0) {
+            if (pcores < 1) pcores = 1;
+            char qbuf[32];
+            snprintf(qbuf, sizeof(qbuf), "%d", pcores);
+            drv_set_env("MEM_QZ_MAX_THREADS", qbuf);
+        }
+    }
+#endif
+}
+
+static int drv_is_dir(const char *path) {
+    if (!path || path[0] == '\0') return 0;
+#ifdef _WIN32
+    wchar_t wpath[FRDC_DRV_PATH_MAX];
+    if (MultiByteToWideChar(CP_UTF8, 0, path, -1, wpath, FRDC_DRV_PATH_MAX) <= 0) {
+        return 0;
+    }
+    DWORD attrs = GetFileAttributesW(wpath);
+    return (attrs != INVALID_FILE_ATTRIBUTES && (attrs & FILE_ATTRIBUTE_DIRECTORY)) ? 1 : 0;
+#else
+    struct stat st;
+    memset(&st, 0, sizeof(st));
+    return (stat(path, &st) == 0 && S_ISDIR(st.st_mode)) ? 1 : 0;
+#endif
+}
+
+// Point MacroEconometricModels at bundled data/assets directories when present
+// under <root>/share/mems/{data,assets} and not overridden by caller environment.
+static void drv_setup_mems_assets(const char *root_dir) {
+    if (!root_dir || root_dir[0] == '\0') return;
+    char pbuf[FRDC_DRV_PATH_MAX];
+
+    const char *cur_data = getenv("MEMS_DATA_DIR");
+    if (!cur_data || cur_data[0] == '\0') {
+#ifdef _WIN32
+        int n = snprintf(pbuf, sizeof(pbuf), "%s\\share\\mems\\data", root_dir);
+#else
+        int n = snprintf(pbuf, sizeof(pbuf), "%s/share/mems/data", root_dir);
+#endif
+        if (n > 0 && (size_t)n < sizeof(pbuf) && drv_is_dir(pbuf)) {
+            drv_set_env("MEMS_DATA_DIR", pbuf);
+        }
+    }
+
+    const char *cur_assets = getenv("MEMS_ASSETS_DIR");
+    if (!cur_assets || cur_assets[0] == '\0') {
+#ifdef _WIN32
+        int n = snprintf(pbuf, sizeof(pbuf), "%s\\share\\mems\\assets", root_dir);
+#else
+        int n = snprintf(pbuf, sizeof(pbuf), "%s/share/mems/assets", root_dir);
+#endif
+        if (n > 0 && (size_t)n < sizeof(pbuf) && drv_is_dir(pbuf)) {
+            drv_set_env("MEMS_ASSETS_DIR", pbuf);
         }
     }
 }
@@ -803,7 +1040,7 @@ int main(int argc, char *argv[]) {
         return 1;
     }
 
-    // Configure JULIA_NUM_THREADS / OPENBLAS_NUM_THREADS before jl_init() (#358)
+    // Configure JULIA_NUM_THREADS (<T>,2) and OPENBLAS_NUM_THREADS=1 before jl_init()
     drv_setup_threads(program_argc, argv);
 
     // Resolve safe per-user writable local objcache dir before configuring DEPOT_PATH
@@ -811,6 +1048,9 @@ int main(int argc, char *argv[]) {
     char objcache_dir[FRDC_DRV_PATH_MAX];
     objcache_dir[0] = '\0';
     drv_setup_objcache(root_dir, objcache_dir, sizeof(objcache_dir));
+
+    // Configure bundled MacroEconometricModels data and asset directories
+    drv_setup_mems_assets(root_dir);
 
     // Set up LOAD_PATH and DEPOT_PATH (prepending objcache_dir when enabled)
     set_depot_load_path(root_dir, objcache_dir);

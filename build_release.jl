@@ -1,105 +1,631 @@
-# build_release.jl — Cross-platform standalone app build for CI releases
-# Run: julia build_release.jl
+# Friedman-cli
+# Copyright (C) 2025-2026 Wookyung Chung <chung@friedman.jp>
 #
-# Produces: build/frdc/ with native bin/frdc(.exe), private libjulia,
-# stdlib libs, bundled JLL artifacts under share/julia/artifacts/, and compressed
-# sysimage under lib/julia/sys.{so,dll,dylib} (zero runtime Julia dependency).
+# This file is part of Friedman-cli.
+# Licensed under GPL-3.0-only. See LICENSE for details.
+
+# Cross-platform standalone release builder for Friedman-cli (frdc) v2.0.0.
 #
-# This script:
-# 1. Creates a temporary build environment from source Project.toml (and seeds
-#    Manifest.toml when its major.minor matches the active Julia version)
-# 2. Builds a standalone application via PackageCompiler.create_app()
-# 3. Does NOT modify the source Project.toml or root Manifest.toml
+# Supported release targets:
+#   - Linux x86_64
+#   - Linux ARM64
+#   - Windows x86_64 (+ MSIX via packaging/msix/pack_msix.ps1)
 #
-# Bundled-dependency set = the resolved Manifest.
-#   * With MacroEconometricModels >= 1.1.1, MadNLP (MIT) + NLPModels (MPL-2.0)
-#     replace Ipopt/MUMPS_seq_jll as the built-in GPL-3.0-compatible NLP solver;
-#     Ipopt / PATHSolver / XLSX / ZipFile stay weakdeps and are not bundled.
-#   * include_transitive_dependencies=false + include_lazy_artifacts=false keep
-#     unused lazy artifacts (MKL_jll, oneTBB_jll, IntelOpenMP_jll) out of the
-#     app bundle while bundling all required JLL artifacts.
+# Produces build/frdc/ with:
+#   - bin/frdc(.exe): pure C99 thin wrapper (fast-path CLI, schema, MCP proxy, daemon IPC)
+#   - bin/frdc-engine(.exe): PackageCompiler standalone app with frdc_driver.c
+#   - lib/julia/sys.{so,dll,dylib}: compressed sysimage
+#   - share/frdc/cli_cache.bin: deterministic FRDCACHE v3 metadata pack
+#   - share/mems/{data,assets}: relocated MacroEconometricModels datasets, tables, D3.js & DejaVuSans fonts
+#   - LICENSE, SOURCE_OFFER.txt, share/licenses/*: GPL-3.0-only SBOM & notices
 #
-# Julia 1.14 runtime depot behavior ([PERF-W2] #356):
-#   * Standalone binaries compile with packaging/c_driver/frdc_driver.c,
-#     which resolves a version+build-stamp-keyed per-user local cache dir
-#     (verifying mkdir + local-FS + write probe) to enable JULIA_OBJCACHE=1
-#     safely, and silently falls back to JULIA_OBJCACHE=0 with zero stderr on
-#     read-only install roots (WindowsApps MSIX, /opt, chmod 555 depots, NFS)
-#     or when FRDC_OBJCACHE=0 / JULIA_OBJCACHE=0 is set.
-#
-# Deterministic CPU-independent MKL exclusion:
-#   * LinearSolve.jl defaults `LoadMKL_JLL` to `!occursin("EPYC", cpu_model)`
-#     on x86_64, which would bake `using MKL_jll` into builds compiled on Intel
-#     hosts (triggering ~200 MB lazy-artifact downloads at runtime). Adding
-#     LinearSolve to build_env/Project.toml [deps] with LocalPreferences.toml
-#     `LoadMKL_JLL = false` (and FFTW `provider = "fftw"`) guarantees portable,
-#     zero-MKL standalone bundles on both Intel and AMD x86_64 hosts.
+# Also stages flat release attachments in build/ and executes a relocated
+# EMPTY_DEPOT offline smoke test verifying bundled datasets, references.toml
+# citations, and .svg/.png/.pdf/.html plotting.
 
 using Pkg
+using TOML
 
 const _PROJECT_DIR = @__DIR__
+const _BUILD_DIR = joinpath(_PROJECT_DIR, "build")
 const _BUILD_PROJECT_DIR = joinpath(_PROJECT_DIR, "build_env")
-const _APP_DIR = joinpath(_PROJECT_DIR, "build", "frdc")
+const _APP_DIR = joinpath(_BUILD_DIR, "frdc")
 const _C_DRIVER_PROGRAM = joinpath(_PROJECT_DIR, "packaging", "c_driver", "frdc_driver.c")
-const _THIN_WRAPPER_DIR = joinpath(_PROJECT_DIR, "packaging", "thin_wrapper")
-const _THIN_WRAPPER_SRC = joinpath(_THIN_WRAPPER_DIR, "frdc_thin.c")
-const _PACK_GEN_SCRIPT     = joinpath(_PROJECT_DIR, "tools", "gen_fastpath_pack.jl")
-const _LIC_BUNDLE_SCRIPT   = joinpath(_PROJECT_DIR, "tools", "gen_license_bundle.jl")
-const _LINEARSOLVE_UUID    = Base.UUID("7ed4a6bd-45f5-4d41-b270-4a48e9bafcae")
-const _FFTW_UUID           = Base.UUID("7a1cc6ca-52ef-59f5-83cd-3a7055c09341")
+const _PACK_GEN_SCRIPT = joinpath(_PROJECT_DIR, "tools", "gen_fastpath_pack.jl")
+const _WRAPPER_BUILD_SCRIPT = joinpath(_PROJECT_DIR, "tools", "build_thin_wrapper.jl")
+const _LIC_BUNDLE_SCRIPT = joinpath(_PROJECT_DIR, "tools", "gen_license_bundle.jl")
+const _FFTW_UUID = Base.UUID("7a1cc6ca-52ef-59f5-83cd-3a7055c09341")
 
-isfile(_C_DRIVER_PROGRAM)  || error("Missing standalone C driver: $(_C_DRIVER_PROGRAM)")
-isfile(_THIN_WRAPPER_SRC)  || error("Missing thin wrapper C source: $(_THIN_WRAPPER_SRC)")
-isfile(_PACK_GEN_SCRIPT)   || error("Missing fastpath pack generator: $(_PACK_GEN_SCRIPT)")
-isfile(_LIC_BUNDLE_SCRIPT) || error("Missing license bundle generator: $(_LIC_BUNDLE_SCRIPT)")
+const _EXPECTED_DATASETS = (
+    "ddcg.toml",
+    "denmark.toml",
+    "fred_md.toml",
+    "fred_qd.toml",
+    "gnp_hamilton.toml",
+    "grunfeld.toml",
+    "mp_shocks.toml",
+    "mpdta.toml",
+    "mroz.toml",
+    "nile.toml",
+    "pwt.toml",
+    "stackloss.toml",
+    "wiot.toml",
+    "critical_values.toml",
+    "references.toml",
+)
 
-# --- Step 1: Create build environment with all deps ---
-println("Setting up build environment...")
-rm(_BUILD_PROJECT_DIR; force=true, recursive=true)
-mkpath(_BUILD_PROJECT_DIR)
+const _FORBIDDEN_MANIFEST_EXACT = Set{String}([
+    "ipopt",
+    "ipopt_jll",
+    "mumps",
+    "mumps_seq_jll",
+    "spral",
+    "spral_jll",
+    "metis",
+    "metis_jll",
+    "asl",
+    "asl_jll",
+    "hsl",
+    "hsl_jll",
+    "pathsolver",
+    "pathsolver_jll",
+    "path_jll",
+    "linear" * "solve",
+])
 
-# Copy source files (executables are generated by create_app — do not copy bin/)
-cp(joinpath(_PROJECT_DIR, "src"), joinpath(_BUILD_PROJECT_DIR, "src"))
-# schema/ is read at PRECOMPILE time (W5/#140: envelope-v1.json baked into the
-# `friedman schema` contract const via include_dependency) — without it the
-# build_env precompile fails "No such file or directory".
-cp(joinpath(_PROJECT_DIR, "schema"), joinpath(_BUILD_PROJECT_DIR, "schema"))
-if isdir(joinpath(_PROJECT_DIR, "completions"))
-    cp(joinpath(_PROJECT_DIR, "completions"), joinpath(_BUILD_PROJECT_DIR, "completions"))
+const _FORBIDDEN_MANIFEST_SUBSTRINGS = (
+    "ipopt",
+    "mumps",
+    "spral",
+    "metis",
+    "pathsolver",
+)
+
+const _FORBIDDEN_ARTIFACT_TOKENS = (
+    "libmkl",
+    "mkl_",
+    "libiomp",
+    "intelopenmp",
+    "libtbb",
+    "onetbb",
+    "ipopt",
+    "mumps",
+    "spral",
+    "metis",
+    "libasl",
+    "asl_",
+    "libhsl",
+    "hsl_",
+    "pathsolver",
+    "libpath",
+)
+
+for req_file in (_C_DRIVER_PROGRAM, _PACK_GEN_SCRIPT, _WRAPPER_BUILD_SCRIPT, _LIC_BUNDLE_SCRIPT)
+    isfile(req_file) || error("Missing required build file: $(req_file)")
 end
 
-# Read original Project.toml. Friedman declares no weakdeps/extensions of its own;
-# these deletes are defensive so a future weak dep never forces an extension into
-# the build. Add LinearSolve to temporary build_env [deps] solely so Julia's
-# Preferences system binds [LinearSolve] LoadMKL_JLL = false in LocalPreferences.toml
-# (Base.get_preferences only resolves direct project deps).
-const _ORIGINAL_TOML = Pkg.TOML.parsefile(joinpath(_PROJECT_DIR, "Project.toml"))
+function _parse_cmd_env(cmd::Cmd)::Dict{String,String}
+    out = Dict{String,String}()
+    cmd.env === nothing && return out
+    for entry in cmd.env
+        idx = findfirst('=', entry)
+        idx === nothing && continue
+        out[entry[1:(idx - 1)]] = entry[(idx + 1):end]
+    end
+    return out
+end
+
+function _resolve_mems_pkgdir(manifest_path::String)::String
+    found = Base.find_package("MacroEconometricModels")
+    if found !== nothing && isfile(found)
+        root = normpath(joinpath(dirname(found), ".."))
+        isdir(joinpath(root, "data")) && return root
+    end
+    manifest = TOML.parsefile(manifest_path)
+    deps = get(manifest, "deps", Dict{String,Any}())
+    entries = get(deps, "MacroEconometricModels", Any[])
+    for entry in entries
+        tree_sha = get(entry, "git-tree-sha1", nothing)
+        uuid_str = get(entry, "uuid", nothing)
+        (tree_sha === nothing || uuid_str === nothing) && continue
+        slug = Base.version_slug(Base.UUID(String(uuid_str)), Base.SHA1(String(tree_sha)))
+        for depot in DEPOT_PATH
+            cand = joinpath(depot, "packages", "MacroEconometricModels", slug)
+            isdir(joinpath(cand, "data")) && return cand
+        end
+    end
+    error("Could not locate installed MacroEconometricModels package directory")
+end
+
+function _check_manifest_denylist(manifest_path::String)::Nothing
+    isfile(manifest_path) || error("Missing resolved manifest: $(manifest_path)")
+    deps = get(TOML.parsefile(manifest_path), "deps", Dict{String,Any}())
+    for pkg_name in keys(deps)
+        lp = lowercase(String(pkg_name))
+        if (lp in _FORBIDDEN_MANIFEST_EXACT) || any(tok -> occursin(tok, lp), _FORBIDDEN_MANIFEST_SUBSTRINGS)
+            error("Forbidden GPL-incompatible dependency found in $(manifest_path): $(pkg_name)")
+        end
+    end
+    return nothing
+end
+
+function _check_bundled_artifacts_denylist(app_dir::String)::Int
+    art_dir = joinpath(app_dir, "share", "julia", "artifacts")
+    n_art = isdir(art_dir) ? count(p -> isdir(joinpath(art_dir, p)), readdir(art_dir)) : 0
+    for scan_dir in (art_dir, joinpath(app_dir, "lib"))
+        isdir(scan_dir) || continue
+        for (root, _, files) in walkdir(scan_dir)
+            for fn in files
+                lf = lowercase(fn)
+                if any(tok -> occursin(tok, lf), _FORBIDDEN_ARTIFACT_TOKENS)
+                    error("Forbidden GPL-incompatible binary artifact bundled: $(joinpath(root, fn))")
+                end
+            end
+        end
+    end
+    return n_art
+end
+
+function _stage_mems_resources(mems_root::String, app_dir::String)::Nothing
+    src_data = joinpath(mems_root, "data")
+    src_assets = joinpath(mems_root, "src", "plotting", "assets")
+    isdir(src_data) || error("Missing MacroEconometricModels data directory: $(src_data)")
+    isdir(src_assets) || error("Missing MacroEconometricModels plotting assets directory: $(src_assets)")
+
+    dst_data = joinpath(app_dir, "share", "mems", "data")
+    dst_assets = joinpath(app_dir, "share", "mems", "assets")
+    rm(dst_data; force = true, recursive = true)
+    rm(dst_assets; force = true, recursive = true)
+    mkpath(dirname(dst_data))
+    cp(src_data, dst_data; force = true)
+    cp(src_assets, dst_assets; force = true)
+
+    for fn in _EXPECTED_DATASETS
+        p = joinpath(dst_data, fn)
+        (isfile(p) && filesize(p) > 0) || error("Missing staged MacroEconometricModels data file: $(p)")
+    end
+    for rel in ("d3.v7.min.js", joinpath("fonts", "DejaVuSans.ttf"), joinpath("fonts", "DejaVuSans-Bold.ttf"))
+        p = joinpath(dst_assets, rel)
+        (isfile(p) && filesize(p) > 0) || error("Missing staged MacroEconometricModels asset file: $(p)")
+    end
+    println("Staged MacroEconometricModels data ($(length(_EXPECTED_DATASETS)) verified files) and plotting assets.")
+    return nothing
+end
+
+function _write_precompile_script(path::String)::Nothing
+    open(path, "w") do io
+        write(io, """
+        using Friedman
+
+        function _pc_run(args::Vector{String}; stdin_io::Union{Nothing,IO} = nothing)
+            rc, out = Friedman.dispatch(args; stdin_io = stdin_io)
+            rc == 0 || error("Precompile dispatch failed (rc=\$(rc)) for \$(join(args, ' ')): \$(first(out, 400))")
+            return out
+        end
+
+        outdir = mktempdir()
+        try
+            # Metadata, help, and progressive schema discovery
+            _pc_run(["--version"])
+            _pc_run(["--version", "--format", "text"])
+            _pc_run(["--help"])
+            _pc_run(["schema"])
+            _pc_run(["schema", "--pillar", "multivariate"])
+            _pc_run(["schema", "--op", "estimate.multivariate.var"])
+            _pc_run(["schema", "--search", "huggett"])
+
+            # Bundled dataset loading, diagnostics, and JLD2 handle round-trip
+            denmark_jld2 = joinpath(outdir, "denmark.jld2")
+            _pc_run(["data", "example", "--list"])
+            _pc_run(["data", "example", "--dataset", "denmark", "--save", denmark_jld2])
+            _pc_run(["data", "describe", "--handle", denmark_jld2])
+            _pc_run(["data", "diagnose", "--handle", denmark_jld2])
+
+            # Multivariate estimation, post-estimation, reporting, and headless plotting
+            var_jld2 = joinpath(outdir, "var.jld2")
+            irf_jld2 = joinpath(outdir, "irf.jld2")
+            _pc_run(["estimate", "multivariate", "var", "--data", denmark_jld2, "--lags", "2", "--save", var_jld2])
+            _pc_run(["estimate", "multivariate", "var", "--data", denmark_jld2, "--lags", "2", "--format", "text"])
+            _pc_run(["estimate", "multivariate", "var", "--data", denmark_jld2, "--lags", "2", "--format", "csv"])
+            _pc_run(["estimate", "multivariate", "var", "--data", denmark_jld2, "--lags", "2", "--table-layout", "rows"])
+            _pc_run(["irf", "--handle", var_jld2, "--horizons", "8", "--save", irf_jld2])
+            _pc_run(["fevd", "--handle", var_jld2, "--horizons", "8"])
+            _pc_run(["hd", "--handle", var_jld2])
+            _pc_run(["forecast", "run", "--handle", var_jld2, "--horizons", "4"])
+            _pc_run(["predict", "--handle", var_jld2])
+            _pc_run(["residuals", "--handle", var_jld2])
+
+            # Handle inspection, tri-backend reports, citations, and 4-format headless plotting
+            _pc_run(["handle", "info", "--handle", var_jld2])
+            _pc_run(["handle", "manifest", "--handle", var_jld2])
+            _pc_run(["handle", "reproduce", "--handle", var_jld2])
+            _pc_run(["report", "--handle", var_jld2, "--backend", "text"])
+            _pc_run(["report", "--handle", var_jld2, "--backend", "latex"])
+            _pc_run(["report", "--handle", var_jld2, "--backend", "html"])
+            _pc_run(["report", "refs", "--handle", var_jld2, "--format", "bibtex"])
+            _pc_run(["plot", "--handle", irf_jld2, "--out", joinpath(outdir, "irf.svg")])
+            _pc_run(["plot", "--handle", irf_jld2, "--out", joinpath(outdir, "irf.png")])
+            _pc_run(["plot", "--handle", irf_jld2, "--out", joinpath(outdir, "irf.pdf")])
+            _pc_run(["plot", "--handle", irf_jld2, "--out", joinpath(outdir, "irf.html")])
+
+            # Additional high-traffic multivariate, filter, cointegration, and IO paths
+            bvar_jld2 = joinpath(outdir, "bvar.jld2")
+            _pc_run(["--seed", "7", "estimate", "multivariate", "bvar", "--data", denmark_jld2, "--lags", "2", "--n-draws", "20", "--save", bvar_jld2])
+            _pc_run(["--seed", "7", "irf", "--handle", bvar_jld2, "--horizons", "4"])
+            _pc_run(["estimate", "multivariate", "vecm", "--data", denmark_jld2, "--lags", "2"])
+            _pc_run(["estimate", "multivariate", "lp", "--data", denmark_jld2, "--shock", "1", "--horizons", "4"])
+            _pc_run(["filter", "hp", "--data", denmark_jld2])
+            _pc_run(["test", "johansen", "--data", denmark_jld2, "--lags", "2"])
+            wiot_jld2 = joinpath(outdir, "wiot.jld2")
+            _pc_run(["data", "example", "--dataset", "wiot", "--save", wiot_jld2])
+            _pc_run(["io", "leontief", "--handle", wiot_jld2])
+
+            # Structural macro presets and linear solver
+            sw_jld2 = joinpath(outdir, "sw2007.jld2")
+            sw_sol_jld2 = joinpath(outdir, "sw2007_sol.jld2")
+            _pc_run(["structural", "preset", "--list"])
+            _pc_run(["structural", "preset", "--name", "smets_wouters_2007", "--save", sw_jld2])
+            _pc_run(["structural", "compile", "--handle", sw_jld2])
+            _pc_run(["structural", "solve", "--handle", sw_jld2, "--save", sw_sol_jld2])
+
+            # Single-shot parallel JSON DAG execution
+            dag_json = raw\"\"\"
+            {
+              "schema_version": 2,
+              "seed": 42,
+              "on_error": "fail_fast",
+              "nodes": [
+                {"id": "d", "op": "data.example", "params": {"dataset": "denmark"}},
+                {"id": "v", "op": "estimate.multivariate.var", "params": {"data": "\$d", "lags": 2}},
+                {"id": "r_irf", "op": "irf", "params": {"handle": "\$v", "horizons": 6}},
+                {"id": "r_fevd", "op": "fevd", "params": {"handle": "\$v", "horizons": 6}},
+                {"id": "r_rep", "op": "report", "params": {"handle": "\$v", "backend": "text"}}
+              ]
+            }
+            \"\"\"
+            _pc_run(["run", "--spec", dag_json])
+
+            # In-process MCP protocol precompile
+            mcp_in = IOBuffer(
+                "{\\"jsonrpc\\":\\"2.0\\",\\"id\\":1,\\"method\\":\\"initialize\\",\\"params\\":{\\"protocolVersion\\":\\"2024-11-05\\",\\"clientInfo\\":{\\"name\\":\\"precompile\\",\\"version\\":\\"1.0\\"},\\"capabilities\\":{}}}\\n" *
+                "{\\"jsonrpc\\":\\"2.0\\",\\"method\\":\\"notifications/initialized\\"}\\n" *
+                "{\\"jsonrpc\\":\\"2.0\\",\\"id\\":2,\\"method\\":\\"tools/list\\"}\\n",
+            )
+            _pc_run(["serve", "--mcp", "--mode", "all"]; stdin_io = mcp_in)
+        finally
+            rm(outdir; force = true, recursive = true)
+        end
+        """)
+    end
+    return nothing
+end
+
+function _run_captured(
+    exe::String,
+    args::Vector{String};
+    env_pairs::Vector{Pair{String,Union{Nothing,String}}},
+    stdin_str::Union{Nothing,String} = nothing,
+)
+    out_buf = IOBuffer()
+    err_buf = IOBuffer()
+    in_io = stdin_str === nothing ? devnull : IOBuffer(stdin_str)
+    cmd = ignorestatus(`$exe $args`)
+    t0 = time_ns()
+    proc = withenv(env_pairs...) do
+        run(pipeline(cmd; stdin = in_io, stdout = out_buf, stderr = err_buf))
+    end
+    elapsed_ms = (time_ns() - t0) / 1.0e6
+    return (
+        exit_code = proc.exitcode,
+        stdout = String(take!(out_buf)),
+        stderr = String(take!(err_buf)),
+        elapsed_ms = elapsed_ms,
+    )
+end
+
+const _JSON_ESC_MAP = Dict{UInt8,UInt8}(0x22 => 0x22, 0x5c => 0x5c, 0x2f => 0x2f, 0x62 => 0x08, 0x66 => 0x0c, 0x6e => 0x0a, 0x72 => 0x0d, 0x74 => 0x09)
+
+function _json_skip_ws(b::Base.CodeUnits{UInt8,String}, i::Int)::Int
+    while i <= length(b) && (b[i] == 0x20 || b[i] == 0x09 || b[i] == 0x0a || b[i] == 0x0d); i += 1; end
+    return i
+end
+
+function _json_scan_digits(b::Base.CodeUnits{UInt8,String}, i::Int)::Int
+    while i <= length(b) && 0x30 <= b[i] <= 0x39; i += 1; end
+    return i
+end
+
+function _json_hex4(b::Base.CodeUnits{UInt8,String}, i::Int)::UInt32
+    i + 3 <= length(b) || error("Truncated \\u escape in JSON at offset $(i)")
+    s = String(b[i:(i + 3)])
+    all(isxdigit, s) || error("Invalid hex in JSON \\u escape: $(s)")
+    return parse(UInt32, s; base = 16)
+end
+
+function _json_parse_string(b::Base.CodeUnits{UInt8,String}, i::Int)::Tuple{String,Int}
+    n = length(b); (i <= n && b[i] == 0x22) || error("Expected '\"' in JSON at offset $(i)")
+    i += 1; io = IOBuffer()
+    while i <= n
+        c = b[i]
+        c == 0x22 && return (String(take!(io)), i + 1)
+        c < 0x20 && error("Unescaped control byte in JSON string at offset $(i)")
+        if c == 0x5c
+            i += 1; i <= n || error("Unterminated JSON string escape")
+            esc = b[i]
+            if haskey(_JSON_ESC_MAP, esc)
+                write(io, _JSON_ESC_MAP[esc]); i += 1
+            elseif esc == 0x75
+                cp = _json_hex4(b, i + 1); i += 5
+                if 0xd800 <= cp <= 0xdbff
+                    (i + 5 <= n && b[i] == 0x5c && b[i + 1] == 0x75) || error("Missing JSON low surrogate")
+                    lo = _json_hex4(b, i + 2); (0xdc00 <= lo <= 0xdfff) || error("Invalid JSON low surrogate")
+                    cp = 0x10000 + ((cp - 0xd800) << 10) + (lo - 0xdc00); i += 6
+                elseif 0xdc00 <= cp <= 0xdfff
+                    error("Unpaired JSON low surrogate")
+                end
+                write(io, Char(cp))
+            else
+                error("Invalid JSON escape byte at offset $(i)")
+            end
+        else
+            write(io, c); i += 1
+        end
+    end
+    error("Unterminated JSON string")
+end
+
+function _json_parse_number(b::Base.CodeUnits{UInt8,String}, i::Int)::Tuple{Any,Int}
+    n = length(b); s0 = i
+    (i <= n && b[i] == 0x2d) && (i += 1)
+    (i <= n && 0x30 <= b[i] <= 0x39) || error("Invalid JSON number at offset $(s0)")
+    i = b[i] == 0x30 ? i + 1 : _json_scan_digits(b, i)
+    is_flt = (i <= n && b[i] == 0x2e)
+    if is_flt
+        i += 1; (i <= n && 0x30 <= b[i] <= 0x39) || error("Invalid JSON fraction")
+        i = _json_scan_digits(b, i)
+    end
+    if i <= n && (b[i] == 0x65 || b[i] == 0x45)
+        is_flt = true; i += 1
+        (i <= n && (b[i] == 0x2b || b[i] == 0x2d)) && (i += 1)
+        (i <= n && 0x30 <= b[i] <= 0x39) || error("Invalid JSON exponent")
+        i = _json_scan_digits(b, i)
+    end
+    s = String(b[s0:(i - 1)])
+    iv = is_flt ? nothing : tryparse(Int64, s)
+    return (iv === nothing ? parse(Float64, s) : iv, i)
+end
+
+function _json_parse_value(b::Base.CodeUnits{UInt8,String}, i::Int)::Tuple{Any,Int}
+    n = length(b); i = _json_skip_ws(b, i)
+    i <= n || error("Unexpected end of JSON input")
+    c = b[i]
+    if c == 0x7b
+        i = _json_skip_ws(b, i + 1); obj = Dict{String,Any}()
+        (i <= n && b[i] == 0x7d) && return (obj, i + 1)
+        while true
+            k, i = _json_parse_string(b, _json_skip_ws(b, i)); i = _json_skip_ws(b, i)
+            (i <= n && b[i] == 0x3a) || error("Expected ':' in JSON object")
+            v, i = _json_parse_value(b, i + 1); obj[k] = v; i = _json_skip_ws(b, i)
+            i <= n || error("Unterminated JSON object")
+            b[i] == 0x7d && return (obj, i + 1)
+            b[i] == 0x2c || error("Expected ',' or '}' in JSON object")
+            i += 1
+        end
+    elseif c == 0x5b
+        i = _json_skip_ws(b, i + 1); arr = Any[]
+        (i <= n && b[i] == 0x5d) && return (arr, i + 1)
+        while true
+            v, i = _json_parse_value(b, i); push!(arr, v); i = _json_skip_ws(b, i)
+            i <= n || error("Unterminated JSON array")
+            b[i] == 0x5d && return (arr, i + 1)
+            b[i] == 0x2c || error("Expected ',' or ']' in JSON array")
+            i += 1
+        end
+    elseif c == 0x22
+        return _json_parse_string(b, i)
+    elseif c == 0x74 && i + 3 <= n && String(b[i:(i + 3)]) == "true"
+        return (true, i + 4)
+    elseif c == 0x66 && i + 4 <= n && String(b[i:(i + 4)]) == "false"
+        return (false, i + 5)
+    elseif c == 0x6e && i + 3 <= n && String(b[i:(i + 3)]) == "null"
+        return (nothing, i + 4)
+    elseif c == 0x2d || (0x30 <= c <= 0x39)
+        return _json_parse_number(b, i)
+    end
+    error("Unexpected JSON token at offset $(i)")
+end
+
+function _parse_smoke_json(src::AbstractString)
+    b = codeunits(String(src))
+    val, next_i = _json_parse_value(b, 1)
+    _json_skip_ws(b, next_i) > length(b) || error("Trailing content after JSON value")
+    return val
+end
+
+function _verify_relocated_offline_smoke(app_dir::String, expected_version::String)::Nothing
+    println("Running relocated EMPTY_DEPOT offline smoke test...")
+    exe_ext = Sys.iswindows() ? ".exe" : ""
+    smoke_root = mktempdir(; prefix = "frdc_relocated_smoke_")
+    try
+        reloc_dir = joinpath(smoke_root, "bundle")
+        empty_depot = joinpath(smoke_root, "empty_depot")
+        objcache_dir = joinpath(smoke_root, "objcache")
+        work_dir = joinpath(smoke_root, "work")
+        mkpath(empty_depot)
+        mkpath(work_dir)
+        cp(app_dir, reloc_dir; follow_symlinks = false)
+
+        frdc_exe = joinpath(reloc_dir, "bin", "frdc" * exe_ext)
+        isfile(frdc_exe) || error("Relocated frdc binary missing: $(frdc_exe)")
+
+        env_pairs = Pair{String,Union{Nothing,String}}[
+            "JULIA_DEPOT_PATH" => empty_depot,
+            "JULIA_LOAD_PATH" => nothing,
+            "MEMS_DATA_DIR" => nothing,
+            "MEMS_ASSETS_DIR" => nothing,
+            "FRDC_CACHE_DIR" => objcache_dir,
+            "FRDC_NO_AUTOSTART" => "1",
+            "FRDC_DAEMON" => "0",
+        ]
+
+        # 1. frdc --version (< 50 ms after warm-up)
+        w0 = _run_captured(frdc_exe, ["--version"]; env_pairs = env_pairs)
+        w0.exit_code == 0 || error("Smoke --version warm-up failed (rc=$(w0.exit_code)): $(w0.stderr)")
+        ver_times = Float64[]
+        ver_out = ""
+        for _ in 1:3
+            r = _run_captured(frdc_exe, ["--version"]; env_pairs = env_pairs)
+            r.exit_code == 0 || error("Smoke --version failed (rc=$(r.exit_code)): $(r.stderr)")
+            isempty(strip(r.stderr)) || error("Smoke --version emitted unexpected stderr: $(r.stderr)")
+            push!(ver_times, r.elapsed_ms)
+            ver_out = r.stdout
+        end
+        best_ver_ms = minimum(ver_times)
+        occursin("\"status\":\"ok\"", ver_out) || error("Smoke --version missing ok status: $(ver_out)")
+        occursin("\"cli_version\":\"$(expected_version)\"", ver_out) ||
+            error("Smoke --version missing version $(expected_version): $(ver_out)")
+        best_ver_ms < 50.0 || error("Smoke --version exceeded 50 ms budget: $(round(best_ver_ms; digits = 2)) ms")
+        println("  [OK] frdc --version ($(round(best_ver_ms; digits = 2)) ms)")
+
+        # 2. frdc schema --search huggett
+        sr = _run_captured(frdc_exe, ["schema", "--search", "huggett"]; env_pairs = env_pairs)
+        sr.exit_code == 0 || error("Smoke schema --search huggett failed (rc=$(sr.exit_code)): $(sr.stderr)")
+        occursin("\"depth\":\"search\"", sr.stdout) || error("Smoke schema missing search depth: $(sr.stdout)")
+        occursin("\"query\":\"huggett\"", sr.stdout) || error("Smoke schema missing huggett query: $(sr.stdout)")
+        println("  [OK] frdc schema --search huggett ($(round(sr.elapsed_ms; digits = 2)) ms)")
+
+        # 3. frdc serve --mcp --mode all (initialize + tools/list = 18 tools)
+        mcp_payload =
+            "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2024-11-05\",\"clientInfo\":{\"name\":\"smoke\",\"version\":\"1.0\"},\"capabilities\":{}}}\n" *
+            "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}\n" *
+            "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/list\"}\n"
+        mr = _run_captured(frdc_exe, ["serve", "--mcp", "--mode", "all"]; env_pairs = env_pairs, stdin_str = mcp_payload)
+        mr.exit_code == 0 || error("Smoke serve --mcp failed (rc=$(mr.exit_code)): $(mr.stderr)")
+        mlines = filter(!isempty, String[strip(l) for l in split(mr.stdout, '\n')])
+        length(mlines) == 2 || error("Smoke serve --mcp expected 2 response lines, got $(length(mlines))")
+        occursin("\"protocolVersion\":\"2024-11-05\"", mlines[1]) || error("Smoke MCP initialize invalid: $(mlines[1])")
+        tool_count = length(collect(eachmatch(r"\"inputSchema\"\s*:", mlines[2])))
+        tool_count == 18 || error("Smoke MCP tools/list expected 18 tools, got $(tool_count)")
+        println("  [OK] frdc serve --mcp --mode all (18 tools, $(round(mr.elapsed_ms; digits = 2)) ms)")
+
+        # 4. data example --dataset denmark (relocated MEMS_DATA_DIR, strict empty stderr)
+        d_path = joinpath(work_dir, "d.jld2")
+        dr = _run_captured(
+            frdc_exe,
+            ["--log-level", "error", "data", "example", "--dataset", "denmark", "--save", d_path];
+            env_pairs = env_pairs,
+        )
+        dr.exit_code == 0 || error("Smoke data example failed (rc=$(dr.exit_code)): $(dr.stderr)\n$(dr.stdout)")
+        isempty(strip(dr.stderr)) || error("Smoke data example emitted non-empty stderr: $(dr.stderr)")
+        (isfile(d_path) && filesize(d_path) > 0) || error("Smoke data example did not create $(d_path)")
+        occursin("\"status\":\"ok\"", dr.stdout) || error("Smoke data example missing ok status")
+        println("  [OK] data example --dataset denmark (empty stderr, $(filesize(d_path)) B)")
+
+        # 5. estimate multivariate var
+        v_path = joinpath(work_dir, "v.jld2")
+        vr = _run_captured(
+            frdc_exe,
+            ["--log-level", "error", "estimate", "multivariate", "var", "--data", d_path, "--lags", "2", "--save", v_path];
+            env_pairs = env_pairs,
+        )
+        vr.exit_code == 0 || error("Smoke estimate multivariate var failed (rc=$(vr.exit_code)): $(vr.stderr)\n$(vr.stdout)")
+        (isfile(v_path) && filesize(v_path) > 0) || error("Smoke estimate var did not create $(v_path)")
+        println("  [OK] estimate multivariate var --lags 2 ($(filesize(v_path)) B)")
+
+        # 6. irf
+        irf_path = joinpath(work_dir, "irf.jld2")
+        ir = _run_captured(
+            frdc_exe,
+            ["--log-level", "error", "irf", "--handle", v_path, "--horizons", "8", "--save", irf_path];
+            env_pairs = env_pairs,
+        )
+        ir.exit_code == 0 || error("Smoke irf failed (rc=$(ir.exit_code)): $(ir.stderr)\n$(ir.stdout)")
+        (isfile(irf_path) && filesize(irf_path) > 0) || error("Smoke irf did not create $(irf_path)")
+        println("  [OK] irf --horizons 8 ($(filesize(irf_path)) B)")
+
+        # 7. Headless plot export across all 4 formats (.svg, .png, .pdf, .html) via MEMS_ASSETS_DIR
+        for ext in ("svg", "png", "pdf", "html")
+            out_file = joinpath(work_dir, "irf." * ext)
+            pr = _run_captured(
+                frdc_exe,
+                ["--log-level", "error", "plot", "--handle", irf_path, "--out", out_file];
+                env_pairs = env_pairs,
+            )
+            pr.exit_code == 0 || error("Smoke plot .$(ext) failed (rc=$(pr.exit_code)): $(pr.stderr)\n$(pr.stdout)")
+            (isfile(out_file) && filesize(out_file) > 0) || error("Smoke plot .$(ext) produced empty/missing file: $(out_file)")
+            raw_head = read(out_file, min(Int(filesize(out_file)), 4096))
+            if ext == "png"
+                (length(raw_head) >= 8 && raw_head[1:4] == UInt8[0x89, 0x50, 0x4e, 0x47]) ||
+                    error("Smoke plot .png missing PNG magic header")
+            elseif ext == "pdf"
+                startswith(String(raw_head), "%PDF-") || error("Smoke plot .pdf missing %PDF- header")
+            elseif ext == "svg"
+                occursin("<svg", String(raw_head)) || error("Smoke plot .svg missing <svg element")
+            elseif ext == "html"
+                occursin("<html", lowercase(String(raw_head))) || occursin("<!doctype html", lowercase(String(raw_head))) ||
+                    error("Smoke plot .html missing HTML document header")
+            end
+            println("  [OK] plot .$(ext) ($(filesize(out_file)) B)")
+        end
+
+        # 8. report refs --key johansen (relocated references.toml via MEMS_DATA_DIR)
+        rr = _run_captured(
+            frdc_exe,
+            ["--log-level", "error", "report", "refs", "--key", "johansen"];
+            env_pairs = env_pairs,
+        )
+        rr.exit_code == 0 || error("Smoke report refs --key johansen failed (rc=$(rr.exit_code)): $(rr.stderr)\n$(rr.stdout)")
+        !isempty(strip(rr.stdout)) || error("Smoke report refs --key johansen produced empty output")
+        rr_json = _parse_smoke_json(rr.stdout)
+        rr_json isa Dict{String,Any} || error("Smoke report refs --key johansen did not emit a JSON object")
+        get(rr_json, "status", nothing) == "ok" ||
+            error("Smoke report refs --key johansen missing ok status: $(rr.stdout)")
+        get(rr_json, "op", nothing) == "report.refs" ||
+            error("Smoke report refs --key johansen unexpected op: $(get(rr_json, "op", nothing))")
+        rr_reports = get(rr_json, "reports", nothing)
+        rr_text = rr_reports isa Dict{String,Any} ? string(get(rr_reports, "text", "")) : ""
+        !isempty(strip(rr_text)) || error("Smoke report refs --key johansen returned empty citation text")
+        println("  [OK] report refs --key johansen ($(ncodeunits(rr_text)) B)")
+
+        isempty(readdir(empty_depot)) || error("Smoke test wrote unexpectedly to EMPTY_DEPOT: $(readdir(empty_depot))")
+        println("Relocated EMPTY_DEPOT offline smoke test PASSED!")
+    finally
+        rm(smoke_root; force = true, recursive = true)
+    end
+    return nothing
+end
+
+# --- Step 1: Set up temporary build environment (never mutates root Project/Manifest) ---
+println("Setting up temporary build environment...")
+rm(_BUILD_PROJECT_DIR; force = true, recursive = true)
+mkpath(_BUILD_PROJECT_DIR)
+
+cp(joinpath(_PROJECT_DIR, "src"), joinpath(_BUILD_PROJECT_DIR, "src"))
+cp(joinpath(_PROJECT_DIR, "schema"), joinpath(_BUILD_PROJECT_DIR, "schema"))
+mkpath(joinpath(_BUILD_PROJECT_DIR, "docs", "src")); mkpath(joinpath(_BUILD_PROJECT_DIR, "skills"))
+for f in ("quickref.md", "footguns-and-recovery.md", "recipes.md"); cp(joinpath(_PROJECT_DIR, "docs", "src", f), joinpath(_BUILD_PROJECT_DIR, "docs", "src", f)); end
+cp(joinpath(_PROJECT_DIR, "skills", "friedman-cli"), joinpath(_BUILD_PROJECT_DIR, "skills", "friedman-cli"))
+
+const _ORIGINAL_TOML = TOML.parsefile(joinpath(_PROJECT_DIR, "Project.toml"))
+const _CLI_VERSION = string(get(_ORIGINAL_TOML, "version", "2.0.0"))
 delete!(_ORIGINAL_TOML, "weakdeps")
 delete!(_ORIGINAL_TOML, "extensions")
-_ORIGINAL_TOML["deps"]["LinearSolve"] = string(_LINEARSOLVE_UUID)
-_ORIGINAL_TOML["deps"]["FFTW"]        = string(_FFTW_UUID)
+_ORIGINAL_TOML["deps"]["FFTW"] = string(_FFTW_UUID)
 
-# Write Project.toml and LocalPreferences.toml into temporary build_env
 open(joinpath(_BUILD_PROJECT_DIR, "Project.toml"), "w") do io
-    Pkg.TOML.print(io, _ORIGINAL_TOML)
+    TOML.print(io, _ORIGINAL_TOML)
 end
 open(joinpath(_BUILD_PROJECT_DIR, "LocalPreferences.toml"), "w") do io
     write(io, """
-[LinearSolve]
-LoadMKL_JLL = false
-
 [FFTW]
 provider = "fftw"
 """)
 end
 
-# Seed the resolved Manifest only when its Julia major.minor matches VERSION so
-# Julia 1.14 builds resolve cleanly against Project.toml's exact MEMs pin without
-# touching the root Manifest.toml.
 const _SRC_MANIFEST = joinpath(_PROJECT_DIR, "Manifest.toml")
 _seeded_manifest = false
 if isfile(_SRC_MANIFEST)
-    manifest_toml = Pkg.TOML.parsefile(_SRC_MANIFEST)
+    manifest_toml = TOML.parsefile(_SRC_MANIFEST)
     manifest_jver_str = get(manifest_toml, "julia_version", "")
     manifest_matches = try
         jv = VersionNumber(manifest_jver_str)
@@ -112,354 +638,58 @@ if isfile(_SRC_MANIFEST)
         cp(_SRC_MANIFEST, joinpath(_BUILD_PROJECT_DIR, "Manifest.toml"))
         _seeded_manifest = true
     else
-        println("Skipping root Manifest.toml (manifest julia_version=$(repr(manifest_jver_str)) != $(VERSION.major).$(VERSION.minor)); resolving fresh inside build_env...")
+        println("Resolving fresh Manifest inside build_env for Julia $(VERSION.major).$(VERSION.minor)...")
     end
 end
 
-# Activate build env and install dependencies.
-# Disable --pkgimages=yes autoprecompilation: PackageCompiler forces
-# --pkgimages=no in its subprocesses, so default pkgimages would be discarded.
 Pkg.activate(_BUILD_PROJECT_DIR)
 withenv("JULIA_PKG_PRECOMPILE_AUTO" => "0") do
-    if _seeded_manifest
-        Pkg.resolve()
-    end
+    _seeded_manifest && Pkg.resolve()
     Pkg.instantiate()
 end
 
-# Fail fast if LinearSolve.LoadMKL_JLL or FFTW.provider preferences were not bound in build_env
-const _LS_PREFS = Base.get_preferences(_LINEARSOLVE_UUID)
-get(_LS_PREFS, "LoadMKL_JLL", nothing) === false ||
-    error("Expected LinearSolve.LoadMKL_JLL=false in build_env, got: $(_LS_PREFS)")
 const _FFTW_PREFS = Base.get_preferences(_FFTW_UUID)
 get(_FFTW_PREFS, "provider", nothing) == "fftw" ||
     error("Expected FFTW.provider=\"fftw\" in build_env, got: $(_FFTW_PREFS)")
-println("Verified build_env preferences: LinearSolve.LoadMKL_JLL=false, FFTW.provider=fftw")
+println("Verified build_env preferences: FFTW.provider=fftw")
 
-# Fail fast if any GPL-incompatible solver package landed in build_env/Manifest.toml (#287)
-const _FORBIDDEN_MANIFEST_PKGS = ("ipopt", "ipopt_jll", "mumps_seq_jll", "mumps",
-                                  "pathsolver", "pathsolver_jll", "hsl_jll", "hsl")
-let mpath = joinpath(_BUILD_PROJECT_DIR, "Manifest.toml")
-    if isfile(mpath)
-        mdeps = get(Pkg.TOML.parsefile(mpath), "deps", Dict{String,Any}())
-        for pkg_name in keys(mdeps)
-            lp = lowercase(pkg_name)
-            if lp in _FORBIDDEN_MANIFEST_PKGS || occursin("ipopt", lp) || occursin("mumps", lp) || occursin("pathsolver", lp)
-                error("GPL-incompatible solver package found in build_env/Manifest.toml: $pkg_name")
-            end
-        end
-    end
-end
+const _BUILD_MANIFEST = joinpath(_BUILD_PROJECT_DIR, "Manifest.toml")
+_check_manifest_denylist(_BUILD_MANIFEST)
+const _MEMS_PKG_DIR = _resolve_mems_pkgdir(_BUILD_MANIFEST)
+println("Resolved MacroEconometricModels source dir: $(_MEMS_PKG_DIR)")
 
-# --- Step 2: Install PackageCompiler ---
+# --- Step 2: Load PackageCompiler ---
 println("Loading PackageCompiler...")
-Pkg.activate(; temp=true)
+Pkg.activate(; temp = true)
 Pkg.add("PackageCompiler")
 using PackageCompiler
 Pkg.activate(_BUILD_PROJECT_DIR)
 
-# --- Step 3: Generate precompile script ---
-# Real handler paths (estimate/irf/test/filter/forecast + all formats), not just
-# --help (F45). No in-package PrecompileTools.@compile_workload (F46): that would
-# run on every dev Pkg.precompile; the sysimage script owns the heavy paths.
+# --- Step 3: Write deterministic precompile script ---
 const _PRECOMPILE_SCRIPT = joinpath(_BUILD_PROJECT_DIR, "precompile_app.jl")
-open(_PRECOMPILE_SCRIPT, "w") do io
-    write(io, """
-    using Friedman, Random
+_write_precompile_script(_PRECOMPILE_SCRIPT)
 
-    # Deterministic fixtures inside a scratch dir (seeded RNG — reproducible sysimages)
-    outdir = mktempdir()
-    fixture = joinpath(outdir, "precompile_fixture.csv")
-    open(fixture, "w") do f
-        println(f, "y1,y2,y3,y_bin")
-        for t in 1:80
-            y1 = sin(t / 3)
-            y2 = cos(t / 4)
-            y3 = sin(t / 5) + cos(t / 7)
-            yb = t % 2
-            println(f, string(y1) * "," * string(y2) * "," * string(y3) * "," * string(yb))
-        end
-    end
-    panel_csv = joinpath(outdir, "precompile_panel.csv")
-    open(panel_csv, "w") do f
-        println(f, "id,time,y,x,treat")
-        for i in 1:6, t in 1:12
-            tr = (i >= 4 && t >= 7) ? 1 : 0
-            yv = 0.5 * i + 0.1 * t + 0.8 * tr + sin(i + t) * 0.1
-            xv = cos(i * 0.4 + t * 0.3)
-            println(f, "\$i,\$t,\$yv,\$xv,\$tr")
-        end
-    end
-    mv_fixture = joinpath(outdir, "precompile_mv3.csv")
-    open(mv_fixture, "w") do f
-        println(f, "y1,y2,y3")
-        rng = Random.MersenneTwister(7)
-        y1 = 0.0; y2 = 0.0; y3 = 0.0
-        for _ in 1:90
-            ny1 = 0.55 * y1 + 0.10 * y2 - 0.05 * y3 + 0.4 * randn(rng)
-            ny2 = 0.15 * y1 + 0.50 * y2 + 0.08 * y3 + 0.4 * randn(rng)
-            ny3 = -0.05 * y1 + 0.12 * y2 + 0.45 * y3 + 0.4 * randn(rng)
-            y1, y2, y3 = ny1, ny2, ny3
-            println(f, "\$y1,\$y2,\$y3")
-        end
-    end
-    favar_fixture = joinpath(outdir, "precompile_favar5.csv")
-    open(favar_fixture, "w") do f
-        println(f, "x1,x2,x3,x4,x5")
-        rng = Random.MersenneTwister(11)
-        f1 = 0.0
-        for _ in 1:90
-            f1 = 0.6 * f1 + randn(rng)
-            x1 = f1 + 0.4 * randn(rng)
-            x2 = 0.8 * f1 + 0.4 * randn(rng)
-            x3 = -0.7 * f1 + 0.4 * randn(rng)
-            x4 = 0.6 * f1 + 0.4 * randn(rng)
-            x5 = 0.5 * f1 + 0.4 * randn(rng)
-            println(f, "\$x1,\$x2,\$x3,\$x4,\$x5")
-        end
-    end
-    mf_fixture = joinpath(outdir, "precompile_mf.csv")
-    open(mf_fixture, "w") do f
-        println(f, "m1,m2,q1")
-        rng = Random.MersenneTwister(13)
-        m1 = 0.0; m2 = 0.0
-        for t in 1:72
-            m1 = 0.5 * m1 + 0.4 * randn(rng)
-            m2 = 0.45 * m2 + 0.1 * m1 + 0.4 * randn(rng)
-            q1 = (t % 3 == 0) ? string(0.5 * m1 + 0.3 * m2 + 0.3 * randn(rng)) : ""
-            println(f, "\$m1,\$m2,\$q1")
-        end
-    end
-    rbc_toml = joinpath(outdir, "rbc.toml")
-    open(rbc_toml, "w") do f
-        println(f, \"\"\"
-[model]
-endogenous = ["y", "pi"]
-exogenous = ["e_a"]
-linear = true
-[model.parameters]
-rho = 0.85
-sigma = 0.02
-kappa = 0.25
-[[model.equations]]
-expr = "y[t] = rho * y[t-1] + sigma * e_a[t]"
-[[model.equations]]
-expr = "pi[t] = 0.99 * pi[t+1] + kappa * y[t]"
-\"\"\")
-    end
-
-    app = Friedman.APP
-    redirect_stdout(devnull) do
-        redirect_stderr(devnull) do
-            # Help, schema & completion index paths
-            Friedman.dispatch(app, ["--help"])
-            Friedman.dispatch(app, ["--version"])
-            for cmd in ["estimate", "test", "irf", "fevd", "hd", "forecast", "predict",
-                        "residuals", "filter", "data", "dsge", "hadsge", "did", "policy",
-                        "ri", "spectral", "nowcast", "io", "model", "cache", "daemon"]
-                Friedman.dispatch(app, [cmd, "--help"])
-            end
-            Friedman.dispatch(app, ["schema"])
-            Friedman.dispatch(app, ["schema", "estimate", "multivariate", "var"])
-            Friedman.build_completion_index(app)
-
-            # Core v1.0.4 estimation + downstream + all 3 output formats (keep VAR --lags 1 on one line for bench_release.py)
-            Friedman.dispatch(app, ["estimate", "multivariate", "var", fixture, "--lags", "1"])
-            Friedman.dispatch(app, ["estimate", "multivariate", "var", fixture, "--lags", "1", "--format", "json"])
-            Friedman.dispatch(app, ["estimate", "multivariate", "var", fixture, "--lags", "1", "--format", "csv", "--output", joinpath(outdir, "o.csv")])
-
-            # Typed handles (.jld2 / .jls) + positional model auto-routing + model info/reproduce
-            var_jld2 = joinpath(outdir, "var_m.jld2")
-            var_jls = joinpath(outdir, "var_m.jls")
-            Friedman.dispatch(app, ["estimate", "multivariate", "var", fixture, "--lags", "1", "--save-model", var_jld2, "--format", "json"])
-            Friedman.dispatch(app, ["estimate", "multivariate", "var", fixture, "--lags", "1", "--save-model", var_jls])
-            Friedman.dispatch(app, ["irf", "var", "--model", var_jld2, "--plot-save", joinpath(outdir, "irf.html")])
-            Friedman.dispatch(app, ["irf", "var", var_jls, "--horizons", "8"])
-            Friedman.dispatch(app, ["fevd", "var", "--model", var_jld2, "--horizons", "8"])
-            Friedman.dispatch(app, ["hd", "var", "--model", var_jld2])
-            Friedman.dispatch(app, ["forecast", "multivariate", "var", "--model", var_jld2, "--horizons", "4"])
-            Friedman.dispatch(app, ["predict", "multivariate", "var", "--model", var_jld2])
-            Friedman.dispatch(app, ["residuals", "multivariate", "var", "--model", var_jld2])
-            Friedman.dispatch(app, ["model", "info", var_jld2, "--format", "json"])
-            Friedman.dispatch(app, ["show", var_jld2, "--format", "json"])
-
-            # Cross-family estimators, tests, filters, data pipeline & DSGE
-            Friedman.dispatch(app, ["estimate", "regression", "reg", fixture, "--dep", "y1", "--format", "json"])
-            Friedman.dispatch(app, ["estimate", "choice", "logit", fixture, "--dep", "y_bin"])
-            Friedman.dispatch(app, ["estimate", "panel", "preg", panel_csv, "--dep", "y", "--indep", "x"])
-            Friedman.dispatch(app, ["estimate", "volatility", "garch", fixture])
-            Friedman.dispatch(app, ["estimate", "factor", "static", fixture, "--nfactors", "1"])
-            Friedman.dispatch(app, ["estimate", "univariate", "arima", fixture, "--p", "1"])
-            Friedman.dispatch(app, ["test", "unit-root", "adf", fixture])
-            Friedman.dispatch(app, ["test", "multivariate", "granger", var_jld2])
-            Friedman.dispatch(app, ["filter", "hp", fixture])
-            Friedman.dispatch(app, ["did", "estimate", panel_csv, "--outcome", "y", "--treatment", "treat"])
-            ts_jld2 = joinpath(outdir, "ts_d.jld2")
-            Friedman.dispatch(app, ["data", "import", fixture, "--kind", "timeseries", "-o", ts_jld2])
-            Friedman.dispatch(app, ["data", "describe", ts_jld2])
-            Friedman.dispatch(app, ["data", "describe", ":denmark", "--format", "json"])
-            Friedman.dispatch(app, ["data", "import", ":denmark", "-o", joinpath(outdir, "denmark.jld2")])
-            Friedman.dispatch(app, ["io", "leontief", "--format", "json"])
-            Friedman.dispatch(app, ["data", "simulate", "var", "--periods", "30", "--seed", "7", "--save-data", joinpath(outdir, "sim.jls")])
-            Friedman.dispatch(app, ["dsge", "solve", rbc_toml, "--format", "json"])
-
-            # Slow first-call JIT hotspots (F-43 / #283): APARCH, regime MS,
-            # test serial heteroskedasticity, and HA-DSGE steady-state/solve
-            aparch_m = joinpath(outdir, "aparch_m.jld2")
-            Friedman.dispatch(app, ["estimate", "volatility", "aparch", fixture, "--save-model", aparch_m])
-            Friedman.dispatch(app, ["forecast", "volatility", "aparch", "--model", aparch_m, "--horizons", "4"])
-            Friedman.dispatch(app, ["predict", "volatility", "aparch", "--model", aparch_m])
-            Friedman.dispatch(app, ["residuals", "volatility", "aparch", "--model", aparch_m])
-            ms_m = joinpath(outdir, "ms_m.jld2")
-            Friedman.dispatch(app, ["estimate", "regime", "ms", fixture, "--max-iter", "15", "--save-model", ms_m])
-            Friedman.dispatch(app, ["predict", "regime", "ms", "--model", ms_m])
-            Friedman.dispatch(app, ["test", "serial", "heteroskedasticity", fixture])
-            Friedman.dispatch(app, ["hadsge", "steady-state", "huggett", "--format", "json"])
-            Friedman.dispatch(app, ["hadsge", "solve", "huggett", "--format", "json"])
-
-            # v1.1.0 / MacroEconometricModels v1.1.1 fast precompile paths (#319):
-            # MadNLP constrained DSGE, ABCD, DSGE-VAR prior, QFM, FHLZ, LMS-SVAR, RI
-            Friedman.dispatch(app, ["dsge", "steady-state", rbc_toml, "--constraint", "y[t] >= -10.0", "--constraint-solver", "madnlp", "--format", "json"])
-            Friedman.dispatch(app, ["dsge", "abcd", "extract", rbc_toml, "--observables", "y", "--format", "json"])
-            Friedman.dispatch(app, ["dsge", "abcd", "invertibility", rbc_toml, "--observables", "y", "--format", "json"])
-            Friedman.dispatch(app, ["dsge", "var", "prior", rbc_toml, "--observables", "y", "--lags", "1", "--format", "json"])
-            qfm_sim = joinpath(outdir, "qfm_sim.jld2")
-            Friedman.dispatch(app, ["data", "simulate", "qfm", "--periods", "40", "--series", "6", "--seed", "7", "--save-data", qfm_sim])
-            Friedman.dispatch(app, ["estimate", "factor", "qfm", qfm_sim, "--tau", "0.5", "--factors", "1", "--format", "json"])
-            Friedman.dispatch(app, ["estimate", "factor", "fhlz", qfm_sim, "--dynamic-rank", "1", "--format", "json"])
-            svar_sim = joinpath(outdir, "svar_sim.jld2")
-            Friedman.dispatch(app, ["data", "simulate", "svar", "--dist", "t", "--nu", "5.0", "--periods", "80", "--burn", "20", "--seed", "7", "--save-data", svar_sim])
-            Friedman.dispatch(app, ["estimate", "multivariate", "lms-svar", svar_sim, "--lags", "1", "--n-starts", "1", "--max-iter", "30", "--format", "json"])
-            ri_toml = joinpath(outdir, "ri_precompile.toml")
-            open(ri_toml, "w") do f
-                println(f, \"\"\"
-[ri]
-A = [[0.85]]
-B = [[0.5]]
-H = [[1.0]]
-capacity = 0.5
-units = "bits"
-[ri.mw]
-capacity = 2.0
-units = "bits"
-[ri.mw.agg_block]
-rho = 0.9
-sigma = 0.01
-weight = 1.0
-[ri.mw.idio_block]
-rho = 0.5
-sigma = 0.10
-weight = 1.0
-[ri.discrete]
-U = [[2.0, 0.0], [0.0, 2.0]]
-mu = [0.5, 0.5]
-omega = 0.8
-units = "nats"
-\"\"\")
-            end
-            Friedman.dispatch(app, ["ri", "solve", "--config", ri_toml, "--format", "json"])
-            Friedman.dispatch(app, ["ri", "mw", "--config", ri_toml, "--horizons", "4", "--format", "json"])
-            Friedman.dispatch(app, ["ri", "discrete", "--config", ri_toml, "--format", "json"])
-
-            # [PERF-W1] (#355): high-traffic multivariate empirical models (deterministic --seed 7)
-            _pc_run(args) = begin
-                rc = Friedman.run_cli(vcat(["--quiet", "--seed", "7"], args))
-                rc == 0 || error("precompile command failed (rc=\$rc): \$(join(args, ' '))")
-            end
-            sign_json = "{\\"identification\\":{\\"sign_matrix\\":{\\"matrix\\":[[1,1,1],[-1,1,1],[1,-1,1]],\\"horizons\\":[0]}}}"
-
-            # 1. BVAR suite + .jld2 save/load + cholesky/sign IRF/FEVD/HD/forecast/fitted
-            bvar_jld2 = joinpath(outdir, "bvar_m.jld2")
-            _pc_run(["estimate", "multivariate", "bvar", mv_fixture, "--lags", "2", "--draws", "20", "--save-model", bvar_jld2, "--format", "json"])
-            _pc_run(["irf", "bvar", "--model", bvar_jld2, "--horizons", "4", "--id", "cholesky", "--format", "json"])
-            _pc_run(["irf", "bvar", "--model", bvar_jld2, "--horizons", "4", "--id", "sign", "--config-json", sign_json, "--format", "json"])
-            _pc_run(["fevd", "bvar", "--model", bvar_jld2, "--horizons", "4", "--id", "sign", "--config-json", sign_json, "--format", "json"])
-            _pc_run(["hd", "bvar", "--model", bvar_jld2, "--format", "json"])
-            _pc_run(["forecast", "multivariate", "bvar", "--model", bvar_jld2, "--horizons", "4", "--format", "json"])
-            _pc_run(["predict", "multivariate", "bvar", "--model", bvar_jld2, "--format", "json"])
-            _pc_run(["residuals", "multivariate", "bvar", "--model", bvar_jld2, "--format", "json"])
-
-            # 2. VECM & Structural VAR (sign + longrun)
-            vecm_jld2 = joinpath(outdir, "vecm_m.jld2")
-            _pc_run(["estimate", "multivariate", "vecm", mv_fixture, "--lags", "2", "--save-model", vecm_jld2, "--format", "json"])
-            _pc_run(["irf", "vecm", "--model", vecm_jld2, "--horizons", "4", "--format", "json"])
-            _pc_run(["fevd", "vecm", "--model", vecm_jld2, "--horizons", "4", "--format", "json"])
-            _pc_run(["forecast", "multivariate", "vecm", "--model", vecm_jld2, "--horizons", "4", "--format", "json"])
-            var3_jld2 = joinpath(outdir, "var3_m.jld2")
-            _pc_run(["estimate", "multivariate", "var", mv_fixture, "--lags", "1", "--save-model", var3_jld2, "--format", "json"])
-            _pc_run(["irf", "var", "--model", var3_jld2, "--horizons", "4", "--id", "sign", "--config-json", sign_json, "--format", "json"])
-            _pc_run(["irf", "var", "--model", var3_jld2, "--horizons", "4", "--id", "longrun", "--format", "json"])
-            _pc_run(["estimate", "multivariate", "svar", mv_fixture, "--lags", "1", "--pattern", "recursive", "--format", "json"])
-
-            # 3. Local Projections (LP + Structural LP)
-            lp_jld2 = joinpath(outdir, "lp_m.jld2")
-            slp_jld2 = joinpath(outdir, "slp_m.jld2")
-            _pc_run(["estimate", "multivariate", "lp", mv_fixture, "--shock", "1", "--horizons", "4", "--save-model", lp_jld2, "--format", "json"])
-            _pc_run(["irf", "lp", mv_fixture, "--horizons", "4", "--save-model", slp_jld2, "--format", "json"])
-            _pc_run(["irf", "lp", "--model", slp_jld2, "--format", "json"])
-            _pc_run(["fevd", "lp", "--model", slp_jld2, "--horizons", "4", "--format", "json"])
-            _pc_run(["forecast", "multivariate", "lp", "--model", lp_jld2, "--horizons", "4", "--format", "json"])
-
-            # 4. FAVAR, Panel VAR, QVAR, SSVARMA, TVP-VAR & MF-VAR
-            favar_jld2 = joinpath(outdir, "favar_m.jld2")
-            _pc_run(["estimate", "multivariate", "favar", favar_fixture, "--factors", "1", "--lags", "1", "--key-vars", "1,2", "--save-model", favar_jld2, "--format", "json"])
-            _pc_run(["irf", "favar", "--model", favar_jld2, "--horizons", "4", "--format", "json"])
-            pvar_jld2 = joinpath(outdir, "pvar_m.jld2")
-            _pc_run(["estimate", "panel", "pvar", panel_csv, "--id-col", "id", "--time-col", "time", "--dependent", "y,x", "--lags", "1", "--method", "feols", "--save-model", pvar_jld2, "--format", "json"])
-            _pc_run(["irf", "pvar", "--model", pvar_jld2, "--horizons", "4", "--format", "json"])
-            _pc_run(["fevd", "pvar", "--model", pvar_jld2, "--horizons", "4", "--format", "json"])
-            _pc_run(["estimate", "multivariate", "qvar", mv_fixture, "--lags", "1", "--taus", "0.5", "--format", "json"])
-            _pc_run(["irf", "qvar", mv_fixture, "--lags", "1", "--taus", "0.5", "--horizons", "4", "--format", "json"])
-            _pc_run(["estimate", "multivariate", "ssvarma", mv_fixture, "--ar-lags", "1", "--ma-lags", "1", "--n-starts", "1", "--max-iter", "20", "--format", "json"])
-            _pc_run(["irf", "ssvarma", mv_fixture, "--ar-lags", "1", "--ma-lags", "1", "--horizons", "4", "--n-starts", "1", "--max-iter", "20", "--format", "json"])
-            _pc_run(["estimate", "multivariate", "tvpvar", mv_fixture, "--lags", "1", "--draws", "20", "--burnin", "10", "--n-train", "10", "--format", "json"])
-            _pc_run(["estimate", "multivariate", "mfvar", mf_fixture, "--lags", "1", "--low-freq", "3", "--draws", "20", "--burnin", "10", "--format", "json"])
-        end
-    end
-    """)
+# --- Step 4: Compile standalone engine via PackageCompiler.create_app() ---
+const _DEFAULT_CPU_TARGET = if Sys.ARCH === :x86_64
+    "generic"
+elseif Sys.isapple() && Sys.ARCH === :aarch64
+    "apple-m1"
+else
+    "generic"
 end
-
-# --- Step 4: Build standalone app via PackageCompiler.create_app() ---
-# --strip-metadata: size win when StructUtils/JSON3 path stays healthy (F47).
-# Do NOT add --strip-ir (MissingCodeError) or filter_stdlibs=true (requires
-# incremental=false, rebuilding Base from scratch).
-#
-# -O1: cuts LLVM codegen time and peak RAM substantially during --output-o
-# without hurting runtime latency (econometric kernels live in -O3 JLLs and
-# runtime JIT still uses -O2).
-#
-# compress_sysimage=true (default; override via FRIEDMAN_COMPRESS_SYSIMAGE=false):
-# cuts unpacked footprint by ~60% (~1.0 GiB -> ~400 MB) and keeps Windows well
-# below the 2 GiB PE/DLL loader limit.
-#
-# JULIA_IMAGE_THREADS: PackageCompiler's --threads=1 only limits Julia task
-# threads, not parallel LLVM image codegen threads. On runners with <24 GiB RAM
-# (7 GiB macos-latest, 15-16 GiB ubuntu/windows-latest), parallel LLVM codegen
-# spills into swap. Default to 1 thread on <24 GiB hosts unless overridden.
-#
-# include_transitive_dependencies=false + include_lazy_artifacts=false:
-# `using Friedman` loads all required packages + extensions and bundles all
-# active JLL artifacts (~50 MB) without dragging in unused lazy artifacts such
-# as MKL_jll, oneTBB_jll, or IntelOpenMP_jll.
-#
-# cpu_target: Julia PackageCompiler defaults to "sysimage" (three clones on
-# x86_64). One portable clone fits: x86_64 uses "generic", aarch64 uses "apple-m1".
-const _CPU_TARGET = get(ENV, "FRDC_CPU_TARGET",
-                        get(ENV, "FRIEDMAN_CPU_TARGET",
-                            Sys.ARCH === :x86_64 ? "generic" : "apple-m1"))
-const _COMPRESS_SYSIMAGE = lowercase(strip(get(ENV, "FRDC_COMPRESS_SYSIMAGE",
-                                               get(ENV, "FRIEDMAN_COMPRESS_SYSIMAGE", "true")))) in ("1", "true", "yes", "on")
+const _CPU_TARGET = get(ENV, "FRDC_CPU_TARGET", _DEFAULT_CPU_TARGET)
+const _COMPRESS_SYSIMAGE = lowercase(strip(get(ENV, "FRDC_COMPRESS_SYSIMAGE", "true"))) in ("1", "true", "yes", "on")
 if !haskey(ENV, "JULIA_IMAGE_THREADS") && Sys.total_memory() < 24 * 1024^3
     ENV["JULIA_IMAGE_THREADS"] = "1"
 end
-println("Building standalone app with PackageCompiler.create_app()...")
-println("  cpu_target=$(_CPU_TARGET), compress_sysimage=$(_COMPRESS_SYSIMAGE), JULIA_IMAGE_THREADS=$(get(ENV, "JULIA_IMAGE_THREADS", "default"))")
-println("  This will take several minutes.")
+
+println("Building standalone frdc-engine via PackageCompiler.create_app()...")
+println("  version=$(_CLI_VERSION), cpu_target=$(_CPU_TARGET), compress_sysimage=$(_COMPRESS_SYSIMAGE), JULIA_IMAGE_THREADS=$(get(ENV, "JULIA_IMAGE_THREADS", "default"))")
 
 create_app(
     _BUILD_PROJECT_DIR,
     _APP_DIR;
-    executables = ["frdc-core" => "julia_main"],
+    executables = ["frdc-engine" => "julia_main"],
     precompile_execution_file = _PRECOMPILE_SCRIPT,
     incremental = true,
     filter_stdlibs = false,
@@ -473,108 +703,94 @@ create_app(
     compress_sysimage = _COMPRESS_SYSIMAGE,
 )
 
-# --- Step 4b: Generate FRDCACHE v2 pack & compile pure C99 thin wrapper (#296, #339) ---
+# --- Step 5: Stage share/mems/{data,assets}, generate FRDCACHE v3, build C99 bin/frdc ---
+_stage_mems_resources(_MEMS_PKG_DIR, _APP_DIR)
+
 const _CACHE_PATH = joinpath(_APP_DIR, "share", "frdc", "cli_cache.bin")
-println("Generating FRDCACHE v2 metadata pack: $(_CACHE_PATH)...")
+println("Generating deterministic FRDCACHE v3 metadata pack: $(_CACHE_PATH)...")
 withenv("JULIA_PKG_PRECOMPILE_AUTO" => "0") do
-    run(`$(Base.julia_cmd()) --project=$(_BUILD_PROJECT_DIR) $(_PACK_GEN_SCRIPT) --output $(_CACHE_PATH)`)
+    run(`$(Base.julia_cmd()) --startup-file=no --project=$(_BUILD_PROJECT_DIR) $(_PACK_GEN_SCRIPT) --output $(_CACHE_PATH) --source-stamp 0`)
 end
-isfile(_CACHE_PATH) || error("Failed to generate cli_cache.bin at $(_CACHE_PATH)")
+(isfile(_CACHE_PATH) && filesize(_CACHE_PATH) >= 48) || error("Failed to generate cli_cache.bin at $(_CACHE_PATH)")
 
 const _EXE_EXT = Sys.iswindows() ? ".exe" : ""
 const _EXE_PATH = joinpath(_APP_DIR, "bin", "frdc" * _EXE_EXT)
-const _CORE_EXE_PATH = joinpath(_APP_DIR, "bin", "frdc-core" * _EXE_EXT)
-isfile(_CORE_EXE_PATH) || error("Expected PackageCompiler executable not found at $(_CORE_EXE_PATH)")
+const _ENGINE_EXE_PATH = joinpath(_APP_DIR, "bin", "frdc-engine" * _EXE_EXT)
+isfile(_ENGINE_EXE_PATH) || error("Expected PackageCompiler engine executable not found at $(_ENGINE_EXE_PATH)")
 
-function _compile_thin_wrapper(out_exe::String)
-    cc_cmd = if isdefined(PackageCompiler, :get_compiler_cmd)
-        PackageCompiler.get_compiler_cmd()
-    else
-        cc_bin = something(Sys.which("cc"), Sys.which("gcc"), Sys.which("clang"),
-                           error("No C compiler found to build thin wrapper"))
-        `$cc_bin`
-    end
-    flags = String["-std=c99", "-O2", "-Wall", "-Wextra", "-I$(_THIN_WRAPPER_DIR)"]
-    srcs = String[_THIN_WRAPPER_SRC]
-    mcp_src = joinpath(_THIN_WRAPPER_DIR, "mcp_proxy.c")
-    yy_src  = joinpath(_THIN_WRAPPER_DIR, "yyjson.c")
-    dc_src  = joinpath(_THIN_WRAPPER_DIR, "daemon_client.c")
-    if isfile(mcp_src) && isfile(yy_src)
-        append!(flags, [
-            "-DFRDC_ENABLE_MCP_PROXY",
-            "-DYYJSON_DISABLE_UTILS=1",
-            "-DYYJSON_DISABLE_NON_STANDARD=1",
-            "-DYYJSON_DISABLE_INCR_READER=1",
-            "-DYYJSON_DISABLE_FAST_FP_CONV=1",
-        ])
-        push!(srcs, mcp_src, yy_src)
-        if isfile(dc_src)
-            push!(flags, "-DFRDC_ENABLE_DAEMON_CLIENT")
-            push!(srcs, dc_src)
+# Build C99 thin wrapper in an isolated staging dir so tools/build_thin_wrapper.jl
+# never overwrites the compiled standalone bin/frdc-engine(.exe).
+let wrapper_stage = mktempdir(; prefix = "frdc_wrapper_stage_")
+    try
+        stage_cache = joinpath(wrapper_stage, "share", "frdc", "cli_cache.bin")
+        mkpath(dirname(stage_cache))
+        cp(_CACHE_PATH, stage_cache; force = true)
+
+        builder_args = String["--output-dir", wrapper_stage, "--strict", "--skip-pack"]
+        extra_env = Dict{String,String}("JULIA_PKG_PRECOMPILE_AUTO" => "0")
+        if isdefined(PackageCompiler, :get_compiler_cmd)
+            cc_cmd = PackageCompiler.get_compiler_cmd()
+            if !isempty(cc_cmd.exec)
+                push!(builder_args, "--cc", cc_cmd.exec[1])
+            end
+            merge!(extra_env, _parse_cmd_env(cc_cmd))
         end
-    end
-    if Sys.iswindows()
-        push!(flags, "-municode")
-    end
-    base_cmd = `$(cc_cmd.exec) $flags $srcs -o $out_exe`
-    cmd = cc_cmd.env === nothing ? base_cmd : setenv(base_cmd, cc_cmd.env)
-    println("Compiling thin wrapper: $cmd")
-    run(cmd)
-end
-_compile_thin_wrapper(_EXE_PATH)
 
-# --- Step 4c: Bundle GPL-3.0-only LICENSE, SOURCE_OFFER.txt, DATA_LICENSES.md & SBOM (#290) ---
+        println("Building pure C99 thin wrapper via tools/build_thin_wrapper.jl...")
+        withenv(extra_env...) do
+            run(`$(Base.julia_cmd()) --startup-file=no --project=$(_BUILD_PROJECT_DIR) $(_WRAPPER_BUILD_SCRIPT) $builder_args`)
+        end
+        built_wrapper = joinpath(wrapper_stage, "bin", "frdc" * _EXE_EXT)
+        isfile(built_wrapper) || error("Thin wrapper binary not produced at $(built_wrapper)")
+        cp(built_wrapper, _EXE_PATH; force = true)
+        Sys.iswindows() || chmod(_EXE_PATH, 0o755)
+    finally
+        rm(wrapper_stage; force = true, recursive = true)
+    end
+end
+
+# --- Step 6: Enforce artifact denylist, generate license SBOM, stage flat release notices ---
+const _ARTIFACT_COUNT = _check_bundled_artifacts_denylist(_APP_DIR)
+
 println("Generating GPL-3.0-only license bundle & SBOM...")
 withenv("JULIA_PKG_PRECOMPILE_AUTO" => "0") do
-    run(`$(Base.julia_cmd()) --project=$(_BUILD_PROJECT_DIR) $(_LIC_BUNDLE_SCRIPT) --app-dir $(_APP_DIR) --manifest $(joinpath(_BUILD_PROJECT_DIR, "Manifest.toml"))`)
+    run(`$(Base.julia_cmd()) --startup-file=no --project=$(_BUILD_PROJECT_DIR) $(_LIC_BUNDLE_SCRIPT) --app-dir $(_APP_DIR) --manifest $(_BUILD_MANIFEST)`)
 end
+
 for req_lic in (
     joinpath(_APP_DIR, "LICENSE"),
     joinpath(_APP_DIR, "SOURCE_OFFER.txt"),
     joinpath(_APP_DIR, "share", "licenses", "THIRD_PARTY_LICENSES.md"),
     joinpath(_APP_DIR, "share", "licenses", "sbom-licenses.json"),
     joinpath(_APP_DIR, "share", "licenses", "DATA_LICENSES.md"),
-    joinpath(_APP_DIR, "share", "licenses", "COMONICON_LICENSE"),
     joinpath(_APP_DIR, "share", "licenses", "julia", "LICENSE.md"),
     joinpath(_APP_DIR, "share", "licenses", "julia", "THIRDPARTY.md"),
 )
-    (isfile(req_lic) && filesize(req_lic) > 0) || error("Missing/empty required license notice: $req_lic")
+    (isfile(req_lic) && filesize(req_lic) > 0) || error("Missing/empty required license notice: $(req_lic)")
 end
-# Also copy resolved build_env/Manifest.toml for Corresponding Source release attachment
-cp(joinpath(_BUILD_PROJECT_DIR, "Manifest.toml"), joinpath(_PROJECT_DIR, "build", "Manifest-release.toml"); force=true)
 
-# --- Step 5: Verify standalone outputs & clean up build env ---
+# Stage flat release attachments directly under build/ for clean GitHub Release upload
+cp(_BUILD_MANIFEST, joinpath(_BUILD_DIR, "Manifest-release.toml"); force = true)
+cp(joinpath(_APP_DIR, "SOURCE_OFFER.txt"), joinpath(_BUILD_DIR, "SOURCE_OFFER.txt"); force = true)
+cp(joinpath(_APP_DIR, "share", "licenses", "THIRD_PARTY_LICENSES.md"), joinpath(_BUILD_DIR, "THIRD_PARTY_LICENSES.md"); force = true)
+cp(joinpath(_APP_DIR, "share", "licenses", "sbom-licenses.json"), joinpath(_BUILD_DIR, "sbom-licenses.json"); force = true)
+cp(joinpath(_APP_DIR, "share", "licenses", "DATA_LICENSES.md"), joinpath(_BUILD_DIR, "DATA_LICENSES.md"); force = true)
+
 const _SYS_EXT = Sys.iswindows() ? "dll" : Sys.isapple() ? "dylib" : "so"
 const _SYS_PATH = joinpath(_APP_DIR, "lib", "julia", "sys.$(_SYS_EXT)")
-
 isfile(_EXE_PATH) || error("Expected standalone thin wrapper not found at $(_EXE_PATH)")
-isfile(_CORE_EXE_PATH) || error("Expected standalone core executable not found at $(_CORE_EXE_PATH)")
-isfile(_CACHE_PATH) || error("Expected FRDCACHE pack not found at $(_CACHE_PATH)")
+isfile(_ENGINE_EXE_PATH) || error("Expected standalone engine executable not found at $(_ENGINE_EXE_PATH)")
+isfile(_CACHE_PATH) || error("Expected FRDCACHE v3 pack not found at $(_CACHE_PATH)")
 isfile(_SYS_PATH) || error("Expected standalone sysimage not found at $(_SYS_PATH)")
 
-const _ARTIFACTS_DIR = joinpath(_APP_DIR, "share", "julia", "artifacts")
-const _ARTIFACT_COUNT = isdir(_ARTIFACTS_DIR) ? count(p -> isdir(joinpath(_ARTIFACTS_DIR, p)), readdir(_ARTIFACTS_DIR)) : 0
-if isdir(_ARTIFACTS_DIR)
-    for (root, _, files) in walkdir(_ARTIFACTS_DIR)
-        for f in files
-            lf = lowercase(f)
-            if occursin("libmkl", lf) || occursin("mkl_", lf) ||
-               occursin("libiomp", lf) || occursin("intelopenmp", lf) ||
-               occursin("libtbb", lf) || occursin("onetbb", lf) ||
-               occursin("ipopt", lf) || occursin("mumps", lf) ||
-               occursin("pathsolver", lf) || occursin("libpath", lf) ||
-               occursin("libhsl", lf) || occursin("hsl_jll", lf)
-                error("GPL-incompatible binary artifact bundled (#287/#288): $(joinpath(root, f))")
-            end
-        end
-    end
-end
+rm(_BUILD_PROJECT_DIR; force = true, recursive = true)
 
-rm(_BUILD_PROJECT_DIR; force=true, recursive=true)
+# --- Step 7: Relocated EMPTY_DEPOT offline smoke test ---
+_verify_relocated_offline_smoke(_APP_DIR, _CLI_VERSION)
 
 println()
-println("Done! Standalone thin wrapper: $(_EXE_PATH) ($(round(filesize(_EXE_PATH) / 1024; digits=1)) KiB)")
-println("Core executable: $(_CORE_EXE_PATH) ($(round(filesize(_CORE_EXE_PATH) / 1024; digits=1)) KiB)")
-println("Metadata pack: $(_CACHE_PATH) ($(round(filesize(_CACHE_PATH) / 1024; digits=1)) KiB)")
-println("Sysimage: $(_SYS_PATH) ($(round(filesize(_SYS_PATH) / 1024^2; digits=1)) MiB)")
-println("Bundled artifacts: $(_ARTIFACT_COUNT) directories under $(_ARTIFACTS_DIR)")
+println("Done! Standalone thin wrapper: $(_EXE_PATH) ($(round(filesize(_EXE_PATH) / 1024; digits = 1)) KiB)")
+println("Standalone engine: $(_ENGINE_EXE_PATH) ($(round(filesize(_ENGINE_EXE_PATH) / 1024; digits = 1)) KiB)")
+println("Metadata pack: $(_CACHE_PATH) ($(round(filesize(_CACHE_PATH) / 1024; digits = 1)) KiB)")
+println("Sysimage: $(_SYS_PATH) ($(round(filesize(_SYS_PATH) / 1024^2; digits = 1)) MiB)")
+println("Bundled artifacts: $(_ARTIFACT_COUNT) directories under $(joinpath(_APP_DIR, "share", "julia", "artifacts"))")

@@ -1,449 +1,465 @@
-# Friedman-cli — macroeconometric analysis from the terminal
-# Copyright (C) 2026 Wookyung Chung <chung@friedman.jp>
+# Friedman-cli
+# Copyright (C) 2025-2026 Wookyung Chung <chung@friedman.jp>
 #
-# This program is free software: you can redistribute it and/or modify
-# it under the terms of the GNU General Public License as published by
-# the Free Software Foundation, either version 3 of the License, or
-# (at your option) any later version.
-#
-# This program is distributed in the hope that it will be useful,
-# but WITHOUT ANY WARRANTY; without even the implied warranty of
-# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
-# GNU General Public License for more details.
-#
-# You should have received a copy of the GNU General Public License
-# along with this program.  If not, see <https://www.gnu.org/licenses/>.
+# This file is part of Friedman-cli.
+# Licensed under GPL-3.0-only. See LICENSE for details.
 
-# Subcommand dispatch engine
+"""
+    HandlerResult
 
-const _BUNDLED_MEMS_VERSION = if isdefined(@__MODULE__, :MacroEconometricModels)
-    let pv = try pkgversion(MacroEconometricModels) catch; nothing end
-        pv === nothing ? "" : string(pv)
-    end
-else
-    ""
+Internal carrier allowing operation handlers to attach pre-rendered reports,
+artifacts, warnings, or an explicit reproducibility manifest alongside the
+primary result payload.
+"""
+struct HandlerResult
+    value::Any
+    reports::Dict{String,String}
+    artifacts::Vector{ArtifactPayload}
+    warnings::Vector{String}
+    repro_manifest::Union{Nothing,Dict{String,Any}}
 end
 
-const _BUNDLED_MANIFEST_STATIC = if isdefined(@__MODULE__, :MacroEconometricModels) &&
-                                    isdefined(MacroEconometricModels, :capture_manifest)
-    try
-        m = MacroEconometricModels.capture_manifest()
-        (
-            deps = Dict{String,String}(string(k) => string(v) for (k, v) in m.dependency_versions),
-            git_sha = string(m.git_sha),
+function HandlerResult(
+    value;
+    reports::Dict{String,String} = Dict{String,String}(),
+    artifacts::Vector{ArtifactPayload} = ArtifactPayload[],
+    warnings::Vector{String} = String[],
+    repro_manifest::Union{Nothing,Dict{String,Any}} = nothing,
+)
+    return HandlerResult(value, reports, artifacts, warnings, repro_manifest)
+end
+
+function _build_effective_ctx(
+    base_ctx::Union{Nothing,ExecutionContext},
+    globals::GlobalOpts,
+)::ExecutionContext
+    if base_ctx === nothing
+        return ExecutionContext(
+            seed = globals.seed,
+            format = globals.format,
+            table_layout = globals.table_layout,
+            detail = globals.detail,
+            wire_precision = globals.precision,
+            log_level = globals.log_level,
+            agent_id = globals.agent_id === nothing ? _default_agent_id(ENV) : globals.agent_id,
+            max_output_bytes = globals.max_output_bytes,
+            unsafe_allow_heavy = globals.unsafe_allow_heavy,
         )
-    catch
-        (deps = Dict{String,String}(), git_sha = "unknown")
     end
-else
-    (deps = Dict{String,String}(), git_sha = "unknown")
+    eff_format = globals.format != :json ? globals.format : base_ctx.format
+    eff_layout = globals.table_layout != :columnar ? globals.table_layout : base_ctx.table_layout
+    eff_detail = globals.detail != :full ? globals.detail : base_ctx.detail
+    eff_prec = globals.precision !== nothing ? globals.precision : base_ctx.wire_precision
+    eff_seed = globals.seed != UInt64(42) ? globals.seed : base_ctx.seed
+    eff_rng = eff_seed != base_ctx.seed ? Random.Xoshiro(eff_seed) : base_ctx.rng
+    eff_log = globals.log_level != Logging.Warn ? globals.log_level : base_ctx.log_level
+    eff_agent = globals.agent_id !== nothing ? globals.agent_id : base_ctx.agent_id
+    eff_mob = globals.max_output_bytes !== nothing ? globals.max_output_bytes : base_ctx.max_output_bytes
+    eff_unsafe = globals.unsafe_allow_heavy || base_ctx.unsafe_allow_heavy
+    return ExecutionContext(
+        base_ctx.request_id,
+        base_ctx.stdout_io,
+        base_ctx.stderr_io,
+        eff_rng,
+        eff_seed,
+        base_ctx.cwd,
+        base_ctx.data_root,
+        base_ctx.env,
+        base_ctx.cancel,
+        base_ctx.arena,
+        eff_format,
+        eff_layout,
+        eff_detail,
+        eff_prec,
+        base_ctx.pillar_mask,
+        eff_log,
+        base_ctx.started_ns,
+        eff_agent,
+        eff_mob,
+        eff_unsafe,
+        base_ctx.progress_cb,
+    )
 end
 
-const _BUNDLED_CLI_GIT_SHA = let root = dirname(dirname(@__DIR__))
+function _extract_repro_manifest(obj)::Union{Nothing,Dict{String,Any}}
     try
-        s = strip(read(pipeline(`git -C $root rev-parse --short HEAD`; stderr=devnull), String))
-        isempty(s) ? "unknown" : String(s)
+        if MEM.has_manifest(obj)
+            return manifest_to_dict(MEM.manifest(obj))
+        end
     catch
-        "unknown"
+        return nothing
     end
+    return nothing
 end
 
-const _MEMS_VERSION_CACHE = Ref{String}("")
-const _CURRENT_EXPLICIT_OPTS = Ref{Set{String}}(Set{String}())
-const _IN_DISPATCH = Ref{Bool}(false)
-const _THREAD_MODE = Ref{Symbol}(:julia_threads)
+function _envelope_exit_code(env::Envelope)::Int
+    env.status == "ok" && return 0
+    env.error !== nothing && return env.error.exit_code
+    if env.status == "partial" && env.nodes !== nothing
+        worst = 0
+        for node_info in values(env.nodes)
+            if node_info isa AbstractDict
+                err_info = get(node_info, "error", nothing)
+                if err_info isa AbstractDict
+                    code = get(err_info, "exit_code", 5)
+                    if code isa Integer && Int(code) > worst
+                        worst = Int(code)
+                    end
+                end
+            end
+        end
+        return worst > 0 ? worst : 5
+    end
+    return 1
+end
 
-"""True when the active leaf allows upstream multi-threaded execution (`:serial_safe` returns `false`, #358)."""
-_allow_upstream_threading()::Bool = _THREAD_MODE[] !== :serial_safe
+const _NON_COMPUTE_SLOT_OPS = (
+    "daemon.start",
+    "daemon.restart",
+    "daemon.status",
+    "daemon.stop",
+    "job.submit",
+    "job.status",
+    "job.wait",
+    "job.result",
+    "job.cancel",
+    "job.list",
+    "sweep",
+    "run",
+    "serve",
+)
 
-"""Execute `f` under the leaf's declarative BLAS/FFTW/Julia thread budget, restoring previous BLAS threads in `finally` ([PERF-W4] #358)."""
-function with_thread_budget(f::Function, mode::Symbol)
-    prev_mode = _THREAD_MODE[]
-    has_blas = isdefined(@__MODULE__, :BLAS)
-    prev_blas = has_blas ? BLAS.get_num_threads() : 1
-    _THREAD_MODE[] = mode
+"""
+    execute_op(op_id::AbstractString, raw_params::AbstractDict, ctx::ExecutionContext; ...) -> Envelope
+
+Validate parameters, enforce pillar scoping, execute a registered operation
+inside `with_execution_context` (and `with_compute_slot` for compute operations),
+handle optional `--save` handle persistence, `--save-plot` rendering, automatic
+tri-backend report generation, and wrap results or errors in an Envelope v2.
+"""
+function execute_op(
+    op_id::AbstractString,
+    raw_params::AbstractDict,
+    ctx::ExecutionContext;
+    save = nothing,
+    save_plot = nothing,
+    plot_theme::Symbol = :default,
+    view = nothing,
+    select = nothing,
+    horizons = nothing,
+    shocks = nothing,
+    vars = nothing,
+    max_rows = nothing,
+)::Envelope
+    op_str = String(op_id)
     try
-        if has_blas
-            if mode === :julia_threads
-                Threads.nthreads() > 1 && BLAS.set_num_threads(1)
-            elseif mode === :blas_threads
-                n_blas = isdefined(@__MODULE__, :_auto_thread_count) ? _auto_thread_count() : min(max(1, Int(Sys.CPU_THREADS)), 4)
-                BLAS.set_num_threads(n_blas)
-            elseif mode === :serial_safe
-                BLAS.set_num_threads(1)
-                isdefined(@__MODULE__, :_pin_fftw_serial!) && _pin_fftw_serial!()
+        spec = get_op(op_str)
+        if spec === nothing
+            matches = search_ops(op_str; pillar_mask = ctx.pillar_mask, limit = 5)
+            hint = isempty(matches) ?
+                "Run 'frdc schema' to list available operations." :
+                "Did you mean: " * join(String[m["op"] for m in matches], ", ") * "?"
+            throw(FrdcError(
+                "usage/unknown-op",
+                "Unknown operation '$(op_str)'.";
+                exit_code = 2,
+                retryable = true,
+                field = "op",
+                got = op_str,
+                fix_hint = hint,
+            ))
+        end
+        if !pillar_enabled(spec.pillar, ctx.pillar_mask)
+            throw(FrdcError(
+                "usage/pillar-denied",
+                "Operation '$(op_str)' belongs to disabled pillar '$(spec.pillar)'.";
+                exit_code = 2,
+                retryable = false,
+                field = "op",
+                got = op_str,
+                fix_hint = "Enable pillar '$(spec.pillar)' via --pillars.",
+            ))
+        end
+
+        check_cancelled!(ctx.cancel)
+        params = coerce_and_validate_params(spec, raw_params)
+        check_preflight_guardrails!(spec, params, ctx)
+
+        raw_result = if op_str in _NON_COMPUTE_SLOT_OPS
+            with_execution_context(ctx) do
+                check_cancelled!(ctx.cancel)
+                return spec.handler(params, ctx)
             end
-        elseif mode === :serial_safe
-            isdefined(@__MODULE__, :_pin_fftw_serial!) && _pin_fftw_serial!()
-        end
-        return f()
-    finally
-        _THREAD_MODE[] = prev_mode
-        if has_blas
-            try
-                BLAS.set_num_threads(prev_blas)
-            catch
-            end
-        end
-    end
-end
-
-function _cached_mems_version()::String
-    v = _MEMS_VERSION_CACHE[]
-    !isempty(v) && return v
-    v = if !isempty(_BUNDLED_MEMS_VERSION)
-        _BUNDLED_MEMS_VERSION
-    elseif isdefined(@__MODULE__, :MacroEconometricModels)
-        try
-            pv = pkgversion(MacroEconometricModels)
-            pv === nothing ? "unknown" : string(pv)
-        catch
-            "unknown"
-        end
-    else
-        "unknown"
-    end
-    _MEMS_VERSION_CACHE[] = v
-    return v
-end
-
-"""
-    _wants_help(args) → Bool
-
-Check if help is requested anywhere in the argument list.
-"""
-_wants_help(args::Vector{String}) = "--help" in args || "-h" in args
-
-"""
-    dispatch(entry, args)
-
-Main dispatch: walk the command tree from `entry` using `args`, then execute the matched leaf.
-"""
-function _print_warranty(io::IO, entry::Entry)
-    println(io, """
-$(entry.name) v$(entry.version) (Friedman-cli) — GNU General Public License v3.0 (GPL-3.0-only)
-Copyright (C) 2026 Wookyung Chung <chung@friedman.jp>
-Powered by MacroEconometricModels.jl (GPL-3.0-only)
-
-THERE IS NO WARRANTY FOR THE PROGRAM, TO THE EXTENT PERMITTED BY
-APPLICABLE LAW. EXCEPT WHEN OTHERWISE STATED IN WRITING THE COPYRIGHT
-HOLDERS AND/OR OTHER PARTIES PROVIDE THE PROGRAM "AS IS" WITHOUT WARRANTY
-OF ANY KIND, EITHER EXPRESSED OR IMPLIED, INCLUDING, BUT NOT LIMITED TO,
-THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR
-PURPOSE. THE ENTIRE RISK AS TO THE QUALITY AND PERFORMANCE OF THE PROGRAM
-IS WITH YOU. SHOULD THE PROGRAM PROVE DEFECTIVE, YOU ASSUME THE COST OF
-ALL NECESSARY SERVICING, REPAIR OR CORRECTION.
-
-See LICENSE (GPL-3.0-only §§ 15–16) for full warranty and liability terms.""")
-end
-
-function _print_conditions(io::IO, entry::Entry)
-    println(io, """
-$(entry.name) v$(entry.version) (Friedman-cli) — GNU General Public License v3.0 (GPL-3.0-only)
-Copyright (C) 2026 Wookyung Chung <chung@friedman.jp>
-Powered by MacroEconometricModels.jl (GPL-3.0-only)
-
-This program is free software: you can redistribute verbatim or modified
-copies of it under the terms of the GNU General Public License, version 3
-(GPL-3.0-only), as published by the Free Software Foundation.
-
-Key conditions for conveying copies (GPLv3 §§ 4–6):
-  - Retain all copyright, license, and no-warranty notices intact.
-  - Clearly mark modified versions and license the combined work under GPL-3.0-only.
-  - Provide Corresponding Source alongside any binary distribution (see SOURCE_OFFER.txt).
-
-Bundled notices & documentation (in standalone install root):
-  - LICENSE                                 (verbatim GNU GPL v3.0 text)
-  - SOURCE_OFFER.txt                        (GPLv3 §6 & MPL-2.0 §3.2(b) source offer)
-  - share/licenses/THIRD_PARTY_LICENSES.md  (third-party package, C wrapper & JLL notices)
-  - share/licenses/DATA_LICENSES.md         (bundled example dataset provenance & CC-BY-4.0)
-  - Source repository: https://github.com/FriedmanJP/Friedman-cli""")
-end
-
-function dispatch(entry::Entry, args::Vector{String}=ARGS; extra_kwargs...)
-    # Pre-dispatch globals are LEADING-ONLY (#117): they fire only as the FIRST
-    # token, before any subcommand path is consumed. The old whole-argv match
-    # swallowed a leaf option of the same name — the GPL notice printed instead
-    # of the command running, silently, exit 0 (found in W8; `forecast multivariate
-    # scenario` spells its option `--conditions-file` to dodge the old behaviour).
-    if !isempty(args)
-        if args[1] == "--version" || args[1] == "-V"
-            println(entry.name, " v", entry.version)
-            return
-        elseif args[1] == "--warranty"
-            _print_warranty(stdout, entry)
-            return
-        elseif args[1] == "--conditions"
-            _print_conditions(stdout, entry)
-            return
-        end
-    end
-
-    # Handle --help at top level only (not when a subcommand follows)
-    if isempty(args) || args[1] in ("--help", "-h")
-        print_help(stdout, entry)
-        return
-    end
-
-    return dispatch_node(entry.root, args; prog=entry.name, extra_kwargs...)
-end
-
-"""
-    _resolve_subcmd(node, tok) → (canonical_name, subcmd_or_nothing)
-
-Resolve a subcommand token through `node.aliases` before looking up `node.subcmds`.
-Always returns the canonical primary name alongside the resolved child (or `nothing`).
-"""
-function _resolve_subcmd(node::NodeCommand, tok::AbstractString)
-    t = String(tok)
-    canon = get(node.aliases, t, t)
-    return canon, get(node.subcmds, canon, nothing)
-end
-
-"""Sorted alias tokens pointing to canonical subcommand `canon` on `node`."""
-function _aliases_for(node::NodeCommand, canon::AbstractString)
-    out = String[]
-    for (al, target) in node.aliases
-        target == canon && push!(out, al)
-    end
-    return sort!(out)
-end
-
-"""
-    dispatch_node(node, args; prog, aliases)
-
-Walk into a NodeCommand, matching the first token as a canonical subcommand or alias.
-"""
-function dispatch_node(node::NodeCommand, args::Vector{String};
-                       prog::String=node.name, aliases::Vector{String}=String[], extra_kwargs...)
-    if isempty(args)
-        print_help(stdout, node; prog=prog, aliases=aliases)
-        return
-    end
-
-    subcmd_name = args[1]
-    rest = args[2:end]
-
-    # Resolve aliases BEFORE checking special-cased subcommands like `schema` (Landmine L5)
-    canon, subcmd = _resolve_subcmd(node, subcmd_name)
-
-    # schema takes a variable-length command path — dedicated dispatcher (P1-5)
-    if canon == "schema" && haskey(node.subcmds, "schema")
-        return dispatch_schema(rest; prog=prog * " schema", aliases=_aliases_for(node, "schema"))
-    end
-
-    # If first arg is a known subcommand or alias, recurse with canonical prog (carries --help through)
-    if subcmd !== nothing
-        subprog = prog * " " * canon
-        sub_aliases = _aliases_for(node, canon)
-        if subcmd isa NodeCommand
-            return dispatch_node(subcmd, rest; prog=subprog, aliases=sub_aliases, extra_kwargs...)
         else
-            return dispatch_leaf(subcmd, rest; prog=subprog, aliases=sub_aliases, extra_kwargs...)
+            with_execution_context(ctx) do
+                with_compute_slot() do
+                    with_compute_dedup(spec, params, ctx) do run_ctx
+                        check_cancelled!(run_ctx.cancel)
+                        return spec.handler(params, run_ctx)
+                    end
+                end
+            end
         end
-    end
 
-    # First arg isn't a subcommand — show help only when the first arg itself is --help/-h (#352)
-    if subcmd_name == "--help" || subcmd_name == "-h"
-        print_help(stdout, node; prog=prog, aliases=aliases)
-        return
-    end
-
-    throw(DispatchError(_unknown_command_message(prog, subcmd_name, rest; node=node)))
-end
-
-"""
-Usage message for an unknown subcommand. Once the registry's replacement map
-exists (#202), a removed v0.x / v0.13 spelling names the v1.x path; otherwise
-falls back to Levenshtein `<= 2` nearest-subcommand did-you-mean (#352).
-"""
-function _unknown_command_message(prog::AbstractString, subcmd::AbstractString,
-                                  rest::Vector{String}=String[];
-                                  node::Union{NodeCommand,Nothing}=nothing)
-    base = "$prog: unknown command '$subcmd'"
-    if isdefined(@__MODULE__, :_replacement_for)
-        parts = String.(split(String(prog)))
-        consumed = length(parts) <= 1 ? String[] : parts[2:end]
-        tokens = vcat(consumed, [String(subcmd)], rest)
-        newp = _replacement_for(tokens)
-        if newp !== nothing
-            return base * " — use `$(join(newp, " "))`"
+        if raw_result isa Envelope
+            return apply_output_budget_spill(raw_result, ctx)
         end
-    end
-    if node !== nothing && isdefined(@__MODULE__, :_nearest)
-        cands = String[k for k in keys(node.subcmds)]
-        if isempty(split(String(prog))[2:end]) && !("repl" in cands)
-            push!(cands, "repl")
+
+        obj = raw_result
+        reports = Dict{String,String}()
+        artifacts = ArtifactPayload[]
+        warnings = String[]
+        repro_manifest = nothing
+
+        if raw_result isa HandlerResult
+            obj = raw_result.value
+            reports = copy(raw_result.reports)
+            artifacts = copy(raw_result.artifacts)
+            warnings = copy(raw_result.warnings)
+            repro_manifest = raw_result.repro_manifest
         end
-        sort!(cands)
-        sugg = _nearest(String(subcmd), cands)
-        if sugg !== nothing
-            return base * " — did you mean '$sugg'?"
+
+        if repro_manifest === nothing
+            repro_manifest = _extract_repro_manifest(obj)
         end
-    end
-    return base
-end
 
-_slot_set_cli(v) = v isa AbstractString ? !isempty(v) : v !== nothing
-
-function _collect_explicit_opts(parsed::ParsedArgs, leaf::LeafCommand)
-    explicit = Set{String}()
-    for o in leaf.options
-        if haskey(parsed.options, o.name) ||
-           (!isempty(o.short) && haskey(parsed.options, o.short)) ||
-           any(a -> haskey(parsed.options, a), o.aliases) ||
-           haskey(parsed.multi, o.name) ||
-           (!isempty(o.short) && haskey(parsed.multi, o.short)) ||
-           any(a -> haskey(parsed.multi, a), o.aliases)
-            push!(explicit, o.name)
+        if save !== nothing
+            art = save_handle(obj, String(save); ctx = ctx)
+            push!(artifacts, art)
         end
-    end
-    for f in leaf.flags
-        if (f.name in parsed.flags) ||
-           (!isempty(f.short) && (f.short in parsed.flags)) ||
-           any(a -> (a in parsed.flags), f.aliases)
-            push!(explicit, f.name)
-        end
-    end
-    return explicit
-end
 
-"""
-    dispatch_leaf(leaf, args; prog)
-
-Parse arguments for a LeafCommand and call its handler.
-"""
-function dispatch_leaf(leaf::LeafCommand, args::Vector{String};
-                       prog::String=leaf.name, aliases::Vector{String}=String[], extra_kwargs...)
-    # Handle --help or no arguments when required args exist
-    if _wants_help(args)
-        print_help(stdout, leaf; prog=prog, aliases=aliases)
-        return
-    end
-
-    extra_dict = Dict{Symbol,Any}(extra_kwargs)
-    has_extra_model = haskey(extra_dict, :model) && _slot_set_cli(extra_dict[:model])
-
-    if isempty(args) && any(a -> a.required, leaf.args) && !has_extra_model
-        print_help(stdout, leaf; prog=prog, aliases=aliases)
-        return
-    end
-
-    try
-        parsed = tokenize(args, leaf)
-        bound = bind_args(parsed, leaf; has_extra_model=has_extra_model)
-        # Single-envelope JSON accumulation (P1-1 / F17; C055: the
-        # FRIEDMAN_LEGACY_OUTPUT escape hatch was removed at v1.0.0)
-        fmt = get(bound, :format, _FORCE_JSON[] ? "json" : nothing)
-        out_path = string(get(bound, :output, ""))
-        is_comp = startswith(prog, "frdc completions") || endswith(prog, " completions")
-        use_json_env = (fmt == "json") || (_FORCE_JSON[] && is_comp)
-        use_csv_env = (fmt == "csv") && isempty(out_path)
-        use_env = use_json_env || use_csv_env
-        t0 = time_ns()
-        if use_env
-            env = Envelope(command=prog)
-            env.meta = Dict{String,Any}(
-                "cli_version"  => string(FRIEDMAN_VERSION),
-                "julia"        => string(VERSION),
-                "seed"         => _SEED[],
-                "argv"         => copy(_LAST_ARGV[]),
-                "mems_version" => _cached_mems_version(),
+        if save_plot !== nothing
+            part = export_plot(
+                obj,
+                String(save_plot);
+                ctx = ctx,
+                theme = plot_theme,
+                view = view,
+                vars = vars,
             )
+            push!(artifacts, part)
+        end
+
+        if ctx.format in (:text, :latex, :html)
+            fmt_key = string(ctx.format)
+            if !haskey(reports, fmt_key) && hasmethod(MEM.report, Tuple{IO,typeof(obj)})
+                rep_text, rep_warns = render_report(
+                    obj;
+                    backend = ctx.format,
+                    max_rows = max_rows,
+                )
+                reports[fmt_key] = rep_text
+                append!(warnings, rep_warns)
+            end
+        end
+
+        env = ok_envelope(
+            op_str,
+            obj,
+            ctx;
+            reports = reports,
+            artifacts = artifacts,
+            warnings = warnings,
+            view = view,
+            select = select,
+            horizons = horizons,
+            shocks = shocks,
+            vars = vars,
+            max_rows = max_rows,
+            repro_manifest = repro_manifest,
+        )
+        return apply_output_budget_spill(env, ctx; obj = obj)
+    catch ex
+        err = map_exception(ex; op = op_str)
+        return error_envelope(op_str, err, ctx)
+    end
+end
+
+function _render_schema_json(schema_dict::Dict{String,Any})::String
+    return sprint() do io
+        write_json_value(io, schema_dict)
+    end
+end
+
+function _dispatch_meta_action(
+    action::Symbol,
+    op::Union{Nothing,OpSpec},
+    ctx::ExecutionContext,
+)::Tuple{Int,String}
+    if action == :version
+        payload = Dict{String,Any}(
+            "cli_version" => FRDC_VERSION,
+            "mems_version" => MEMS_VERSION,
+            "julia_version" => string(VERSION),
+        )
+        if ctx.format == :text
+            txt = "frdc $(payload["cli_version"]) (MacroEconometricModels $(payload["mems_version"]), Julia $(payload["julia_version"]))\n"
+            return (0, txt)
+        end
+        env = ok_envelope("version", payload, ctx)
+        return (0, render_output(env, ctx))
+    elseif action == :warranty
+        txt = sprint(MEM.warranty)
+        if ctx.format == :text
+            return (0, txt)
+        end
+        env = ok_envelope("warranty", Dict{String,Any}("text" => txt), ctx; reports = Dict("text" => txt))
+        return (0, render_output(env, ctx))
+    elseif action == :conditions
+        txt = sprint(MEM.conditions)
+        if ctx.format == :text
+            return (0, txt)
+        end
+        env = ok_envelope("conditions", Dict{String,Any}("text" => txt), ctx; reports = Dict("text" => txt))
+        return (0, render_output(env, ctx))
+    else
+        # :help delegates to progressive schema discovery
+        schema_params = Dict{Symbol,Any}()
+        if op !== nothing
+            schema_params[:op] = op.id
+        end
+        schema_dict = build_schema_response(schema_params, ctx)
+        if ctx.format == :json
+            return (0, _render_schema_json(schema_dict))
+        end
+        env = ok_envelope("schema", schema_dict, ctx)
+        return (0, render_output(env, ctx))
+    end
+end
+
+function _check_agent_budgets!(globals::GlobalOpts, ctx::ExecutionContext)::Nothing
+    bw = globals.budget_wall_ms
+    if bw !== nothing
+        el = elapsed_ms(ctx)
+        if bw <= 0 || el > Float64(bw)
+            throw(FrdcError(
+                "env/budget-exceeded",
+                "Wall-clock budget exceeded ($(round(el; digits = 1)) ms > $(bw) ms).";
+                exit_code = 6, retryable = false, field = "budget_wall_ms",
+                expected = "<= $(bw) ms", got = "$(round(el; digits = 1)) ms",
+                fix_hint = "Increase --budget-wall-ms or submit as an asynchronous job via 'frdc job submit'.",
+            ))
+        end
+    end
+    br = globals.budget_ram_mb
+    if br !== nothing
+        rss = _current_rss_mb()
+        if br <= 0 || rss > Float64(br)
+            throw(FrdcError(
+                "env/budget-exceeded",
+                "Memory budget exceeded ($(round(rss; digits = 1)) MiB > $(br) MiB).";
+                exit_code = 6, retryable = false, field = "budget_ram_mb",
+                expected = "<= $(br) MiB", got = "$(round(rss; digits = 1)) MiB",
+                fix_hint = "Increase --budget-ram-mb or reduce problem dimensions.",
+            ))
+        end
+    end
+    return nothing
+end
+
+function _dispatch_exec_with_budget(
+    op_id::String,
+    raw_params::Dict{String,Any},
+    eff_ctx::ExecutionContext,
+    globals::GlobalOpts,
+)::Envelope
+    try
+        _check_agent_budgets!(globals, eff_ctx)
+    catch ex
+        return error_envelope(op_id, map_exception(ex; op = op_id), eff_ctx)
+    end
+    bw = globals.budget_wall_ms
+    timer = (bw !== nothing && bw > 0) ?
+        Timer(_ -> cancel!(eff_ctx.cancel, "budget_wall_ms exceeded"), Float64(bw) / 1000.0) : nothing
+    env = try
+        execute_op(
+            op_id, raw_params, eff_ctx;
+            save = globals.save, save_plot = globals.save_plot, plot_theme = globals.plot_theme,
+            view = globals.view, select = globals.select, horizons = globals.horizons,
+            shocks = globals.shocks, vars = globals.vars, max_rows = globals.max_rows,
+        )
+    finally
+        timer !== nothing && close(timer)
+    end
+    try
+        _check_agent_budgets!(globals, eff_ctx)
+    catch ex
+        return error_envelope(op_id, map_exception(ex; op = op_id), eff_ctx)
+    end
+    return env
+end
+
+"""
+    dispatch(args::Vector{String}; ctx::Union{Nothing,ExecutionContext}=nothing, stdin_io::Union{Nothing,IO}=nothing) -> Tuple{Int,String}
+
+Pure, side-effect-free top-level CLI dispatcher. Parses `args`, constructs an
+isolated `ExecutionContext`, executes meta actions, MCP/daemon control commands,
+DAG pipelines, or standard operations, and returns `(exit_code, rendered_output)`.
+"""
+function dispatch(
+    args::Vector{String};
+    ctx::Union{Nothing,ExecutionContext} = nothing,
+    stdin_io::Union{Nothing,IO} = nothing,
+)::Tuple{Int,String}
+    try
+        parsed = parse_cli_args(args; stdin_io = stdin_io)
+        eff_ctx = _build_effective_ctx(ctx, parsed.globals)
+
+        if parsed.meta_action !== nothing
+            return _dispatch_meta_action(parsed.meta_action, parsed.op, eff_ctx)
+        end
+
+        if parsed.op_id == "serve"
+            spec = parsed.op
+            params = coerce_and_validate_params(spec, parsed.raw_params)
+            eff_mask = eff_ctx.pillar_mask & parse_pillar_mask(String(params[:pillars]))
+            in_stream = stdin_io !== nothing ? stdin_io : (ctx === nothing ? Base.stdin : IOBuffer())
+            out_stream = (ctx === nothing && (stdin_io === nothing || stdin_io === Base.stdin)) ? Base.stdout : eff_ctx.stdout_io
+            with_execution_context(eff_ctx) do
+                serve_mcp(
+                    in_stream,
+                    out_stream;
+                    mode = params[:mode],
+                    pillar_mask = eff_mask,
+                    ops_filter = params[:ops],
+                )
+            end
+            rendered = out_stream isa IOBuffer ? String(take!(out_stream)) : ""
+            return (0, rendered)
+        end
+
+        if parsed.op_id == "schema" &&
+           eff_ctx.format == :json &&
+           parsed.globals.save === nothing &&
+           parsed.globals.save_plot === nothing
             try
-                env.meta["manifest"] = _envelope_manifest()
-            catch
-                # provenance is best-effort — never break the envelope over it
+                _check_agent_budgets!(parsed.globals, eff_ctx)
+                check_cancelled!(eff_ctx.cancel)
+                params = coerce_and_validate_params(parsed.op, parsed.raw_params)
+                schema_dict = build_schema_response(params, eff_ctx)
+                _check_agent_budgets!(parsed.globals, eff_ctx)
+                return (0, _render_schema_json(schema_dict))
+            catch ex
+                err = map_exception(ex; op = "schema")
+                env = error_envelope("schema", err, eff_ctx)
+                return (_envelope_exit_code(env), render_output(env, eff_ctx))
             end
-            _ENVELOPE[] = env
         end
-        prev_explicit = _CURRENT_EXPLICIT_OPTS[]
-        prev_in_dispatch = _IN_DISPATCH[]
-        prev_json_to_file = _ENVELOPE_JSON_TO_FILE[]
-        _CURRENT_EXPLICIT_OPTS[] = _collect_explicit_opts(parsed, leaf)
-        _IN_DISPATCH[] = true
-        _ENVELOPE_JSON_TO_FILE[] = false
-        try
-            _run_leaf = () -> with_thread_budget(leaf.thread_mode) do
-                if use_env && _ENVELOPE[] !== nothing
-                    try
-                        _ENVELOPE[].meta["manifest"] = _envelope_manifest()
-                    catch
-                    end
-                end
-                if isempty(extra_dict)
-                    return leaf.handler(; bound...)
-                else
-                    merged = Dict{Symbol,Any}(pairs(bound))
-                    for (k, v) in extra_dict
-                        cur = get(merged, k, nothing)
-                        if !_slot_set_cli(cur)
-                            merged[k] = v
-                        end
-                    end
-                    return leaf.handler(; merged...)
-                end
-            end
-            result = isdefined(@__MODULE__, :with_handle_cache) ?
-                with_handle_cache(_run_leaf) : _run_leaf()
-            if use_json_env && _ENVELOPE[] !== nothing
-                _ENVELOPE[].meta["elapsed_ms"] = (time_ns() - t0) / 1e6
-                if _ENVELOPE_JSON_TO_FILE[] && !isempty(out_path)
-                    _validate_output_path(out_path)
-                    open(_expanduser(out_path), "w") do io
-                        render(_ENVELOPE[], :json, io)
-                    end
-                    _status("Results written to $out_path")
-                    _ENVELOPE_EMITTED[] = true
-                else
-                    render(_ENVELOPE[], :json, stdout)
-                    _ENVELOPE_EMITTED[] = true
-                end
-            elseif use_csv_env && _ENVELOPE[] !== nothing
-                render(_ENVELOPE[], :csv, stdout)
-                if length(_ENVELOPE[].tables) > 1
-                    extra_names = join(string.(first.(_ENVELOPE[].tables[2:end])), ", ")
-                    _status("Note: CSV stdout emitted primary table '$(_ENVELOPE[].tables[1].first)' only; " *
-                            "omitted secondary table(s): $extra_names (use -o <file.csv> for per-table files or --format json)")
-                end
-            end
-            return result
-        catch e
-            if e isa Base.IOError && e.code == Base.UV_EPIPE
-                rethrow()
-            end
-            # In JSON mode, attach error to envelope, render, then rethrow for exit code
-            if use_json_env && _ENVELOPE[] !== nothing
-                if e isa CliError
-                    set_error!(_ENVELOPE[], e.code, e.message; hint=e.hint)
-                else
-                    # W2/#137 (D-4): consult the MEMs domain mapping FIRST so the
-                    # envelope's error.code agrees with the exit class run_cli
-                    # derives from the same mapping — a raw ConvergenceError used
-                    # to be enveloped internal/error while the process exited 5.
-                    mapped = _domain_error_class(e)
-                    if mapped !== nothing
-                        set_error!(_ENVELOPE[], mapped.code, mapped.message; hint=mapped.hint)
-                    else
-                        set_error!(_ENVELOPE[], "internal/error", sprint(showerror, e))
-                    end
-                end
-                _ENVELOPE[].meta["elapsed_ms"] = (time_ns() - t0) / 1e6
-                render(_ENVELOPE[], :json, stdout)
-                _ENVELOPE_EMITTED[] = true
-            end
-            rethrow()
-        finally
-            _ENVELOPE[] = nothing
-            _CURRENT_EXPLICIT_OPTS[] = prev_explicit
-            _IN_DISPATCH[] = prev_in_dispatch
-            _ENVELOPE_JSON_TO_FILE[] = prev_json_to_file
-        end
-    catch e
-        if e isa ParseError
-            throw(ParseError("$prog: $(e.message)"))
+
+        eff_params = if parsed.op_id == "run" && get(parsed.raw_params, "spec", nothing) == "-" && stdin_io !== nothing
+            raw_copy = copy(parsed.raw_params)
+            raw_copy["spec"] = read(stdin_io, String)
+            raw_copy
         else
-            rethrow()
+            parsed.raw_params
         end
+
+        env = _dispatch_exec_with_budget(parsed.op_id, eff_params, eff_ctx, parsed.globals)
+        return (_envelope_exit_code(env), render_output(env, eff_ctx))
+    catch ex
+        err = map_exception(ex)
+        fallback_ctx = ctx === nothing ? ExecutionContext() : ctx
+        env = error_envelope("", err, fallback_ctx)
+        return (err.exit_code, render_output(env, fallback_ctx))
     end
 end

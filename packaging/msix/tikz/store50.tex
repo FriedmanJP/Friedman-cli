@@ -1,0 +1,17 @@
+% Friedman-cli (frdc) — Windows MSIX StoreLogo (50 x 50, transparent outer margin)
+\documentclass[border=0pt]{standalone}
+\input{frdc_style}
+
+\begin{document}
+\begin{tikzpicture}[x=1cm, y=1cm]
+  % Exact square bounding box (5.0 cm x 5.0 cm) with transparent outer margin
+  \path[use as bounding box] (0, 0) rectangle (5.0, 5.0);
+
+  % Minimal light-theme rounded plate
+  \fill[frdcBg, rounded corners=1.00cm] (0.26, 0.26) rectangle (4.74, 4.74);
+  \draw[frdcBorder, line width=0.11cm, rounded corners=1.00cm] (0.26, 0.26) rectangle (4.74, 4.74);
+
+  % Optically centered compact TikZ IRF curve
+  \frdcIRF{0.88}{1.08}{3.22}{2.80}{0.28cm}{0.11cm}{0.25cm}{0.00cm}{1}
+\end{tikzpicture}
+\end{document}

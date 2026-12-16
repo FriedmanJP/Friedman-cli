@@ -1,146 +1,342 @@
-# CliError taxonomy + stable exit codes (P1-4; F23, F24, F62)
-
-"""
-    CliError(code, message; hint="")
-
-Typed CLI error. Exit class is derived from the code prefix:
-
-| Prefix   | Exit code | Meaning        |
-|----------|-----------|----------------|
-| usage/*  | 2         | CLI usage      |
-| data/*   | 3         | Input data     |
-| config/* | 4         | Config/TOML    |
-| model/*  | 5         | Model/domain   |
-| env/*    | 6         | Environment    |
-| other    | 1         | Internal/bug   |
-"""
-struct CliError <: Exception
-    code::String
-    message::String
-    hint::String
-end
-CliError(code::String, message::String; hint::String="") = CliError(code, message, hint)
-
-const _EXIT_CLASSES = Dict(
-    "usage" => 2,
-    "data" => 3,
-    "config" => 4,
-    "model" => 5,
-    "env" => 6,
-)
-
-"""Map an error-code string to its process exit code (2–6, or 1 for unprefixed).
-Shared by `exit_class(::CliError)` and `set_error!`'s `exit_code` field (W2/#137)
-so the envelope's `error.exit_code` can never disagree with the process exit."""
-exit_class(code::AbstractString) = get(_EXIT_CLASSES, first(split(code, '/'; limit=2)), 1)
-
-"""Map a CliError to its process exit code (2–6, or 1 for unprefixed)."""
-exit_class(e::CliError) = exit_class(e.code)
-
-function Base.showerror(io::IO, e::CliError)
-    print(io, e.code, ": ", e.message)
-    isempty(e.hint) || print(io, " (hint: ", e.hint, ")")
-end
-
-# ── MEMs domain-error mapping (C050 / MEMs#245) ───────────
-# MEMs 0.7.0 introduced a typed exception hierarchy rooted at `MacroModelError`.
-# Before C050, these fell through `run_cli`'s generic branch → exit 1 (internal
-# bug). Map them to the model class (exit 5) so agents can distinguish a genuine
-# model/domain failure from a CLI bug.
+# Friedman-cli
+# Copyright (C) 2025-2026 Wookyung Chung <chung@friedman.jp>
 #
-# Matching is by runtime type NAME, not `isa MacroEconometricModels.X`, so this
-# stays correct whether the real package or the test mock is the in-scope
-# `MacroEconometricModels` (src files are `include`d into the test scope).
+# This file is part of Friedman-cli.
+# Licensed under GPL-3.0-only. See LICENSE for details.
 
-"""Human-readable message for a caught exception; prefers a `.msg` field (all
-`MacroModelError` subtypes carry one) and falls back to `showerror`."""
-function _err_message(e)
-    if hasproperty(e, :msg)
-        m = getproperty(e, :msg)
-        m isa AbstractString && return String(m)
-    end
-    return sprint(showerror, e)
-end
+const _OPTIONAL_WEAKDEPS = ("NonlinearSolve", "Ipopt", "PATHSolver", "XLSX", "ZipFile")
 
-"""True if `T` or any of its supertypes is named `sym` (module-agnostic isa)."""
-function _has_supertype_named(::Type{T}, sym::Symbol) where {T}
-    S = T
-    while S !== Any
-        nameof(S) === sym && return true
-        S = supertype(S)
-    end
-    return false
+"""
+    FrdcError <: Exception
+
+Structured, machine-actionable CLI and engine error carrying canonical error code,
+deterministic exit code, self-healing hints, and optional RFC 6902 patch suggestions.
+"""
+struct FrdcError <: Exception
+    code::String
+    exit_code::Int
+    message::String
+    retryable::Bool
+    mems_exception::Union{Nothing,String}
+    field::Union{Nothing,String}
+    expected::Union{Nothing,String}
+    got::Union{Nothing,String}
+    fix_hint::Union{Nothing,String}
+    suggested_patch::Union{Nothing,Vector{Dict{String,Any}}}
+    schema_ref::Union{Nothing,String}
 end
 
 """
-    _domain_error_class(e) → Union{CliError,Nothing}
+    exit_code_for(code::AbstractString) -> Int
 
-Translate a MacroEconometricModels domain exception into a typed `CliError`.
-Returns `nothing` when `e` is not one, so the caller falls back to the
-generic internal-error path (exit 1).
-
-- `ConvergenceError`     → `model/convergence` (5)
-- `IdentificationError`  → `model/identification` (5)
-- `SingularSystemError`  → `model/singular` (5)
-- `SerializationError`   → `data/serialization` (3) — a saved artifact/handle is
-  unreadable or version-incompatible, i.e. a bad input artifact, not a model bug.
-- `StochasticSingularityError` → `model/stochastic-singularity` (5) — W4/#139:
-  a direct `Exception` (NOT under `MacroModelError`), thrown by the DSGE Kalman
-  likelihood when observables exceed structural shocks with no measurement error.
-- `DSGESolveError`       → `model/solve` (5) — W4/#139: also a direct `Exception`;
-  thrown when the numerical steady state fails the equilibrium conditions or the
-  constrained NLopt solver does not converge.
-- any other `MacroModelError` subtype → `model/error` (5)
+Map a namespaced error code (`usage/*`, `data/*`, `spec/*`, `model/*`, `env/*`) to
+its deterministic CLI exit code.
 """
-function _domain_error_class(e)
-    e isa Exception || return nothing
-    tn = nameof(typeof(e))
-    if tn === :ConvergenceError
-        return CliError("model/convergence", _err_message(e);
-                        hint="raise --max-iter, try a different start, or rescale the data")
-    elseif tn === :IdentificationError
-        return CliError("model/identification", _err_message(e);
-                        hint="check identifying restrictions / instruments")
-    elseif tn === :SingularSystemError
-        return CliError("model/singular", _err_message(e);
-                        hint="near-singular system — drop collinear series or add observations")
-    elseif tn === :SerializationError
-        return CliError("data/serialization", _err_message(e);
-                        hint="the saved artifact is unreadable or version-incompatible")
-    elseif tn === :StochasticSingularityError
-        return CliError("model/stochastic-singularity", _err_message(e);
-                        hint="the state-space is stochastically singular — add measurement " *
-                             "error or reduce the number of observables")
-    elseif tn === :DSGESolveError
-        return CliError("model/solve", _err_message(e);
-                        hint="no valid solution at these parameters — check the steady-state " *
-                             "guess/bounds, or the parameterization (try `dsge determinacy-map`)")
-    elseif _has_supertype_named(typeof(e), :MacroModelError)
-        return CliError("model/error", _err_message(e))
-    elseif e isa ErrorException && occursin("All posterior draws are non-stationary", _err_message(e))
-        return CliError("model/nonstationary", _err_message(e);
-                        hint="reduce lag order, tighten shrinkage, or transform non-stationary series")
-    elseif e isa ArgumentError && _is_orientation_error(_err_message(e))
-        # MEMs' `_orient_data` (DSGE bayes/HA paths, #142) throws a plain
-        # ArgumentError when no data dimension matches the observable count.
-        # It is untyped upstream, so match its distinctive message.
-        return CliError("data/orientation", _err_message(e);
-                        hint="pass data as T×n (time in rows, variables in columns); transpose if it is n×T")
-    elseif e isa ArgumentError && _is_missing_solver_ext_error(_err_message(e))
-        # MEMs v1.1.1 demoted Ipopt (EPL-2.0) and PATHSolver (proprietary) to
-        # optional weakdeps (#312 / MEMs#930); missing weakdeps raise an
-        # ArgumentError instructing the user to use built-in :madnlp.
-        return CliError("env/missing-dep", _err_message(e);
-                        hint="use built-in GPL-3.0-compatible --constraint-solver madnlp (default for nonlinear constraints)")
+function exit_code_for(code::AbstractString)::Int
+    startswith(code, "usage/") && return 2
+    startswith(code, "data/") && return 3
+    startswith(code, "spec/") && return 4
+    startswith(code, "model/") && return 5
+    startswith(code, "env/") && return 6
+    return 1
+end
+
+function _opt_str(x::Union{Nothing,AbstractString})::Union{Nothing,String}
+    return x === nothing ? nothing : String(x)
+end
+
+function FrdcError(
+    code::AbstractString,
+    message::AbstractString;
+    exit_code::Int = exit_code_for(code),
+    retryable::Bool = false,
+    mems_exception::Union{Nothing,AbstractString} = nothing,
+    field::Union{Nothing,AbstractString} = nothing,
+    expected::Union{Nothing,AbstractString} = nothing,
+    got::Union{Nothing,AbstractString} = nothing,
+    fix_hint::Union{Nothing,AbstractString} = nothing,
+    suggested_patch::Union{Nothing,Vector{Dict{String,Any}}} = nothing,
+    schema_ref::Union{Nothing,AbstractString} = nothing,
+)
+    return FrdcError(
+        String(code),
+        exit_code,
+        String(message),
+        retryable,
+        _opt_str(mems_exception),
+        _opt_str(field),
+        _opt_str(expected),
+        _opt_str(got),
+        _opt_str(fix_hint),
+        suggested_patch,
+        _opt_str(schema_ref),
+    )
+end
+
+function Base.showerror(io::IO, e::FrdcError)
+    print(io, "FrdcError [", e.code, ", exit=", e.exit_code, "]: ", e.message)
+    if e.fix_hint !== nothing && !isempty(e.fix_hint)
+        print(io, " (hint: ", e.fix_hint, ")")
     end
     return nothing
 end
 
-"""True if `msg` is MEMs' data-orientation ArgumentError (#142). Matched on a
-stable ASCII substring since upstream does not give it a typed exception."""
-_is_orientation_error(msg::AbstractString) =
-    occursin("neither dimension equals the number of observables", msg)
+function _extract_exc_message(ex)::String
+    if hasproperty(ex, :msg)
+        m = getproperty(ex, :msg)
+        if m isa AbstractString && !isempty(m)
+            return String(m)
+        end
+    end
+    return sprint(showerror, ex)
+end
 
-"""True if `msg` is MEMs' optional weakdep solver error for Ipopt/PATHSolver (#312)."""
-_is_missing_solver_ext_error(msg::AbstractString) =
-    occursin("Ipopt not loaded", msg) || occursin("PATHSolver not loaded", msg)
+function _schema_ref_for(op::Union{Nothing,AbstractString})::Union{Nothing,String}
+    op === nothing && return nothing
+    s = strip(String(op))
+    isempty(s) && return nothing
+    return "frdc://schema/" * s
+end
+
+function _match_optional_weakdep(msg::AbstractString)::Union{Nothing,String}
+    low = lowercase(String(msg))
+    for dep in _OPTIONAL_WEAKDEPS
+        if occursin(lowercase(dep), low)
+            return dep
+        end
+    end
+    return nothing
+end
+
+"""
+    error_exit_class(::Type{<:MEM.MacroModelError}) -> Int
+
+Return the deterministic exit code class for a `MacroEconometricModels.MacroModelError` subtype.
+"""
+function error_exit_class(::Type{T})::Int where {T<:MEM.MacroModelError}
+    T <: MEM.DataValidationError && return 3
+    T <: MEM.SerializationError && return 3
+    T <: MEM.SpecificationError && return 4
+    T <: MEM.ConvergenceError && return 5
+    T <: MEM.IdentificationError && return 5
+    T <: MEM.SingularSystemError && return 5
+    T <: MEM.DSGESolveError && return 5
+    T <: MEM.StochasticSingularityError && return 5
+    return 5
+end
+
+"""
+    map_exception(ex; op=nothing) -> FrdcError
+
+Convert any Julia or `MacroEconometricModels.MacroModelError` exception into a typed
+`FrdcError` with deterministic exit code, retryability flag, and self-healing hints.
+"""
+function map_exception(ex; op::Union{Nothing,AbstractString} = nothing)::FrdcError
+    ex isa FrdcError && return ex
+    sref = _schema_ref_for(op)
+
+    if ex isa MEM.DataValidationError
+        cols = hasproperty(ex, :columns) ? getproperty(ex, :columns) : nothing
+        fld = (cols !== nothing && !isempty(cols)) ? join(string.(cols), ",") : nothing
+        nmiss = hasproperty(ex, :n_missing) ? getproperty(ex, :n_missing) : nothing
+        got_s = nmiss !== nothing ? "n_missing=$(nmiss)" : nothing
+        return FrdcError(
+            "data/validation",
+            _extract_exc_message(ex);
+            exit_code = 3,
+            retryable = false,
+            mems_exception = "DataValidationError",
+            field = fld,
+            expected = "complete finite observations",
+            got = got_s,
+            fix_hint = "Clean missing or non-finite values before estimation (for example via data.dropna or data.fix).",
+            schema_ref = sref,
+        )
+    elseif ex isa MEM.SerializationError
+        return FrdcError(
+            "data/serialization",
+            _extract_exc_message(ex);
+            exit_code = 3,
+            retryable = false,
+            mems_exception = "SerializationError",
+            fix_hint = "Verify the .jld2 handle file integrity and format version 2, or re-save the handle.",
+            schema_ref = sref,
+        )
+    elseif ex isa MEM.SpecificationError
+        ctx_val = hasproperty(ex, :context) ? getproperty(ex, :context) : nothing
+        fld = (ctx_val !== nothing && !isempty(string(ctx_val))) ? string(ctx_val) : nothing
+        return FrdcError(
+            "spec/invalid",
+            _extract_exc_message(ex);
+            exit_code = 4,
+            retryable = true,
+            mems_exception = "SpecificationError",
+            field = fld,
+            fix_hint = "Review model specification, lag order, sample size, and parameter bounds.",
+            schema_ref = sref,
+        )
+    elseif ex isa MEM.ConvergenceError
+        max_it = hasproperty(ex, :max_iter) ? getproperty(ex, :max_iter) : nothing
+        iters = hasproperty(ex, :iters) ? getproperty(ex, :iters) : nothing
+        resid = hasproperty(ex, :residual) ? getproperty(ex, :residual) : nothing
+        tol = hasproperty(ex, :tol) ? getproperty(ex, :tol) : nothing
+        patch = if max_it isa Integer && max_it > 0
+            [Dict{String,Any}("op" => "replace", "path" => "/max_iter", "value" => Int(max_it) * 2)]
+        else
+            nothing
+        end
+        exp_s = tol !== nothing ? "residual <= $(tol)" : nothing
+        got_s = (resid !== nothing && iters !== nothing) ? "residual=$(resid) at iter=$(iters)" : nothing
+        return FrdcError(
+            "model/convergence",
+            _extract_exc_message(ex);
+            exit_code = 5,
+            retryable = true,
+            mems_exception = "ConvergenceError",
+            expected = exp_s,
+            got = got_s,
+            fix_hint = "Increase --max-iter, relax tolerance, or adjust starting values.",
+            suggested_patch = patch,
+            schema_ref = sref,
+        )
+    elseif ex isa MEM.IdentificationError
+        rk = hasproperty(ex, :rank) ? getproperty(ex, :rank) : nothing
+        req_rk = hasproperty(ex, :required_rank) ? getproperty(ex, :required_rank) : nothing
+        return FrdcError(
+            "model/identification",
+            _extract_exc_message(ex);
+            exit_code = 5,
+            retryable = true,
+            mems_exception = "IdentificationError",
+            expected = req_rk !== nothing ? "rank >= $(req_rk)" : nothing,
+            got = rk !== nothing ? "rank = $(rk)" : nothing,
+            fix_hint = "Verify structural identification restrictions, instruments, or parameter rank conditions.",
+            schema_ref = sref,
+        )
+    elseif ex isa MEM.SingularSystemError
+        cvars = hasproperty(ex, :collinear_vars) ? getproperty(ex, :collinear_vars) : nothing
+        fld = (cvars !== nothing && !isempty(cvars)) ? join(string.(cvars), ",") : nothing
+        cnd = hasproperty(ex, :cond) ? getproperty(ex, :cond) : nothing
+        return FrdcError(
+            "model/singular",
+            _extract_exc_message(ex);
+            exit_code = 5,
+            retryable = true,
+            mems_exception = "SingularSystemError",
+            field = fld,
+            got = cnd !== nothing ? "cond=$(cnd)" : nothing,
+            fix_hint = "Remove collinear variables, reduce lag order, or apply regularization.",
+            schema_ref = sref,
+        )
+    elseif ex isa MEM.DSGESolveError
+        return FrdcError(
+            "model/dsge-solve",
+            _extract_exc_message(ex);
+            exit_code = 5,
+            retryable = true,
+            mems_exception = "DSGESolveError",
+            fix_hint = "Check steady-state calibration, Blanchard-Kahn determinacy conditions, or solver settings.",
+            schema_ref = sref,
+        )
+    elseif ex isa MEM.StochasticSingularityError
+        return FrdcError(
+            "model/stochastic-singularity",
+            _extract_exc_message(ex);
+            exit_code = 5,
+            retryable = false,
+            mems_exception = "StochasticSingularityError",
+            fix_hint = "Add measurement errors or ensure the number of observables does not exceed structural shocks.",
+            schema_ref = sref,
+        )
+    elseif ex isa MEM.MacroModelError
+        return FrdcError(
+            "model/macro-error",
+            _extract_exc_message(ex);
+            exit_code = 5,
+            retryable = false,
+            mems_exception = string(nameof(typeof(ex))),
+            fix_hint = "Inspect the model diagnostics and input specification.",
+            schema_ref = sref,
+        )
+    elseif ex isa ArgumentError
+        msg = _extract_exc_message(ex)
+        dep = _match_optional_weakdep(msg)
+        if dep !== nothing
+            return FrdcError(
+                "env/missing-optional-dep",
+                msg;
+                exit_code = 6,
+                retryable = false,
+                got = dep,
+                fix_hint = "Install and load optional extension $(dep) in the active environment, or select a core solver/format.",
+                schema_ref = sref,
+            )
+        end
+        return FrdcError(
+            "spec/invalid",
+            msg;
+            exit_code = 4,
+            retryable = true,
+            fix_hint = "Review model specification, lag order, sample size, and input parameter values.",
+            schema_ref = sref,
+        )
+    elseif ex isa DomainError
+        return FrdcError(
+            "model/domain",
+            _extract_exc_message(ex);
+            exit_code = 5,
+            retryable = true,
+            fix_hint = "Verify parameter bounds, positive-definiteness, and valid numeric domains for the requested operation.",
+            schema_ref = sref,
+        )
+    elseif ex isa DimensionMismatch
+        return FrdcError(
+            "spec/dimension-mismatch",
+            _extract_exc_message(ex);
+            exit_code = 4,
+            retryable = true,
+            fix_hint = "Verify input matrix/vector dimensions and selected variable counts.",
+            schema_ref = sref,
+        )
+    elseif ex isa SystemError || ex isa Base.IOError
+        return FrdcError(
+            "data/io-error",
+            _extract_exc_message(ex);
+            exit_code = 3,
+            retryable = false,
+            fix_hint = "Verify that the file path exists, is accessible, and has valid permissions.",
+            schema_ref = sref,
+        )
+    else
+        return FrdcError(
+            "internal/unexpected",
+            sprint(showerror, ex);
+            exit_code = 1,
+            retryable = false,
+            fix_hint = "Inspect the unexpected internal error details and report if reproducible.",
+            schema_ref = sref,
+        )
+    end
+end
+
+"""
+    error_to_dict(e::FrdcError) -> Dict{String,Any}
+
+Convert `FrdcError` into a dictionary matching `schema/envelope-v2.json` ErrorPayload.
+"""
+function error_to_dict(e::FrdcError)::Dict{String,Any}
+    d = Dict{String,Any}(
+        "code" => e.code,
+        "exit_code" => e.exit_code,
+        "retryable" => e.retryable,
+        "message" => e.message,
+    )
+    e.mems_exception !== nothing && (d["mems_exception"] = e.mems_exception)
+    e.field !== nothing && (d["field"] = e.field)
+    e.expected !== nothing && (d["expected"] = e.expected)
+    e.got !== nothing && (d["got"] = e.got)
+    e.fix_hint !== nothing && (d["fix_hint"] = e.fix_hint)
+    e.suggested_patch !== nothing && (d["suggested_patch"] = e.suggested_patch)
+    e.schema_ref !== nothing && (d["schema_ref"] = e.schema_ref)
+    return d
+end

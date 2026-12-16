@@ -1,92 +1,69 @@
-# [Friedman-cli](@id home)
+# [Friedman-cli (`frdc`)](@id frdc_index)
 
-**Friedman-cli** is an action-first command-line interface and MCP server for macroeconomic, time-series, panel, cross-sectional, and structural equilibrium econometrics, backed by [MacroEconometricModels.jl](https://friedmanjp.github.io/MacroEconometricModels.jl/dev/).
+`Friedman-cli` (`frdc` **v2.0.0**) is an agent-native econometric and structural-macro CLI/MCP runtime over [MacroEconometricModels.jl](https://api.friedman.jp/MacroEconometricModels.jl/stable/) (`=2.1.3`) and Julia `1.13+`: **403** deterministic operations, pure JLD2 v2 storage, zero-GC C99 Overwatch (`FRDIPC v3`), **4** non-stdlib `[deps]` (`MacroEconometricModels`, `JLD2`, `JSON3`, `Tables`), and **`GPL-3.0-only`** licensing.
 
-Use `verb [family] model` pipelines across CSV files, native typed data/model handles (`.jld2`, `.jls`, `.fmod`), bundled datasets (`:denmark`, `:fred_qd`, `:pwt`, `:mpdta`, and others), and TOML or model-card specifications—emitting human-readable tables, CSV exports, or strict v1 JSON envelopes (`--format json`) for automated agents.
+## Progressive 3-Depth Discovery
 
----
-
-## Domain Workflows
-
-Start with [Getting Started](@ref gs-installation), pick the econometric workflow matching your data and identification strategy below, or jump straight to the [CLI Reference Overview](@ref cli-overview).
-
-| Workflow Chapter | Primary Verbs & Families | Core Coverage |
-|---|---|---|
-| [Data Management & Simulation](@ref chap-data) | `data`, `data simulate` | Builtin datasets, import/export, FRED transforms, balancing, synthetic DGP simulators |
-| [Univariate, Filters & Spectral](@ref chap-univariate) | `filter`, `spectral`, `estimate univariate` | HP/Hamilton/BN/BK/BHP/X-13 filters, spectra, ARIMA/SARIMA/ARFIMA/ARDL/NARDL/MIDAS, state-space, TVP |
-| [Volatility & Multivariate GARCH](@ref chap-volatility) | `estimate\|forecast\|predict\|residuals volatility` | ARCH, GARCH, EGARCH, GJR, APARCH, CGARCH, IGARCH, FIGARCH/FIEGARCH, SV, GARCH-MIDAS, CCC/DCC/BEKK |
-| [Regime-Switching & Nonlinear TS](@ref chap-nonlinear) | `estimate\|forecast\|predict\|residuals regime` | Markov-switching AR & regression, SETAR, STAR, threshold regression, nonlinearity tests |
-| [VAR, BVAR, VECM & Factor Models](@ref chap-multivariate) | `estimate multivariate\|factor`, `forecast` | VAR, BVAR, VECM, MF-VAR, TVP-VAR, FAVAR, QFM/GaR, QVAR/QFAVAR, FHLZ/GDFM-I(1)/TV-GDFM, LMS-SVAR, SSVARMA |
-| [Structural ID, LP & Innovation Accounting](@ref chap-structural) | `estimate multivariate svar\|svec\|lp`, `irf`, `fevd`, `hd` | Cholesky, long-run, sign/narrative/Arias/Uhlig, proxy/max-share/GMM, ICA/CvM, LMS-SVAR, Lanne–Luoto, spectral FEVD, TVV/SV-VAR |
-| [Nowcasting & Forecast Evaluation](@ref chap-nowcast) | `nowcast`, `filter`, `forecast evaluate` | DFM EM / Bayesian / GDFM nowcasting, bridge equations, Eurocoin & bandpass-GDFM filters, news decomposition, DM & Clark-West tests |
-| [Regression, Systems & GMM/SMM](@ref chap-regression) | `estimate\|predict\|residuals regression` | OLS/WLS, IV/2SLS, quantile (IPM/simplex), RDD, Ridge/Lasso/EN, Huber/MM, FMOLS/DOLS, SUR/3SLS, GMM (incl. CUE), SMM, KDE |
-| [Discrete Choice, Count & Selection](@ref chap-choice) | `estimate\|predict\|residuals choice`, `tobit`, `heckman` | Binary/ordered/multinomial logit & probit, RI-logit (`ri-logit`), Poisson/NegBin, censored/truncated/selection models |
-| [Panel Data, Panel VAR & Causal DiD](@ref chap-panel) | `estimate panel`, `irf\|fevd\|test pvar`, `did` | FE/RE/FD/Hausman-Taylor, panel logit/probit/PMG/quantile (`xtqreg`), PVAR + GMM/FEVD/tests, DiD, event studies, LP-DiD |
-| [Representative-Agent & Bayesian DSGE](@ref chap-dsge) | `dsge` (RA, ABCD, DSGE-VAR & Bayes) | Steady state, 1st/2nd/3rd-order/projection solvers, perfect foresight, OccBin (`madnlp`), canonical ABCD invertibility, DSGE-VAR, SMC/MH Bayes |
-| [Heterogeneous-Agent, CT & OLG Models](@ref chap-hadsge) | `hadsge`, `dsge ct\|olg\|dcegm\|lifecycle\|firm\|bank` | Sequence-space HA (`HouseholdSystem`), Krusell-Smith / Hank, HACT continuous-time, OLG, DCEGM, firm/bank |
-| [Policy Counterfactuals & Optimal Policy](@ref chap-policy) | `policy` | Policy causal menus, rule counterfactuals, behavioral RI news, historical simulations, OPP, DARE sufficiency & spanning |
-| [Rational Inattention](@ref chap-ri) | `ri`, `estimate choice ri-logit` | LQG Sims–Kalman & dynamic RI transitions, Maćkowiak–Wiederholt attention allocation, Coibion–Gorodnichenko tests, Matějka–McKay discrete choice & IIA |
-| [Input-Output & Production Networks](@ref chap-io) | `io` (`io`, `bf`) | Leontief/Ghosh multipliers, hypothetical extraction, structural decomposition, Baqaee-Farhi nonlinear GE |
-| [Hypothesis Testing & Diagnostics](@ref chap-tests) | `test` | Unit root, cointegration, factor rank/QFM, SVAR hypothesis/fundamentalness/non-Gaussian, panel/DiD, weak instruments, Andrews break tests |
-
----
-
-## Quick Start
-
-Install the CLI or run from source (see [Installation & Quickstart](@ref gs-installation)), then chain data import, estimation, structural analysis, and provenance inspection using native `.jld2` handles (detailed in [Pipelines, Handles & Reproducibility](@ref gs-pipelines)):
+All 403 operation schemas total `~258k` tokens combined; never bulk-load them. Query Draft 2020-12 contracts on demand (`< 2 ms` in-process from C99 `FRDCACHE v3`):
 
 ```bash
-# Import a bundled timeseries dataset with date metadata into a typed handle
-frdc data import :denmark --vars LRM,LRY,IBO -o macro
-
-# Estimate a VAR(2) under a fixed seed and save the model handle
-frdc --seed 42 estimate multivariate var macro --lags 2 --save-model var_fit
-
-# Compute Cholesky impulse responses without re-estimating the VAR
-frdc irf var --model var_fit.jld2 --horizons 8 --shock 1
-
-# Verify reproducibility and inspect handle provenance
-frdc model info var_fit.jld2
-frdc model reproduce var_fit.jld2
+frdc schema                                  # Depth 0: 12 pillars & op counts (~148 tok)
+frdc schema --search "cointegration rank"    # Ranked BM25 search across all 403 ops
+frdc schema --op estimate.multivariate.var   # Depth 2: full JSON Schema + CLI flags (~580 tok)
 ```
 
-For headless scripts, CI, or LLM tool integration over MCP stdio (`frdc serve --mcp`), see [Pipelines, Handles & Reproducibility](@ref gs-pipelines) and the [Agent Guide](agent-guide.md).
+Use `frdc schema --pillar <name>` for Depth 1 operation listings inside one pillar.
 
----
+## 12-Pillar Map (403 Operations)
 
-## Site Map
+Every op maps to a 12-bit `--pillars` bitmask (`0x0FFF` = all 403; `control` `0x0800` is always active).
 
-```@contents
-Pages = [
-    "getting-started/installation.md",
-    "getting-started/pipelines.md",
-    "getting-started/method-guide.md",
-    "getting-started/repl.md",
-    "agent-guide.md",
-    "chapters/data.md",
-    "chapters/univariate.md",
-    "chapters/volatility.md",
-    "chapters/nonlinear.md",
-    "chapters/multivariate.md",
-    "chapters/structural.md",
-    "chapters/nowcast.md",
-    "chapters/regression.md",
-    "chapters/choice.md",
-    "chapters/panel.md",
-    "chapters/dsge.md",
-    "chapters/hadsge.md",
-    "chapters/policy.md",
-    "chapters/rational-inattention.md",
-    "chapters/io.md",
-    "chapters/tests.md",
-    "config/overview.md",
-    "config/identification.md",
-    "config/dsge.md",
-    "config/models-policy.md",
-    "commands/overview.md",
-    "internals/architecture.md",
-    "internals/api.md",
-    "internals/not-wrapped.md",
-]
-Depth = 2
+```@raw html
+<!-- BEGIN GENERATED: PILLAR_TABLE -->
 ```
+
+| Bit | Pillar | Ops | Scope | MEMs API |
+| :--- | :--- | :--- | :--- | :--- |
+| `0x0001` | `core` | `8` | JLD2 v2 handle inspect, keys, show, compare, manifest & repro | [core](https://api.friedman.jp/MacroEconometricModels.jl/stable/api/core/) |
+| `0x0002` | `math` | `9` | HAC/LRV covariance, robust SEs, Conley spatial, wild bootstrap | [math](https://api.friedman.jp/MacroEconometricModels.jl/stable/api/math/) |
+| `0x0004` | `data` | `16` | 13 example datasets, CSV/JSON I/O, FRED tcodes, 36 DGPs, 8 oracles | [data](https://api.friedman.jp/MacroEconometricModels.jl/stable/api/data/) |
+| `0x0008` | `timeseries` | `54` | ARMA/ARIMA/SARIMAX/ARDL/MIDAS, filters, spectral, GARCH/SV, nonlinear | [timeseries](https://api.friedman.jp/MacroEconometricModels.jl/stable/api/timeseries/) |
+| `0x0010` | `multivariate` | `83` | VAR/BVAR/TVP/MF-VAR, VECM, PVAR, SVAR (28 IDs), LP, factors, IRF/FEVD/HD | [multivariate](https://api.friedman.jp/MacroEconometricModels.jl/stable/api/multivariate/) |
+| `0x0020` | `regression` | `45` | OLS, IV/2SLS/LIML, quantile, RDD, logit/probit/count, panel FE/RE, DiD, GMM | [regression](https://api.friedman.jp/MacroEconometricModels.jl/stable/api/regression/) |
+| `0x0040` | `teststat` | `109` | Unit-root, cointegration, breaks, panel UR/coint, forecast & residual tests | [teststat](https://api.friedman.jp/MacroEconometricModels.jl/stable/api/teststat/) |
+| `0x0080` | `structural` | `34` | 33 presets + 15 blocks, zero-eval DSL, 16 solvers, 10 estimators, OPP | [structural](https://api.friedman.jp/MacroEconometricModels.jl/stable/api/structural/) |
+| `0x0100` | `io` | `24` | Leontief/Ghosh multipliers, RAS, linkages, SDA, Baqaee-Farhi networks | [io](https://api.friedman.jp/MacroEconometricModels.jl/stable/api/io/) |
+| `0x0200` | `reporting` | `2` | Polymorphic tri-backend report (text/latex/html) & citations | [reporting](https://api.friedman.jp/MacroEconometricModels.jl/stable/api/reporting/) |
+| `0x0400` | `plotting` | `1` | Headless SVG/PNG/PDF/HTML plotting (--describe, --var-labels, --batch) | [plotting](https://api.friedman.jp/MacroEconometricModels.jl/stable/api/plotting/) |
+| `0x0800` | `control` | `18` | schema, run (DAG), sweep, job.*, serve (MCP), daemon.*, cache.* | — |
+| `0x0FFF` | **Total** | **403** | `385` domain + `18` control (`frdc` v2.0.0 / MEMs v2.1.3) | [docs](https://api.friedman.jp/MacroEconometricModels.jl/stable/) |
+
+```@raw html
+<!-- END GENERATED: PILLAR_TABLE -->
+```
+
+## Guide Navigation Matrix
+
+| Guide | Tier | Scope |
+|:---|:---|:---|
+| [Agent Quickref](@ref frdc_quickref) | `core` | Single-file cheat sheet: grammar, flags, URIs, 5 recipes, exits, Top-16 footguns |
+| [Agent Contract](@ref frdc_agent_contract) | `core` | CLI grammar, shadowing, Envelope v2, 64 KiB spill, exits `0..6`/`130`, RFC 6902, JLD2 v2 |
+| [Orchestration](@ref frdc_orchestration) | `core` | Decision tree, `frdc run` DAG v2, `frdc job.*` WAL, `frdc sweep`, `frdc serve --mcp` |
+| [Structural Macro & DSL](@ref frdc_structural_macro) | `core` | Mode A JSON vs Mode B AST DSL sandbox, solvers/estimators/filters, `--scout`, OPP |
+| [Canonical Recipes](@ref frdc_recipes) | `core` | 13 verified copy-paste recipes across all 11 pillars, DAG, sweep, jobs & MCP |
+| [Footguns & Recovery](@ref frdc_footguns_recovery) | `core` | Top-16 LLM agent footguns + symptom -> `error.code` -> RFC 6902 playbook |
+| [Presets & Datasets](@ref frdc_ref_presets_datasets) | `core` | Auto-generated 33 presets, 15 blocks, 16 solvers, 10 estimators, 13 datasets, 36 DGPs |
+| [Errors & Env Vars](@ref frdc_ref_errors_env) | `core` | Auto-generated canonical `FrdcError` codes by namespace & 32 `FRDC_*` env vars |
+| [Operations Index](@ref frdc_ref_ops_index) | `optional` | Auto-generated 1-line index of all 403 operations by pillar |
+| [Runtime Architecture](@ref frdc_architecture) | `optional` | C99 `FRDCACHE v3`, Overwatch `T0`–`T4`/DRR/AIMD, `FRDIPC v3`, atomic JLD2, packaging |
+
+## Machine Endpoints & Agent Skill
+
+| Resource | Endpoint / Repo Path | Purpose |
+|:---|:---|:---|
+| `llms.txt` | [stable/llms.txt](https://api.friedman.jp/Friedman-cli/stable/llms.txt) / [root llms.txt](https://api.friedman.jp/Friedman-cli/llms.txt) | `llmstxt.org` index of lowered `.md` mirrors & schemas |
+| `llms-full.txt` | [stable/llms-full.txt](https://api.friedman.jp/Friedman-cli/stable/llms-full.txt) | Concatenated 9 `core` pages (`<= 32.5k tok`) |
+| `.md` Mirrors | `https://api.friedman.jp/Friedman-cli/stable/<page>.md` | Clean YAML-frontmatter Markdown per page |
+| JSON Schemas | [envelope-v2.json](https://api.friedman.jp/Friedman-cli/stable/schema/envelope-v2.json) & [dag-v2.json](https://api.friedman.jp/Friedman-cli/stable/schema/dag-v2.json) | Normative Draft 2020-12 wire & DAG schemas |
+| Agent Skill | `skills/friedman-cli/SKILL.md`, `frdc skill install\|print` | Offline `agentskills.io` bundle (`< 2 ms` C99, zero repo checkout) & `AGENTS.md` |
+| MCP Resources | `frdc://docs/{quickref,footguns,recipes,skill}`, `frdc://schema/{op_id}` | Zero-Julia `InitializeResult.instructions` + on-demand docs & live schemas |

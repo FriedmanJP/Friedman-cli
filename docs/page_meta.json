@@ -1,0 +1,92 @@
+{
+  "index.md": {
+    "page_id": "index",
+    "tier": "core",
+    "pillars": ["all"],
+    "live_cmd": "frdc schema",
+    "mems_ref": "https://api.friedman.jp/MacroEconometricModels.jl/stable/"
+  },
+  "quickref.md": {
+    "page_id": "quickref",
+    "tier": "core",
+    "pillars": ["all"],
+    "live_cmd": "frdc schema",
+    "mems_ref": "https://api.friedman.jp/MacroEconometricModels.jl/stable/"
+  },
+  "agent-contract.md": {
+    "page_id": "agent-contract",
+    "tier": "core",
+    "pillars": ["core", "reporting", "plotting", "control"],
+    "live_cmd": "frdc schema --op handle.info",
+    "mems_ref": "https://api.friedman.jp/MacroEconometricModels.jl/stable/api/core/"
+  },
+  "orchestration.md": {
+    "page_id": "orchestration",
+    "tier": "core",
+    "pillars": ["control", "multivariate", "structural"],
+    "live_cmd": "frdc schema --pillar control",
+    "mems_ref": "https://api.friedman.jp/MacroEconometricModels.jl/stable/"
+  },
+  "structural-macro.md": {
+    "page_id": "structural-macro",
+    "tier": "core",
+    "pillars": ["structural"],
+    "live_cmd": "frdc schema --pillar structural",
+    "mems_ref": "https://api.friedman.jp/MacroEconometricModels.jl/stable/api/structural/"
+  },
+  "recipes.md": {
+    "page_id": "recipes",
+    "tier": "core",
+    "pillars": ["all"],
+    "live_cmd": "frdc schema",
+    "mems_ref": "https://api.friedman.jp/MacroEconometricModels.jl/stable/"
+  },
+  "footguns-and-recovery.md": {
+    "page_id": "footguns-and-recovery",
+    "tier": "core",
+    "pillars": ["all"],
+    "live_cmd": "frdc schema",
+    "mems_ref": "https://api.friedman.jp/MacroEconometricModels.jl/stable/"
+  },
+  "reference/presets-and-datasets.md": {
+    "page_id": "frdc_ref_presets_datasets",
+    "tier": "core",
+    "pillars": ["data", "structural"],
+    "live_cmd": "frdc structural.preset --list && frdc data.example --list && frdc data.simulate --list && frdc data.truth --list",
+    "mems_ref": "https://api.friedman.jp/MacroEconometricModels.jl/stable/api/structural/"
+  },
+  "reference/errors-and-env.md": {
+    "page_id": "frdc_ref_errors_env",
+    "tier": "core",
+    "pillars": ["core", "control"],
+    "live_cmd": "frdc schema --op daemon.status",
+    "mems_ref": "https://api.friedman.jp/MacroEconometricModels.jl/stable/api/core/"
+  },
+  "reference/ops-index.md": {
+    "page_id": "frdc_ref_ops_index",
+    "tier": "optional",
+    "pillars": [
+      "core",
+      "math",
+      "data",
+      "timeseries",
+      "multivariate",
+      "regression",
+      "teststat",
+      "structural",
+      "io",
+      "reporting",
+      "plotting",
+      "control"
+    ],
+    "live_cmd": "frdc schema --op <op_id>",
+    "mems_ref": "https://api.friedman.jp/MacroEconometricModels.jl/stable/"
+  },
+  "internals/architecture.md": {
+    "page_id": "architecture",
+    "tier": "optional",
+    "pillars": ["control", "core"],
+    "live_cmd": "frdc daemon status",
+    "mems_ref": "https://api.friedman.jp/MacroEconometricModels.jl/stable/api/core/"
+  }
+}

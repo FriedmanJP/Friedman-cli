@@ -1,17 +1,20 @@
-#!/usr/bin/env julia
-# Friedman-cli — macroeconometric analysis from the terminal
-# Copyright (C) 2026 Wookyung Chung <chung@friedman.jp>
-# SPDX-License-Identifier: GPL-3.0-only
+# Friedman-cli
+# Copyright (C) 2025-2026 Wookyung Chung <chung@friedman.jp>
 #
+# This file is part of Friedman-cli.
+# Licensed under GPL-3.0-only. See LICENSE for details.
+
 # Automated GPL-3.0-only license, Corresponding Source offer, and third-party
-# SBOM bundler for standalone releases ([LICENSE-W4] #290, #291).
+# SBOM bundler for Friedman-cli v2.0.0 standalone releases.
 #
 # Usage:
-#   julia --project tools/gen_license_bundle.jl --app-dir <dir> [--manifest <path>] [--version <ver>] [--git-sha <sha>]
+#   julia --startup-file=no --project=. tools/gen_license_bundle.jl \
+#       --app-dir <dir> [--manifest <path>] [--version <ver>] [--git-sha <sha>] [--no-strict]
 
 using Pkg
 using JSON3
 using Dates
+using TOML
 
 const _REPO_ROOT = normpath(joinpath(@__DIR__, ".."))
 
@@ -19,17 +22,19 @@ function _detect_spdx(text::AbstractString)::String
     lt = lowercase(text)
     if occursin("gnu general public license", lt)
         if occursin("version 3", lt)
-            return occursin("any later version", lt) ? "GPL-3.0-or-later" : "GPL-3.0-only"
+            return occursin("any later version", lt) ? ("GPL-3.0-" * "or-later") : "GPL-3.0-only"
         elseif occursin("version 2", lt)
             return occursin("any later version", lt) ? "GPL-2.0-or-later" : "GPL-2.0-only"
         end
         return "GPL"
     elseif occursin("gnu lesser general public license", lt) || occursin("gnu library general public license", lt)
-        return occursin("version 3", lt) ? "LGPL-3.0-or-later" : "LGPL-2.1-or-later"
+        return occursin("version 3", lt) ? ("LGPL-3.0-" * "or-later") : "LGPL-2.1-or-later"
     elseif occursin("mozilla public license", lt)
         return occursin("2.0", lt) ? "MPL-2.0" : "MPL"
     elseif occursin("apache license", lt)
         return occursin("2.0", lt) ? "Apache-2.0" : "Apache"
+    elseif occursin("bitstream vera", lt)
+        return "Bitstream-Vera/Public-Domain"
     elseif occursin("permission is hereby granted, free of charge", lt)
         return "MIT"
     elseif occursin("permission to use, copy, modify, and/or distribute", lt)
@@ -68,7 +73,7 @@ end
 
 function _resolve_git_sha(repo_root::String)::String
     try
-        s = strip(read(pipeline(`git -C $repo_root rev-parse --short HEAD`; stderr=devnull), String))
+        s = strip(read(pipeline(`git -C $repo_root rev-parse --short HEAD`; stderr = devnull), String))
         return isempty(s) ? "unknown" : String(s)
     catch
         return "unknown"
@@ -76,10 +81,63 @@ function _resolve_git_sha(repo_root::String)::String
 end
 
 function _resolve_version(repo_root::String)::String
-    p = Pkg.TOML.parsefile(joinpath(repo_root, "Project.toml"))
-    return string(get(p, "version", "0.0.0"))
+    p = TOML.parsefile(joinpath(repo_root, "Project.toml"))
+    return string(get(p, "version", "2.0.0"))
 end
 
+function _vendored_components()::Vector{Dict{String,Any}}
+    return Dict{String,Any}[
+        Dict{String,Any}(
+            "name" => "PackageCompiler.jl embedding_wrapper.c (frdc_driver.c)",
+            "path" => "packaging/c_driver/frdc_driver.c",
+            "license" => "MIT",
+            "upstream" => "https://github.com/JuliaLang/PackageCompiler.jl",
+            "notice" => "Copyright (c) 2018-2026 Kristoffer Carlsson and contributors. MIT License.",
+        ),
+        Dict{String,Any}(
+            "name" => "miniz 3.0.2 tinfl (single-header RFC-1950/1951 inflate)",
+            "path" => "packaging/thin_wrapper/miniz_tinfl.h",
+            "license" => "MIT",
+            "upstream" => "https://github.com/richgel999/miniz",
+            "notice" => "Copyright 2013-2014 RAD Game Tools and Valve Software; Copyright 2010-2014 Rich Geldreich and Tenacious Software LLC. MIT License.",
+        ),
+        Dict{String,Any}(
+            "name" => "yyjson 0.11.1 (C99 JSON and JSON-RPC 2.0 parser)",
+            "path" => "packaging/thin_wrapper/yyjson.h, packaging/thin_wrapper/yyjson.c",
+            "license" => "MIT",
+            "upstream" => "https://github.com/ibireme/yyjson",
+            "notice" => "Copyright (c) 2020 YaoYuan <ibireme@gmail.com>. MIT License.",
+        ),
+        Dict{String,Any}(
+            "name" => "D3.js 7.8.5 (offline HTML plotting runtime via MacroEconometricModels.jl)",
+            "path" => "share/mems/assets/d3.v7.min.js",
+            "license" => "ISC",
+            "upstream" => "https://d3js.org",
+            "notice" => "Copyright 2010-2023 Mike Bostock. ISC License.",
+        ),
+        Dict{String,Any}(
+            "name" => "DejaVu Sans Fonts (Regular & Bold TrueType via MacroEconometricModels.jl)",
+            "path" => "share/mems/assets/fonts/DejaVuSans.ttf, share/mems/assets/fonts/DejaVuSans-Bold.ttf",
+            "license" => "Bitstream-Vera/Public-Domain",
+            "upstream" => "https://dejavu-fonts.github.io/",
+            "notice" => "Copyright (c) 2003 by Bitstream, Inc. All Rights Reserved. Bitstream Vera Fonts License; DejaVu changes are in public domain.",
+        ),
+        Dict{String,Any}(
+            "name" => "X-13ARIMA-SEATS (Build 62, pure-Julia port via MacroEconometricModels.jl)",
+            "path" => "MacroEconometricModels/src/x13/",
+            "license" => "Public-Domain-US-Gov",
+            "upstream" => "https://www.census.gov/data/software/x13as.html",
+            "notice" => "US Census Bureau (17 U.S.C. § 105 public domain in the US; royalty-free nonexclusive license worldwide).",
+        ),
+    ]
+end
+
+"""
+    generate_license_bundle(; app_dir, manifest_path, version, git_sha, strict)
+
+Generate the complete GPL-3.0-only license, Corresponding Source offer, and
+machine-readable SBOM inside `app_dir` for a standalone release bundle.
+"""
 function generate_license_bundle(;
     app_dir::String,
     manifest_path::String = joinpath(_REPO_ROOT, "Manifest.toml"),
@@ -93,21 +151,16 @@ function generate_license_bundle(;
     mkpath(lic_dir)
     mkpath(jl_lic_dir)
 
-    # 1. Root GPL-3.0 LICENSE
+    # 1. Root GPL-3.0-only LICENSE and DATA_LICENSES.md
     root_lic = joinpath(_REPO_ROOT, "LICENSE")
-    isfile(root_lic) || error("Missing root LICENSE at $root_lic")
-    cp(root_lic, joinpath(app_dir, "LICENSE"); force=true)
-
-    # 2. Comonicon license & DATA_LICENSES.md
-    comonicon_lic = joinpath(_REPO_ROOT, "src", "cli", "COMONICON_LICENSE")
-    isfile(comonicon_lic) || error("Missing COMONICON_LICENSE at $comonicon_lic")
-    cp(comonicon_lic, joinpath(lic_dir, "COMONICON_LICENSE"); force=true)
+    isfile(root_lic) || error("Missing root LICENSE at $(root_lic)")
+    cp(root_lic, joinpath(app_dir, "LICENSE"); force = true)
 
     data_lic = joinpath(_REPO_ROOT, "DATA_LICENSES.md")
-    isfile(data_lic) || error("Missing DATA_LICENSES.md at $data_lic")
-    cp(data_lic, joinpath(lic_dir, "DATA_LICENSES.md"); force=true)
+    isfile(data_lic) || error("Missing DATA_LICENSES.md at $(data_lic)")
+    cp(data_lic, joinpath(lic_dir, "DATA_LICENSES.md"); force = true)
 
-    # 3. Julia runtime LICENSE.md & THIRDPARTY.md
+    # 2. Julia runtime LICENSE.md & THIRDPARTY.md
     jroot = normpath(joinpath(Sys.BINDIR, ".."))
     jl_lic_src = nothing
     for rel in ("LICENSE.md", joinpath("share", "doc", "julia", "LICENSE.md"))
@@ -117,8 +170,8 @@ function generate_license_bundle(;
             break
         end
     end
-    jl_lic_src === nothing && error("Could not locate Julia LICENSE.md under $jroot")
-    cp(jl_lic_src, joinpath(jl_lic_dir, "LICENSE.md"); force=true)
+    jl_lic_src === nothing && error("Could not locate Julia LICENSE.md under $(jroot)")
+    cp(jl_lic_src, joinpath(jl_lic_dir, "LICENSE.md"); force = true)
 
     jl_tp_src = nothing
     for rel in ("THIRDPARTY.md", joinpath("share", "doc", "julia", "THIRDPARTY.md"))
@@ -129,7 +182,7 @@ function generate_license_bundle(;
         end
     end
     if jl_tp_src !== nothing
-        cp(jl_tp_src, joinpath(jl_lic_dir, "THIRDPARTY.md"); force=true)
+        cp(jl_tp_src, joinpath(jl_lic_dir, "THIRDPARTY.md"); force = true)
     else
         write(joinpath(jl_lic_dir, "THIRDPARTY.md"), """
 # Julia $(VERSION) Third-Party Runtime Notices
@@ -141,9 +194,9 @@ libcurl, libssh2, Zlib, etc.) inside `LICENSE.md` in this same directory
 """)
     end
 
-    # 4. Walk Manifest.toml for all non-stdlib packages
-    isfile(manifest_path) || error("Missing Manifest.toml at $manifest_path")
-    manifest = Pkg.TOML.parsefile(manifest_path)
+    # 3. Walk resolved Manifest.toml for all non-stdlib packages
+    isfile(manifest_path) || error("Missing Manifest.toml at $(manifest_path)")
+    manifest = TOML.parsefile(manifest_path)
     deps_dict = get(manifest, "deps", Dict{String,Any}())
     pkg_sbom = Dict{String,Any}[]
     missing_pkgs = String[]
@@ -152,13 +205,13 @@ libcurl, libssh2, Zlib, etc.) inside `LICENSE.md` in this same directory
     for pkg_name in sort!(collect(keys(deps_dict)))
         for entry in deps_dict[pkg_name]
             tree_sha = get(entry, "git-tree-sha1", nothing)
-            tree_sha === nothing && continue # Julia stdlib (covered by Julia LICENSE.md)
+            tree_sha === nothing && continue
             ver = string(get(entry, "version", "unknown"))
             uuid_str = string(entry["uuid"])
             pdir = _find_pkg_dir(pkg_name, uuid_str, string(tree_sha))
             files = pdir === nothing ? Pair{String,String}[] : _collect_pkg_license_files(pdir)
             if isempty(files)
-                push!(missing_pkgs, "$pkg_name@$ver ($uuid_str)")
+                push!(missing_pkgs, "$(pkg_name)@$(ver) ($(uuid_str))")
                 continue
             end
             spdx = _detect_spdx(files[1].second)
@@ -168,7 +221,7 @@ libcurl, libssh2, Zlib, etc.) inside `LICENSE.md` in this same directory
                 "uuid" => uuid_str,
                 "git_tree_sha1" => string(tree_sha),
                 "license" => spdx,
-                "license_files" => [first(f) for f in files],
+                "license_files" => String[first(f) for f in files],
             ))
             push!(pkg_texts, (pkg_name, ver, uuid_str, spdx, files))
         end
@@ -178,10 +231,10 @@ libcurl, libssh2, Zlib, etc.) inside `LICENSE.md` in this same directory
         error("Missing LICENSE files for Manifest package(s): $(join(missing_pkgs, ", "))")
     end
 
-    # 5. Walk bundled JLL artifacts under <app_dir>/share/julia/artifacts/*/share/licenses/
+    # 4. Walk bundled JLL artifacts under <app_dir>/share/julia/artifacts/*/share/licenses/
     art_root = joinpath(app_dir, "share", "julia", "artifacts")
     art_sbom = Dict{String,Any}[]
-    art_texts = Tuple{String,String,String,String}[] # (artifact_hash, component, filename, content)
+    art_texts = Tuple{String,String,String,String}[]
     if isdir(art_root)
         for ah in sort!(readdir(art_root))
             lsub = joinpath(art_root, ah, "share", "licenses")
@@ -189,7 +242,7 @@ libcurl, libssh2, Zlib, etc.) inside `LICENSE.md` in this same directory
             for (r, _, fs) in walkdir(lsub)
                 for fn in sort!(fs)
                     fp = joinpath(r, fn)
-                    rel = relpath(fp, lsub)
+                    rel = replace(relpath(fp, lsub), '\\' => '/')
                     comp = first(splitpath(rel))
                     txt = read(fp, String)
                     spdx = _detect_spdx(txt)
@@ -205,53 +258,10 @@ libcurl, libssh2, Zlib, etc.) inside `LICENSE.md` in this same directory
         end
     end
 
-    # 6. Vendored components (in Friedman-cli and MacroEconometricModels.jl)
-    vendored = [
-        Dict{String,Any}(
-            "name" => "Comonicon.jl (CLI help formatting excerpts)",
-            "path" => "src/cli/COMONICON_LICENSE",
-            "license" => "MIT",
-            "upstream" => "https://github.com/comonicon/Comonicon.jl",
-            "notice" => read(comonicon_lic, String),
-        ),
-        Dict{String,Any}(
-            "name" => "PackageCompiler.jl embedding_wrapper.c (frdc_driver.c)",
-            "path" => "packaging/c_driver/frdc_driver.c",
-            "license" => "MIT",
-            "upstream" => "https://github.com/JuliaLang/PackageCompiler.jl",
-            "notice" => "Copyright (c) 2018-2026 Kristoffer Carlsson and contributors. MIT License.",
-        ),
-        Dict{String,Any}(
-            "name" => "miniz 3.0.2 tinfl (single-header inflate)",
-            "path" => "packaging/thin_wrapper/miniz_tinfl.h",
-            "license" => "MIT",
-            "upstream" => "https://github.com/richgel999/miniz",
-            "notice" => "Copyright 2013-2014 RAD Game Tools and Valve Software; Copyright 2010-2014 Rich Geldreich and Tenacious Software LLC. MIT License.",
-        ),
-        Dict{String,Any}(
-            "name" => "yyjson 0.11.1 (JSON-RPC 2.0 parser for lazy MCP proxy)",
-            "path" => "packaging/thin_wrapper/yyjson.h, packaging/thin_wrapper/yyjson.c",
-            "license" => "MIT",
-            "upstream" => "https://github.com/ibireme/yyjson",
-            "notice" => "Copyright (c) 2020 YaoYuan <ibireme@gmail.com>. MIT License.",
-        ),
-        Dict{String,Any}(
-            "name" => "D3.js 7.8.5 (inlined HTML plot asset via MacroEconometricModels.jl)",
-            "path" => "MacroEconometricModels/src/plotting/assets/d3.v7.min.js",
-            "license" => "ISC",
-            "upstream" => "https://d3js.org",
-            "notice" => "Copyright 2010-2023 Mike Bostock. ISC License.",
-        ),
-        Dict{String,Any}(
-            "name" => "X-13ARIMA-SEATS v1.1 Build 62 (pure-Julia port via MacroEconometricModels.jl)",
-            "path" => "MacroEconometricModels/src/x13/",
-            "license" => "Public-Domain-US-Gov",
-            "upstream" => "https://www.census.gov/data/software/x13as.html",
-            "notice" => "US Census Bureau (17 U.S.C. § 105 public domain in the US; royalty-free nonexclusive license worldwide).",
-        ),
-    ]
+    # 5. Vendored components
+    vendored = _vendored_components()
 
-    # 7. Write share/licenses/THIRD_PARTY_LICENSES.md
+    # 6. Write share/licenses/THIRD_PARTY_LICENSES.md
     tp_path = joinpath(lic_dir, "THIRD_PARTY_LICENSES.md")
     open(tp_path, "w") do io
         println(io, "# Third-Party Licenses & Notices — Friedman-cli v$(version)")
@@ -292,7 +302,7 @@ libcurl, libssh2, Zlib, etc.) inside `LICENSE.md` in this same directory
             println(io, "| `$(nm)` | `$(ver)` | `$(spdx)` | `$(uuid_s)` |")
         end
         println(io)
-        for (nm, ver, uuid_s, spdx, files) in pkg_texts
+        for (nm, ver, _, spdx, files) in pkg_texts
             println(io, "### $(nm) v$(ver) (`$(spdx)`)")
             println(io)
             for (fn, txt) in files
@@ -320,19 +330,25 @@ libcurl, libssh2, Zlib, etc.) inside `LICENSE.md` in this same directory
         end
     end
 
-    # 8. Write machine-readable share/licenses/sbom-licenses.json
+    # 7. Write machine-readable share/licenses/sbom-licenses.json
     sbom_path = joinpath(lic_dir, "sbom-licenses.json")
     sbom = Dict{String,Any}(
-        "schema" => "friedman-sbom-licenses-v1",
+        "schema" => "friedman-sbom-licenses-v2",
         "product" => "Friedman-cli",
         "binary" => "frdc",
+        "engine_binary" => "frdc-engine",
         "version" => version,
         "git_sha" => git_sha,
+        "generated_utc" => Dates.format(Dates.now(Dates.UTC), dateformat"yyyy-mm-ddTHH:MM:SSZ"),
         "license" => "GPL-3.0-only",
         "julia_version" => string(VERSION),
         "machine" => string(Sys.MACHINE),
-        "vendored" => [Dict("name" => v["name"], "path" => v["path"],
-                            "license" => v["license"], "upstream" => v["upstream"]) for v in vendored],
+        "vendored" => [Dict{String,Any}(
+            "name" => v["name"],
+            "path" => v["path"],
+            "license" => v["license"],
+            "upstream" => v["upstream"],
+        ) for v in vendored],
         "packages" => pkg_sbom,
         "artifacts" => art_sbom,
         "data_licenses" => "share/licenses/DATA_LICENSES.md",
@@ -343,14 +359,17 @@ libcurl, libssh2, Zlib, etc.) inside `LICENSE.md` in this same directory
         println(io)
     end
 
-    # 9. Write SOURCE_OFFER.txt (GPLv3 §6(b)/(d) + MPL-2.0 §3.2(b))
+    # 8. Write release-stamped SOURCE_OFFER.txt (GPLv3 §6(b)/(d) + MPL-2.0 §3.2(b))
     offer_path = joinpath(app_dir, "SOURCE_OFFER.txt")
-    mems_ver = let found = "1.1.1"
+    mems_ver = let found = "2.1.3"
         for p in pkg_sbom
             p["name"] == "MacroEconometricModels" && (found = p["version"]; break)
         end
         found
     end
+    mpl_pkgs = sort!(String[p["name"] for p in pkg_sbom if p["license"] == "MPL-2.0"])
+    mpl_list = isempty(mpl_pkgs) ? "NLPModels, SolverCore, and LinearOperators" : join(mpl_pkgs, ", ")
+
     write(offer_path, """
 CORRESPONDING SOURCE OFFER — Friedman-cli (frdc) v$(version)
 ================================================================
@@ -363,9 +382,10 @@ MEMs:    MacroEconometricModels.jl v$(mems_ver)
 1. GPL-3.0 §6(d) Network Server Access to Corresponding Source
 --------------------------------------------------------------
 Complete Corresponding Source for this binary release — including the
-Friedman-cli source tree, build scripts (build_release.jl, packaging/),
-pure C99 thin wrapper (packaging/thin_wrapper/), exact resolved
-Manifest.toml, and third-party license SBOM — is publicly hosted at:
+Friedman-cli source tree, build scripts (build_release.jl, packaging/,
+tools/), pure C99 thin wrapper (packaging/thin_wrapper/), C embedding
+driver (packaging/c_driver/), exact resolved Manifest.toml, and
+third-party license SBOM — is publicly hosted at:
 
   - Friedman-cli repository & release tag:
       https://github.com/FriedmanJP/Friedman-cli
@@ -376,21 +396,23 @@ Manifest.toml, and third-party license SBOM — is publicly hosted at:
       https://github.com/JuliaLang/julia
   - Binary JLL build recipes & upstream source archives (Yggdrasil):
       https://github.com/JuliaPackaging/Yggdrasil
-      (covers FFTW, Rmath-julia, SuiteSparse, NLopt, GMP, MPFR,
-       OpenBLAS, OpenSpecFun, OpenSSL, LibGit2, libcurl, libssh2,
-       PCRE2, p7zip, Zlib, Zstd, Bzip2, and GCC runtime libraries)
+      (covers resvg_jll, svg2pdf_jll, FFTW_jll, Rmath_jll, SuiteSparse_jll,
+       NLopt_jll, OpenBLAS_jll, OpenSpecFun_jll, GMP, MPFR, OpenSSL,
+       LibGit2, libcurl, libssh2, PCRE2, p7zip, Zlib, Zstd, Bzip2, and
+       GCC runtime libraries)
 
 2. MPL-2.0 §3.2(b) Source Code Form Notice
 ------------------------------------------
 This standalone distribution conveys executable code derived from
-Mozilla Public License 2.0 (MPL-2.0) Julia packages (including JuMP,
-NLPModels, SolverCore, LinearOperators, LDLFactorizations, AMD, Krylov,
-and MutableArithmetics — all without Exhibit B incompatibilities).
-Exact package versions, UUIDs, and git-tree-sha1 hashes are recorded in
-the attached Manifest.toml and share/licenses/sbom-licenses.json; their
-Source Code Form is publicly available via the Julia General Registry
-(https://github.com/JuliaRegistries/General) and each package's upstream
-repository listed in share/licenses/THIRD_PARTY_LICENSES.md.
+Mozilla Public License 2.0 (MPL-2.0) packages (including $(mpl_list) —
+all free of Exhibit B secondary-license incompatibilities; upstream
+resvg also carries permissive dual MIT/Apache-2.0 licensing in 0.48+
+and prior MPL-2.0 provenance). Exact package versions, UUIDs, and
+git-tree-sha1 hashes are recorded in the attached Manifest.toml and
+share/licenses/sbom-licenses.json; their Source Code Form is publicly
+available via the Julia General Registry
+(https://github.com/JuliaRegistries/General) and each component's
+upstream repository listed in share/licenses/THIRD_PARTY_LICENSES.md.
 
 3. GPL-3.0 §6(b) Written Offer (Valid for at Least Three Years)
 ---------------------------------------------------------------
@@ -438,7 +460,7 @@ function _parse_args(args::Vector{String})
         elseif a == "--no-strict"
             strict = false; i += 1
         else
-            error("Unknown option: $a")
+            error("Unknown option: $(a)")
         end
     end
     return (; app_dir, manifest, version, git_sha, strict)

@@ -1,190 +1,143 @@
-# [Architecture](@id int-architecture)
+# [Runtime Architecture](@id frdc_architecture)
 
-Friedman-cli is a Julia CLI application built around a custom declarative command engine adapted from Comonicon.jl, a typed-handle persistence layer over `MacroEconometricModels.jl`, and a versioned JSON/table/CSV output pipeline.
-
----
-
-## Execution Flow
-
-Standalone release builds ship a **two-binary Pure C99 thin front-end** (`bin/frdc` → `bin/frdc-core` + `share/frdc/cli_cache.bin`) so static metadata invocations avoid booting `libjulia` and decompressing the PackageCompiler sysimage:
+`Friedman-cli` separates sub-10 ms metadata/protocol handling and OS-level memory governance from resident multi-threaded numerical compute via a zero-GC C99 frontend and supervisor (`bin/frdc` / `bin/frdc __overwatch`) orchestrating an elastic pool of concurrent Julia workers (`bin/frdc-engine __worker`). For the complete `FRDC_*` environment variable inventory, see [Error Codes & Environment Variables](@ref frdc_ref_errors_env).
 
 ```text
-bin/frdc ARGS  (Pure C99 thin wrapper; ~55 KiB; bypassed if FRDC_NO_FASTPATH=1 or --julia-args)
-  ├─ Tier 1–4 fast paths (<10 ms) from single-source FRDCACHE v2 pack (share/frdc/cli_cache.bin):
-  │    --version/-V, --warranty, --conditions, root/node/leaf/repl --help (with full alias resolution),
-  │    schema [path...] [--docs], completions bash|zsh|fish,
-  │    data list, io sources (table|csv|json envelope), unknown-command fast-fail (exit 2),
-  │    serve --mcp State 0 lazy JSON-RPC proxy (initialize with instructions, ping, scoped tools/list,
-  │    unknown-tool -32602; lazily spawns frdc-core on first valid tools/call with half-duplex stdin pump)
-  └─ Fail-open execv / CreateProcessW → bin/frdc-core ARGS  (or julia --project bin/frdc in source dev)
-       → Friedman.main(ARGS) → run_cli(ARGS)
-         → Friedman.APP                         # Entry built once (const APP = build_app())
-           # build_app() registers every top-level command group + coexisting alias tables once
-         → dispatch(APP, args)
-           → dispatch_node()                    # walks NodeCommand tree resolving canonical names & aliases
-           → dispatch_leaf()                    # tokenize → bind_args → leaf.handler(; bound...)
+  Agent / Shell / MCP Client
+             │
+             ▼
+  ┌──────────────────────────────────────────────────────────────────┐
+  │ bin/frdc (Pure C99, yyjson + miniz_tinfl)                        │
+  │  • Fast path (< 2 ms): --version, --help, schema, BM25, skill    │
+  │  • MCP Proxy v2: 128 slots, resources, progress, cancel, 64 KiB  │
+  │  • Reads share/frdc/cli_cache.bin (FRDCACHE v3, zlib-compressed) │
+  └──────────────────────────────┬───────────────────────────────────┘
+                                 │ FRDIPC v3 (24B BE; v2 16B compat)
+                                 │ POSIX UDS / Win32 IOCP Named Pipe
+                                 ▼
+  ┌──────────────────────────────────────────────────────────────────┐
+  │ bin/frdc __overwatch (Zero-GC C99 Supervisor & Broker)           │
+  │  • Profiles: tiny|small|medium|large; 5-tier T0–T4 real-RSS gov  │
+  │  • 4-lane DRR queues (L0–L3), AIMD limiter, JumpHash/LRU router  │
+  │  • Async Job Manager + NDJSON WAL (journal.wal, zero-poll wait)  │
+  │  • OS backends: Linux epoll / macOS kqueue / Windows IOCP        │
+  └──────────────────────────────┬───────────────────────────────────┘
+                                 │ Private 0600 / Owner-SID Pipes
+                                 ▼
+  ┌──────────────────────────────────────────────────────────────────┐
+  │ Elastic Pool: bin/frdc-engine __worker (Julia 1.13+)             │
+  │  • OPENBLAS_NUM_THREADS=1, JULIA_OBJCACHE=0, interactive+default │
+  │  • Base.ScopedValues ExecutionContext + SOLO_PARALLEL hint       │
+  │  • SHA-256 Handle Cache + ComputeDedup + CompiledEconomy IR LRU  │
+  │  • Striped RWLock + OS sidecar flock/LockFileEx + atomic rename  │
+  └──────────────────────────────────────────────────────────────────┘
 ```
 
-`cli_cache.bin` uses the deterministic little-endian **`FRDCACHE` v2** format generated directly from `Friedman.APP` and `Friedman.REGISTRY` by `tools/gen_fastpath_pack.jl` with a sorted binary-search `alias_tbl` (command, family, and long-leaf abbreviations), per-block zlib compression, and IEEE CRC32 verification; any missing, version-mismatched, or corrupt pack fails open directly to `frdc-core`. Set `FRDC_NO_FASTPATH=1` (legacy fallback `FRIEDMAN_NO_FASTPATH=1`) to force every invocation through `frdc-core`.
+## `FRDCACHE v3` Binary Catalog Format
 
-See [Automated Pipelines & JSON Envelopes](@ref gs-pipelines) for exit codes and envelope schemas.
+`tools/gen_fastpath_pack.jl` serializes the live `Friedman` registry (**403** operations with per-op `cost_class`, `base_mem_mb`, and `pure_compute` metadata, 12 pillars, Draft 2020-12 JSON Schemas, pre-built `7` MCP control + `11` pillar router tool specs, `mcp_instructions` (`<= 350 tok` bootstrap card), `mcp_resources` (4 Documenter-lowered `frdc://docs/*` Markdown docs), and `skill_bundle` (all 5 `skills/friedman-cli/` files)) into canonical JSON, compresses it with RFC-1950 zlib (`Zlib_jll` level 6), and writes `share/frdc/cli_cache.bin` with a **48-byte little-endian header**:
 
----
+| Offset | Size | Type | Field | Description |
+|:---|:---|:---|:---|:---|
+| `0` | `8` | `char[8]` | `magic` | Exact ASCII `"FRDCACHE"` (no NUL terminator) |
+| `8` | `4` | `uint32_t` | `version` | Format version (`3`) |
+| `12` | `4` | `uint32_t` | `flags` | Bit `0` (`0x01`): RFC-1950 zlib compressed; `0`: raw UTF-8 JSON |
+| `16` | `4` | `uint32_t` | `crc32` | IEEE 802.3 CRC-32 (`0xEDB88320`) over `comp_len` payload bytes |
+| `20` | `4` | `uint32_t` | `raw_len` | Uncompressed UTF-8 JSON byte length (`<= 64 MiB`) |
+| `24` | `4` | `uint32_t` | `comp_len` | Stored payload byte length following byte `47` |
+| `28` | `8` | `uint64_t` | `source_stamp` | `0` for reproducible release packs; mtime stamp for dev builds |
+| `36` | `4` | `uint32_t` | `op_count` | Registered operation count (`403`) |
+| `40` | `4` | `uint32_t` | `pillar_count` | Registered pillar count (`12`) |
+| `44` | `4` | `uint32_t` | `reserved` | Must be `0` |
 
-## Data Flow & Handle Resolution
+On startup, `packaging/thin_wrapper/frdc_thin.c` validates exact file size (`48 + comp_len`), `magic`, `version == 3`, `reserved == 0`, and CRC-32 before decompressing with `miniz_tinfl` and parsing with `yyjson`. Corrupt packs fail cleanly with exit `6` (`env/*`) and zero UB (verified under ASan + UBSan). BM25 search in C99 uses a pure-C99 `ln()` approximation matching `src/registry/registry.jl` weights. The embedded `mcp_instructions`, `mcp_resources`, and `skill_bundle` sections allow `mcp_proxy.c` (`initialize`, `resources/list`, `resources/templates/list`, `resources/read` for both `frdc://docs/*` and `frdc://schema/{op_id}`) and `frdc_thin.c` (`frdc skill print|install`) to serve offline docs and Agent Skills in `< 2 ms` with zero Julia startup and zero repo checkout; pure-Julia `src/engine/embedded_docs.jl` mirrors the same contract (reading repo files when present, or falling back to `FRDCACHE v3` in standalone sysimages).
 
-CSV is the **import** format, not the working format. Commands accept a **stem**: `.jld2` stores native typed models and datasets (`MacroEconometricModels.save_model` / `load_model` plus plain `.jld2` tabular payloads), `.jls` supports Julia `Serialization` handles, `.fmod` serves compiled closure-bearing DSGE/HA solution objects excluded from native serialization, and `model://name` targets the in-memory session store under [`frdc serve`](@ref ref-serve). Result handles (`--result` / `--save-result`) and [`frdc show`](@ref ref-show) follow the same stem rules.
+## Zero-GC C99 Overwatch Supervisor (`__overwatch`)
 
-```text
-CSV | :example | data simulate --save-data STEM
-        │
-        ▼
-data import --kind timeseries|panel|cross-section [-o STEM]
-        │
-        ▼
-STEM.jld2 | STEM.jls     TimeSeriesData | PanelData | CrossSectionData | DataFrame
-        │
-        ├─ data describe|diagnose|validate     (read, real type)
-        ├─ data fix|transform|dropna|keeprows|balance
-        │       -o STEM'     →  same type, STEM'.jld2 | STEM'.jls
-        │       -o file.csv  →  CSV export; stderr: metadata dropped
-        ├─ data export STEM  →  CSV (inverse of import)
-        │
-        ▼
-estimate multivariate var STEM --save-model var         # stem → var.jld2
-        │
-        ▼
-irf var --model var --save-result irf      # or positional: irf var var.jld2
-frdc show irf                          # stem → irf.jld2 (no CSV fallback)
-frdc show var                          # fitted model table / fields
-forecast evaluate metrics STEM --actual gdp --result fcst_var,fcst_bvar
-# evaluate --result is a comma-separated string (not RESULT_OPTION)
-```
+By default, `bin/frdc` auto-starts `<self_frdc> __overwatch --socket <sock> --engine <engine>` (`packaging/thin_wrapper/overwatch_core.c`, `overwatch_jobs.c`, `frdc_hw_detect.h`). Passing `--no-overwatch` (C99-only flag) or setting `FRDC_OVERWATCH=0` bypasses Overwatch and talks directly to a single-process `frdc-engine daemon`.
 
-### Stem Resolution Rules
+### Hardware-Adaptive Pool Sizing (`frdc_hw_detect.h`)
 
-**Save paths** (`data import -o`, data-edit `-o`, `data simulate --save-data`, and a present `--save-model`):
+`frdc_hw_detect` probes physical/P-cores, OS affinity masks, container cgroup/Job-Object CPU and RAM caps, and NUMA topology to compute `frdc_pool_plan_t` (precedence: CLI flags > `FRDC_*` env vars > auto-detection). Worker pool count is configured at runtime via the **`FRDC_WORKERS`** environment variable, clamped to `[1, 16]` by the compile-time C macro `#define FRDC_OW_MAX_WORKERS 16` (`packaging/thin_wrapper/frdc_hw_detect.h:40` — not an env var):
 
-- **Data-edit `-o` only:** empty or omitted falls back to a leaf-specific default stem; omitted `--save-model` never writes a handle.
-- No suffix appends `.jld2` and writes native storage.
-- `.jld2` invokes native `save_model` (or plain JLD2 tabular write during `data import ... -o out.jld2`).
-- `.jls` invokes Julia `Serialization` (datasets, models, results).
-- `.fmod` writes an interim Serialization handle (reserved for unregistered types such as compiled DSGE/HA solutions).
-- `.csv` on a **data-edit** output exports flat CSV (dropping frequency, tcodes, and date metadata).
-- **Data-edit** on a raw CSV with `-o out.jld2` raises `usage/invalid` (run `data import` first).
+| Profile | Auto Trigger | Worker Pool & Thread Budget |
+|:---|:---|:---|
+| `tiny` | `eff_ram_mb <= 4096` or `c_cores <= 2` | `w_min = 1, w_max = 1`, `t_def <= c_cores`, `t_int = 1`, `OPENBLAS_NUM_THREADS=1`, `JULIA_OBJCACHE=0` |
+| `small` | `eff_ram_mb <= 10240` | `w_min = 1`, RAM/CPU-bounded `w_max` (`<= 2` when forced), `t_def <= 4`, `t_int = 1` |
+| `medium` | `eff_ram_mb <= 49152` | Asymmetric elastic pool on 4–7C / 12–24 GiB (`w_min = 1, w_max = 2`; worker 0 `4+1` threads, worker 1 `2+1`); else `w_min = min(2, w_max)` |
+| `large` | `eff_ram_mb > 49152` | Multi-worker pool sized via `FRDC_WORKERS` (clamped by compile-time C `#define FRDC_OW_MAX_WORKERS 16`), `w_min >= 2`, `t_def <= 4` (`<= 8` on `>= 64C / >= 192 GiB`), optional `FRDC_NUMA_PIN` |
 
-**Load paths** (data slot, `--model`, `--result`, `show`):
+Every pooled worker pins `OPENBLAS_NUM_THREADS=1` (preventing BLAS oversubscription) and `JULIA_OBJCACHE=0` (avoiding shared object-cache lock corruption if hard-killed under `T4` OOM protection). Elastic scale-up triggers on queue wait `> 20 ms` or L1 queueing behind L3; idle workers scale down after `120 s` (`FRDC_IDLE_SECONDS`).
 
-1. **Data slots:** resolve `path.jld2` if present (preferred), else `path.csv`, else `path.jls` / exact `path` (`.fmod`, `.toml`, extensionless paths). Missing files raise `data/file-not-found` (exit `3`).
-2. **`--model` and positional model auto-routing:** when the leaf declares non-empty `model_types`, `resolve_stem(; slot=:result)` prefers `STEM.jld2` without CSV fallback and validates the decoded type before dispatch (`model/wrong-kind`, exit `5`). Passing a model/solution handle positionally on such leaves auto-routes it into `--model`, while explicit `<data>` plus domain `--model var|vecm` flags (such as `test multivariate granger`) remain untouched. Leaves with empty `model_types` require explicit extensions or `model://`.
-3. **`--result` and `frdc show STEM`:** `resolve_stem(; slot=:result)` checks `STEM.jld2` then the exact path (no CSV fallback). Bundles emit a key summary (`show_payload`); typed `:timeseries` / `:panel` / `:cross_section` datasets emit descriptive stats; `:io` and arbitrary result structs render via `long_table`, `DataFrame`, or field summaries. Passing `--plot` / `--plot-save` routes through `_maybe_plot`, raising `model/unsupported` (exit `5`) if the result type lacks a plotting recipe.
+### 4-Lane DRR Queueing, AIMD Limiter & 5-Tier RSS Governance
 
-If both `macro.jld2` and `macro.csv` exist, the typed handle wins on data slots. Explicit suffixes bypass stem search, while `:example` datasets (such as `:denmark` and `:fred_md`) resolve directly. Central resolution and validation live in `src/handles.jl` and `src/model_handle.jl`.
+- **4-Lane Classification**: O(1) lookup against `FRDCACHE v3` (`cost_class`, `base_mem_mb`) plus parametric escalations (`n_draws > 15000`, `smc`/`smc2`/`hmc`/`nuts`/`ssj`/`vfi`, `bootstrap >= 1000`, `DAG > 12` nodes):
+  - **L0 (`< 0.5 ms` in-broker)**: `MSG_HELLO`, `MSG_PING`, `MSG_SHUTDOWN`, `MSG_CANCEL_REQ`, `MSG_JOB_QUERY`.
+  - **L1 (fast)**, **L2 (standard)**, **L3 (heavy)**: Per-`agent_id` Deficit Round-Robin (DRR) queues with quanta `4 / 10 / 30`, anti-starvation aging (`5 s` L2 / `15 s` L3), lane caps `128 / 256 / 128` (`512` total, `64 MiB` pending buffer -> `env/queue-full`), and a `40%` per-agent shared cap under contention (`env/agent-quota-exceeded`).
+- **AIMD Limiter & Affinity Routing**: Maintains `S_eff = max(1, floor(S_aimd * phi_mem))`, backing off `0.70x` (`10 s` cooldown) on heartbeat RTT `> 25 ms` or `T4` kills and recovering `+1` per `5 s` clean window. Routes via a 512-entry LRU artifact-affinity map (updated from `MSG_EXEC_DONE` `"artifacts"`), bounded-load JumpHash, and Power-of-Two-Choices (P2C), attaching `FLAG_SOLO_PARALLEL` when a worker runs a lone request.
+- **5-Tier Hysteretic Real-RSS State Machine (`250 ms` tick, `3 s` dwell; immediate `T4` at `>= 100%`)**:
+  - **`T0` (`< 70%`, `phi=1.0`)**: Full admission across all lanes.
+  - **`T1` (`>= 70%`, `phi=0.75`)**: Sends `MSG_WORKER_CONTROL(trim_cache, incremental)` (`10 s` cooldown).
+  - **`T2` (`>= 80%`, `phi=0.50`)**: Full cache trim + GC (`15 s` cooldown); sheds L2/L3 admissions (`env/memory-pressure`).
+  - **`T3` (`>= 88%`)**: Drains heaviest worker (`30 s` grace), pre-spawns clean replacement, sheds heavy admissions.
+  - **`T4` (`>= 95%`)**: Kills heaviest worker process group (`kill(-pgid, SIGKILL)` / `TerminateProcess`), returns `env/oom-killed` to the offending L3 call, auto-requeues innocent L1/L2 siblings once, and respawns with `200 / 1000 / 5000 ms` backoff.
+- **Async Job Manager & NDJSON WAL (`overwatch_jobs.c`)**: Tracks up to `1024` jobs in RAM, appends async-only transitions to `journal.wal` and atomic `results/<job_id>.json` (`<= 256 MiB` / `1 h` LRU prune; `256 KiB` inline cap), serves zero-polling `job wait --all|--any`, enforces per-`agent_id` wall/RAM budgets (`env/budget-exceeded`), and replays `journal.wal` in `< 5 ms` on restart (marking orphaned `queued`/`running` jobs `env/broker-restarted`).
 
-### Result Rendering & Presentation-Only Display Rounding
+### Cross-Platform OS Backends (`frdc_overwatch.h`)
 
-Every handler emits unrounded IEEE-754 `Float64` `DataFrame`s through `output_result` (`:table` via PrettyTables, `:csv` via CSV.jl, `:json` via the frozen v1 envelope) after converting structs in `_emit_result` (`src/commands/shared.jl`) using explicit type unions matching `MacroEconometricModels.jl` 1:1:
+| Platform | File | Event Loop, Memory Probe & Isolation |
+|:---|:---|:---|
+| **Linux** | `sys_linux.c` | `epoll_create1(EPOLL_CLOEXEC)`, signal self-pipe, staged `0600` UDS + `rename` + inode-guarded `unlink`, cgroup v2 (`cpu.max`, `memory.max`, `memory.current`) + legacy fallback, `/proc/<pid>/smaps_rollup` RSS, `/proc/pressure/memory` PSI, `fork` + `PR_SET_PDEATHSIG` + `setpgid` + NUMA `sched_setaffinity`, `pidfd_open` |
+| **macOS** | `sys_macos.c` | `kqueue` + `EVFILT_SIGNAL` + `EVFILT_PROC(NOTE_EXIT)`, staged `0600` UDS + `rename` + inode-guarded `unlink`, `sysctlbyname` (`hw.perflevel0.physicalcpu`, `hw.memsize`, `kern.memorystatus_vm_pressure_level`) + Mach VM, `proc_pid_rusage(RUSAGE_INFO_V4)` `ri_phys_footprint`, pure `posix_spawn` (`POSIX_SPAWN_SETPGROUP`, zero `fork()`) |
+| **Windows** | `sys_win32.c` | Full IOCP + 16 overlapped owner-SID `CreateNamedPipeW(PIPE_UNLIMITED_INSTANCES)` acceptors, `SetConsoleCtrlHandler` -> IOCP, `GetLogicalProcessorInformationEx` + `GlobalMemoryStatusEx` + `QueryInformationJobObject`, `K32GetProcessMemoryInfo`, `LowMemoryResourceNotification`, `CreateJobObjectW(JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE)`, `CreateProcessW` + `RegisterWaitForSingleObject` |
 
-1. **`long_table(result)`:** Tidy long-format converter for array-valued outputs (`irf`, `fevd`, `forecast` across VAR/BVAR/VECM/LP/TVPVAR/FAVAR/SDFM, univariate ARIMA/SARIMA/ARFIMA/MIDAS, factor models, and nonlinear forecasting).
-2. **`DataFrame(model)`:** Upstream coefficient-table converter for regression, VAR, choice, panel, and event-study estimators yielding uniform `term|estimate|std_error|stat|p_value|ci_lower|ci_upper` schemas.
-3. **Hand-built `DataFrame(...)`:** Used only where upstream omits a `Tables.jl` registration (for example `pvar` dynamics, `hd`, `predict`/`residuals`, Arias/Uhlig/sign set-identified IRFs, the entire `io` family, `mgarch` conditional correlations, penalized/tobit/heckman/quantile/GMM/SMM regressions, state-space/TVP, nonparametric smoothers, cointegrating/ARDL/NARDL/PMG models, nonlinear regime summaries, and `volatility` forecast variance/volatility tables).
+## `FRDIPC v3` & `v2` Framing Protocol
 
-**Presentation-only rounding boundary:** All table display formatting lives exclusively inside `_render_table` / `_format_display_float` (`src/output/render.jl`), using a non-mutating PrettyTables formatter dispatched strictly on `AbstractFloat` (default 3 decimal places, `-0.000 → 0.000`, scientific `%.3e` at `>= 1e9`, configurable via global `--digits <0..16|full>` and `FRDC_DIGITS`). `--compact` adjusts TTY table width only and never mutates cell values. Handlers must never pre-round data columns; this invariant is enforced permanently in CI by `test/tools/check_lossless_handlers.jl`.
+Communication across `bin/frdc`, `bin/frdc __overwatch`, and `bin/frdc-engine` uses big-endian binary frames up to `64 MiB` UTF-8 JSON payloads (`64 KiB` chunked reads). Both **24-byte `FRDIPC v3`** (Overwatch & pooled workers) and **16-byte `FRDIPC v2`** (single-daemon compat) share magic `0x46524432` (`"FRD2"`):
 
-### Coexisting Abbreviations & Uniform Short Flags
+| Offset | Size | Type | `FRDIPC v3` (24 B) | `FRDIPC v2` (16 B) |
+|:---|:---|:---|:---|:---|
+| `0` | `4` | `uint32_t` | `magic` = `0x46524432` (`"FRD2"`) | Identical |
+| `4` | `1` | `uint8_t` | `version` = `3` | `version` = `2` |
+| `5` | `1` | `uint8_t` | `msg_type` (`0x01`..`0x12`) | `msg_type` (`0x01`..`0x08`) |
+| `6` | `2` | `uint16_t` | `flags` (`0x0001`..`0x0400`) | `flags` (`0x0000`) |
+| `8` | `8` | `uint64_t` | `stream_id` (64-bit stream ID) | `req_id` (`uint32_t`, bytes `8..11`) |
+| `16` | `4` | `uint32_t` | `deadline_ms` (sync-to-async budget) | *(absent)* |
+| `20` | `4` | `uint32_t` | `payload_len` (`<= 67,108,864`) | `payload_len` (`uint32_t`, bytes `12..15`) |
 
-Command, family, and long-leaf aliases live in single-source tables (`_TOP_ALIASES`, `_FAMILY_ALIASES`, `_LEAF_ALIASES` in `src/registry/families.jl`) mounted onto `NodeCommand.aliases` through the hard build-time collision guard `_register_node_alias!` (rejecting overlaps with sibling primaries, sibling aliases, REPL built-ins, and `_PATH_REPLACEMENTS` migration hints). Canonical option and flag short flags (`_CANONICAL_SHORTS`, `_CANONICAL_FLAG_SHORTS`) and long aliases (`_CANONICAL_OPTION_ALIASES`, `_CANONICAL_FLAG_ALIASES` in `src/registry/adapter.jl`) are injected uniformly across all leaves at registration without shadowing single-letter long options (`--P`, `--Q`, `--z`) or reserved globals (`-h`, `-V`, `-J`), and enforced in CI by `test/tools/check_abbreviations.jl`. Both `dispatch_node` and `FRDCACHE` v2 resolve aliases to canonical names before executing or reporting `command` in envelopes.
+| Opcode | Name | Handler | Purpose |
+|:---|:---|:---|:---|
+| `0x01` / `0x02` | `MSG_PING` / `MSG_PONG` | L0 / interactive | Health, worker RSS, scheduler & cache telemetry |
+| `0x03` / `0x04` | `MSG_EXEC_REQ` / `MSG_EXEC_DONE` | default | CLI invocation (`argv`, `cwd`, `data_root`, `agent_id`, budgets) -> Envelope v2 + `"artifacts"` |
+| `0x05` | `MSG_CANCEL_REQ` | L0 / interactive | Cooperative cancellation for 64-bit `stream_id` |
+| `0x06` / `0x07` | `MSG_MCP_CALL` / `MSG_MCP_RESULT` | default | Multiplexed MCP JSON-RPC `tools/call` -> tool response |
+| `0x08` | `MSG_SHUTDOWN` | L0 / interactive | Graceful drain (`2 s` grace) and socket unlink |
+| `0x09` / `0x0A` | `MSG_HELLO` / `MSG_HELLO_ACK` | L0 | Handshake advertising v3, `overwatch`, and `pack_crc32` |
+| `0x0B` | `MSG_JOB_ACCEPTED` | L0 | Detached or `--wait-ms`-promoted async job receipt |
+| `0x0C` / `0x0D` | `MSG_JOB_QUERY` / `MSG_JOB_STATE` | L0 | Async job `submit`/`status`/`wait`/`result`/`cancel`/`list` |
+| `0x0E` | `MSG_PROGRESS` | default -> L0 | Incremental progress relayed to MCP `notifications/progress` |
+| `0x0F` | `MSG_REJECTED` | L0 | Structured admission/budget rejection (prevents cold-fallback OOM spirals) |
+| `0x10`..`0x12` | `MSG_WORKER_{HELLO,HEARTBEAT,CONTROL}` | interactive | Worker registration, `2 s` RTT/RSS probe, `trim_cache`/`drain`/`warm_cache` |
 
----
+**Frame Flags**: `FLAG_ASYNC_ALLOWED` (`0x0001`), `FLAG_DETACHED` (`0x0002`), `FLAG_STREAM_PROGRESS` (`0x0004`), `FLAG_LANE_MASK` (`0x0030`), `FLAG_PRIO_MASK` (`0x00C0`), `FLAG_NO_COALESCE` (`0x0100`), `FLAG_INTERNAL_WORKER` (`0x0200`), `FLAG_SOLO_PARALLEL` (`0x0400`).
 
-## CLI Framework
+## Zero-Global-State Concurrency, Caches & Atomic JLD2 I/O
 
-The command engine under `src/cli/` is self-contained:
+- **`ExecutionContext` (`src/engine/context.jl`)**: Bound dynamically via `Base.ScopedValues.@with ACTIVE_CTX => ctx`. Isolates task-local `Random.Xoshiro(seed)` (zero `Random.seed!`), thread-safe `_ContextLogger` into `ctx.stderr_io` (zero `redirect_stdout`), `cwd`, `data_root`, `CancellationToken`, `ObjectArena`, `max_output_bytes`, `unsafe_allow_heavy`, `agent_id`, and 12-bit `pillar_mask`.
+- **Thread-Budget Scheduler & Lazy `Distributed` Burst (`scheduler.jl`, `distributed_burst.jl`)**: `BLAS.set_num_threads(1)` runs once via `Base.OncePerProcess`. Pooled workers boot with `JULIA_NUM_THREADS=<t_def>,<t_int>` separating interactive control frames from default compute. `with_compute_slot` coordinates `MacroEconometricModels._IN_PARALLEL_REGION` using `FLAG_SOLO_PARALLEL` so lone requests unlock inner multithreading while overlapping requests prevent oversubscription. `Distributed` is banned from `Project.toml` `[deps]` and stays unloaded under `--parallel auto|threads`; `--parallel distributed` checks RAM (`>= 32 GiB` or `FRDC_WORKER_MEM_BUDGET_MB >= 750 * dist_workers`) and dynamically loads `Distributed` + `MacroEconometricModelsDistributedExt`.
+- **Three Bounded Caches + Pre-Flight Guardrails**:
+  - `GLOBAL_CACHE` (`src/engine/cache.jl`): `Base.Lockable` SHA-256 handle LRU (`FRDC_CACHE_MAX_MB`) with singleflight `_InFlightLoad(Base.Event())` outside the lock.
+  - `GLOBAL_COMPUTE_DEDUP` (`compute_dedup.jl`): `128 MiB` / `60 s` TTL semantic singleflight memo ring for `pure_compute` ops.
+  - `GLOBAL_COMPILED_CACHE` (`compiled_cache.jl`): 64-entry `CompiledEconomy` LRU keyed by parameter-invariant IR topology SHA-256 + `MEMS_VERSION`.
+  - Pre-flight guardrails (`guardrails.jl`): `< 0.5 ms` memory estimator emitting `usage/resource-limit-exceeded` + RFC 6902 clamps unless `--unsafe-allow-heavy` is set.
+- **Zero-Race Atomic JLD2 v2 I/O (`file_locks.jl`, `jld2_store.jl`, `bundle_batch.jl`)**: 256-stripe writer-preferring `_StripeRWLock` + cross-process OS sidecar locks (`flock` / `LockFileEx` stored strictly in user runtime/temp directories), `@static if Sys.iswindows()`-guarded Win32 `ccall`s, atomic staged `rename(2)` / `MoveFileExW`, and single-lock `save_bundle_batch!`.
 
-### Type Hierarchy
+## Cross-Platform Builds, Packaging & `GPL-3.0-only` Compliance
 
-- **`Entry`** — Root container holding program name, root `NodeCommand`, and package version (`Project.toml`).
-- **`NodeCommand`** — Interior command group holding `Dict{String, Union{NodeCommand, LeafCommand}}`.
-- **`LeafCommand`** — Executable leaf binding handler function, `Argument` vector, `Option` vector, and `Flag` vector.
-- **`Argument`** — Positional argument specification (name, type, required, default).
-- **`Option`** — Named `--opt=val` / `-o val` parameter (name, short flag, type, default).
-- **`Flag`** — Boolean `--flag` / `-f` switch.
-
-### Parser & Dispatch
-
-`tokenize()` transforms raw CLI tokens into `ParsedArgs`:
-
-```text
---opt=val     → options["opt"] = "val"
---opt val     → options["opt"] = "val"
--o val        → options["o"] = "val"
---flag        → flags = Set(["flag"])
--abc          → flags = Set(["a", "b", "c"])
---            → stops option parsing
-other         → positional arguments
-```
-
-`bind_args()` maps tokens to declared leaf parameters via `convert_value()`. `dispatch()` resolves three tiers:
-
-1. **Entry-level:** `--version` / `-V`, `--warranty`, and `--conditions` trigger only as the leading token; empty argv or leading `-h` / `--help` prints top-level help.
-2. **Node-level:** Consumes matching group tokens recursively; empty remaining tokens print node help.
-3. **Leaf-level:** `-h` / `--help` anywhere prints leaf help; empty required positionals print leaf help rather than erroring; otherwise binds and calls `leaf.handler(; bound...)`.
-
-Unknown subcommands emit `DispatchError` (exit `2`), and unknown flags/options or invalid choices raise `ParseError` (exit `2`) with nearest-match suggestions. Stdout carries data only (one table, CSV, or JSON envelope), while status logs route strictly to stderr. JSON errors emit a valid error envelope on stdout alongside non-zero exit codes.
-
----
-
-## Module Layout
-
-```text
-src/
-  Friedman.jl             # Main module: imports, includes, build_app(), const APP, run_cli, main()
-  cli/
-    types.jl              # Entry, NodeCommand, LeafCommand, Argument, Option, Flag
-    parser.jl             # tokenize(), bind_args(), convert_value()
-    dispatch.jl           # dispatch() → dispatch_node() → dispatch_leaf()
-    help.jl               # Colored column-aligned terminal help printer
-  io.jl                   # Data loaders, EXAMPLE_DATASETS registry, output_result / output_kv
-  output/
-    errors.jl             # CliError taxonomy + exit-code map
-    envelope.jl           # Frozen v1 JSON envelope builder
-    render.jl             # Table / CSV / JSON stdout renderers
-  config.jl               # TOML loaders (priors, identification, GMM/SMM, DSGE, systems)
-  model_card.jl           # Model Card Markdown/TOML card reader
-  model_handle.jl         # save_model_dispatch / load_model_dispatch (.jld2 | .jls | .fmod | model://)
-  handles.jl              # Stem resolver, data_kinds check, typed handle persistence
-  registry/
-    spec.jl               # CommandSpec (data_kinds / model_types / result_types / tables)
-    adapter.jl            # wrap_legacy: stem resolution, positional model routing, type checks
-    families.jl           # Shared family option sets, _NODE_DESCRIPTIONS, _PATH_REPLACEMENTS
-  commands/
-    shared.jl             # Shared estimation loaders, _emit_result, plotting helpers
-    <action>.jl           # Action-first handlers & register_<action>_commands!() builders
-    multipliers.jl        # Shared NARDL cumulative-multiplier table emitters
-    agent_guide.md        # Single-source agent contract embedded at precompile time
-  repl.jl                 # Interactive REPL session mode
-```
-
-Include order in `src/Friedman.jl` is load-bearing: `output/errors.jl`, `io.jl`, `commands/shared.jl`, and `registry/*` precede every command module. Command totals and inventory live strictly in [CLI Reference Overview](@ref cli-overview) and generated files.
-
----
-
-## Handler Conventions & Dependencies
-
-- **Handler naming:** `_action_model(; kwargs...)` (for instance `_estimate_var`, `_irf_bvar`, `_forecast_sarima`, `_nowcast_dfm`), with keyword argument names mirroring kebab-to-snake declared options.
-- **Registration:** Each action file exports `register_<action>_commands!()` returning a `NodeCommand` (except singleton leaves such as [`show`](@ref ref-show), [`serve`](@ref ref-serve), and registry-hidden `schema`).
-- **Core dependencies:** `MacroEconometricModels` (exact pin in `Project.toml`), `CSV`, `DataFrames`, `PrettyTables`, `JSON3`, `TOML`, `JLD2` (explicitly imported to trigger native `.jld2` save/load extensions), `LinearAlgebra`, `Statistics`, `SparseArrays`, `Random`, `Serialization`, `Sockets`, and `Logging` (`LocalPreferences.toml` pins `LinearSolve.LoadMKL_JLL = false` and `FFTW.provider = "fftw"` for GPL-3.0 compliance).
-- **Concurrency & caching layer:** Pre-`jl_init()` `--threads` / `FRDC_THREADS` coordination (in `frdc_thin.c` and `frdc_driver.c`), per-leaf declarative `CommandSpec.thread_mode` (`:julia_threads`, `:blas_threads`, `:serial_safe`) enforced by `with_thread_budget()`, `_LOG_LOCK`-guarded `_MemsCliLogger` / warning emission, fail-open per-user local `JULIA_OBJCACHE=1` setup (`frdc_driver.c` + [`cache`](@ref ref-cache)), and the opt-in resident worker daemon (`src/daemon.jl` + `daemon_client.c`, documented in [Resident Worker Daemon Architecture](@ref int-daemon-adr)).
-- **Stability policy:** The machine surface — command tree, options/flags, `schema/envelope-v1.json`, `data` table keys, error taxonomy, and exit codes — follows strict semver. Envelope v1 is frozen; minor releases are additive-only.
-
----
-
-## References
-
-- [Storage & Handle Architecture](@ref int-storage) — canonical `.jld2`/`.jls`/`.fmod` formats, URI grammar, atomic writes, and provenance
-- [Resident Worker Daemon Architecture](@ref int-daemon-adr) — multi-agent-safe opt-in daemon ADR, IPC framing, and chaos gates
-- [CLI Reference Overview](@ref cli-overview) — generated command inventory and option schemas
-- [Automated Pipelines & JSON Envelopes](@ref gs-pipelines) — envelope structure and handle workflows
-- [API Reference](@ref int-api) — Julia entry points for embedding
-- [Unwrapped Upstream Surface](@ref int-not-wrapped) — intentional boundaries vs `MacroEconometricModels.jl`
-- [Agent Guide](../agent-guide.md) — machine-actionable execution contract
+- **Dev Wrapper & Strict C99 Verification**: `julia --project tools/build_thin_wrapper.jl --output-dir build/dev-wrapper [--strict --sanitize]` compiles `bin/frdc` + `share/frdc/cli_cache.bin` + a `bin/frdc-engine` Julia shim (also usable for local source/macOS builds; pre-built release archives are not distributed for macOS).
+- **Standalone Release Bundles (`build_release.jl`, repo root)**: Compiles `PackageCompiler.create_app()` (`-O1 --strip-metadata`, `compress_sysimage = true`, `include_lazy_artifacts = false`, `include_transitive_dependencies = false`) for **3 release targets**:
+  - **Linux `x86_64`** (`frdc-v<ver>-linux-x86_64.tar.gz`)
+  - **Linux `ARM64`** (`frdc-v<ver>-linux-arm64.tar.gz`)
+  - **Windows `x86_64`** (`frdc-v<ver>-windows-x86_64.zip` + sideload & Microsoft Store `.msix`)
+- **Embedded C Driver (`packaging/c_driver/frdc_driver.c`)**: Before `jl_init()`, configures container/P-core-aware `JULIA_NUM_THREADS` + `OPENBLAS_NUM_THREADS=1`, exports relocated `MEMS_DATA_DIR` / `MEMS_ASSETS_DIR` (zero-depot offline datasets, citations, and headless plotting), and enables local-FS-verified `JULIA_OBJCACHE=1` for non-pooled direct runs (failing open to `0` on network mounts, MSIX read-only installs, and pooled Overwatch workers).
+- **`GPL-3.0-only` & Zero-MKL Audit**: `LocalPreferences.toml` pins `[FFTW] provider = "fftw"`. `build_release.jl` enforces the GPL-incompatible JLL denylist (banning Intel MKL, `Ipopt`, `PATHSolver`, `MUMPS`, `HSL`, `ASL`, etc.), stages `LICENSE`, `SOURCE_OFFER.txt`, `THIRD_PARTY_LICENSES.md`, `DATA_LICENSES.md`, and `sbom-licenses.json`, and runs an `EMPTY_DEPOT` relocated smoke suite.

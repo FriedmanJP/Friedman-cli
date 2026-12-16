@@ -1,0 +1,17 @@
+% Friedman-cli (frdc) — Windows MSIX Square44x44Logo (44 x 44, transparent outer margin)
+\documentclass[border=0pt]{standalone}
+\input{frdc_style}
+
+\begin{document}
+\begin{tikzpicture}[x=1cm, y=1cm]
+  % Exact square bounding box (4.4 cm x 4.4 cm) with transparent outer margin
+  \path[use as bounding box] (0, 0) rectangle (4.4, 4.4);
+
+  % Minimal light-theme rounded plate (clean hairline rim for light & dark taskbars)
+  \fill[frdcBg, rounded corners=0.88cm] (0.24, 0.24) rectangle (4.16, 4.16);
+  \draw[frdcBorder, line width=0.11cm, rounded corners=0.88cm] (0.24, 0.24) rectangle (4.16, 4.16);
+
+  % Optically centered compact TikZ IRF curve (no origin dot for crispness at 44px)
+  \frdcIRF{0.78}{0.96}{2.82}{2.44}{0.26cm}{0.10cm}{0.23cm}{0.00cm}{1}
+\end{tikzpicture}
+\end{document}

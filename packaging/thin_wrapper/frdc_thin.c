@@ -1,944 +1,1588 @@
-/* Friedman-cli (frdc) — Pure C99 thin CLI front-end ([FASTPATH-W2] #294)
- * Copyright (C) 2026 Wookyung Chung <chung@friedman.jp>
- * SPDX-License-Identifier: GPL-3.0-only
+/*
+ * Friedman-cli
+ * Copyright (C) 2025-2026 Wookyung Chung <chung@friedman.jp>
  *
- * Serves static metadata commands (<10 ms) directly from ../share/frdc/cli_cache.bin
- * (FRDCACHE v1) and fails open to sibling bin/frdc-core(.exe) (or `julia --project`
- * in dev trees) for compute commands or any pack/argument anomaly.
+ * This file is part of Friedman-cli.
+ * Licensed under GPL-3.0-only. See LICENSE for details.
  */
 
-#ifdef __APPLE__
-#ifndef _DARWIN_C_SOURCE
-#define _DARWIN_C_SOURCE
-#endif
+#if defined(__APPLE__)
+#  ifndef _DARWIN_C_SOURCE
+#    define _DARWIN_C_SOURCE
+#  endif
 #elif !defined(_WIN32)
-#ifndef _POSIX_C_SOURCE
-#define _POSIX_C_SOURCE 200809L
+#  ifndef _POSIX_C_SOURCE
+#    define _POSIX_C_SOURCE 200809L
+#  endif
+#  ifndef _DEFAULT_SOURCE
+#    define _DEFAULT_SOURCE
+#  endif
 #endif
-#endif
-
-#include "frdc_thin.h"
-
-#define MINIZ_TINFL_IMPLEMENTATION
-#include "miniz_tinfl.h"
 
 #include <ctype.h>
 #include <errno.h>
-#include <inttypes.h>
-#include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <time.h>
 
 #ifdef _WIN32
-#ifndef WIN32_LEAN_AND_MEAN
-#define WIN32_LEAN_AND_MEAN
-#endif
-#include <windows.h>
-#include <io.h>
-#include <fcntl.h>
-#include <sys/stat.h>
-#ifndef ENABLE_VIRTUAL_TERMINAL_PROCESSING
-#define ENABLE_VIRTUAL_TERMINAL_PROCESSING 0x0004
-#endif
-#define FRDC_PATH_SEP '\\'
+#  ifndef _WIN32_WINNT
+#    define _WIN32_WINNT 0x0601
+#  endif
+#  ifndef WIN32_LEAN_AND_MEAN
+#    define WIN32_LEAN_AND_MEAN
+#  endif
+#  include <windows.h>
+#  include <direct.h>
 #else
-#include <dirent.h>
-#include <signal.h>
-#include <sys/ioctl.h>
-#include <sys/stat.h>
-#include <unistd.h>
-#ifdef __APPLE__
-#include <mach-o/dyld.h>
-#include <sys/sysctl.h>
-#endif
-#define FRDC_PATH_SEP '/'
+#  include <sys/stat.h>
+#  include <time.h>
+#  include <unistd.h>
+#  ifdef __APPLE__
+#    include <mach-o/dyld.h>
+#  endif
 #endif
 
-#define FRDC_PATH_MAX 4096
+#include "frdc_thin.h"
+#include "frdc_overwatch.h"
 
-/* ── IEEE CRC32 ────────────────────────────────────────────────────────── */
+#if defined(__clang__)
+#  pragma clang diagnostic push
+#  pragma clang diagnostic ignored "-Wunused-function"
+#  pragma clang diagnostic ignored "-Wsign-compare"
+#  pragma clang diagnostic ignored "-Wimplicit-fallthrough"
+#elif defined(__GNUC__)
+#  pragma GCC diagnostic push
+#  pragma GCC diagnostic ignored "-Wunused-function"
+#  pragma GCC diagnostic ignored "-Wsign-compare"
+#  if __GNUC__ >= 7
+#    pragma GCC diagnostic ignored "-Wimplicit-fallthrough"
+#  endif
+#endif
+#define MINIZ_TINFL_IMPLEMENTATION
+#include "miniz_tinfl.h"
+#if defined(__clang__)
+#  pragma clang diagnostic pop
+#elif defined(__GNUC__)
+#  pragma GCC diagnostic pop
+#endif
 
-static uint32_t g_crc32_table[256];
-static int g_crc32_init = 0;
+/* -------------------------------------------------------------------------
+ * Canonical domain pillar order (matches src/registry/spec.jl)
+ * ------------------------------------------------------------------------- */
 
-static void crc32_init_table(void) {
-    for (uint32_t i = 0; i < 256u; i++) {
-        uint32_t c = i;
-        for (int j = 0; j < 8; j++) {
-            c = (c & 1u) ? (0xEDB88320u ^ (c >> 1)) : (c >> 1);
-        }
-        g_crc32_table[i] = c;
-    }
-    g_crc32_init = 1;
-}
+static const char *const FRDC_DOMAIN_PILLARS[FRDC_DOMAIN_PILLAR_COUNT] = {
+    "core",
+    "math",
+    "data",
+    "timeseries",
+    "multivariate",
+    "regression",
+    "teststat",
+    "structural",
+    "io",
+    "reporting",
+    "plotting",
+};
+
+/* -------------------------------------------------------------------------
+ * Byte-order, IEEE 802.3 CRC-32, pure-C99 ln(), and monotonic clock
+ * ------------------------------------------------------------------------- */
 
 uint32_t frdc_crc32(const uint8_t *data, size_t len) {
-    if (!g_crc32_init) crc32_init_table();
-    uint32_t c = 0xFFFFFFFFu;
+    uint32_t crc = 0xFFFFFFFFU;
     for (size_t i = 0; i < len; i++) {
-        c = g_crc32_table[(c ^ data[i]) & 0xFFu] ^ (c >> 8);
-    }
-    return c ^ 0xFFFFFFFFu;
-}
-
-/* ── Platform console / IO / env ───────────────────────────────────────── */
-
-void frdc_setup_console(void) {
-#ifdef _WIN32
-    SetConsoleOutputCP(CP_UTF8);
-    SetConsoleCP(CP_UTF8);
-    _setmode(_fileno(stdout), _O_BINARY);
-    _setmode(_fileno(stderr), _O_BINARY);
-    HANDLE h_out = GetStdHandle(STD_OUTPUT_HANDLE);
-    if (h_out != INVALID_HANDLE_VALUE && h_out != NULL) {
-        DWORD mode = 0;
-        if (GetConsoleMode(h_out, &mode)) {
-            SetConsoleMode(h_out, mode | ENABLE_VIRTUAL_TERMINAL_PROCESSING);
+        crc ^= (uint32_t)data[i];
+        for (int b = 0; b < 8; b++) {
+            uint32_t mask = (uint32_t)(-(int32_t)(crc & 1U));
+            crc = (crc >> 1) ^ (0xEDB88320U & mask);
         }
     }
-    HANDLE h_err = GetStdHandle(STD_ERROR_HANDLE);
-    if (h_err != INVALID_HANDLE_VALUE && h_err != NULL) {
-        DWORD mode = 0;
-        if (GetConsoleMode(h_err, &mode)) {
-            SetConsoleMode(h_err, mode | ENABLE_VIRTUAL_TERMINAL_PROCESSING);
+    return ~crc;
+}
+
+uint16_t frdc_rd_u16_be(const uint8_t *p) {
+    return (uint16_t)(((uint16_t)p[0] << 8) | (uint16_t)p[1]);
+}
+
+uint32_t frdc_rd_u32_be(const uint8_t *p) {
+    return ((uint32_t)p[0] << 24) |
+           ((uint32_t)p[1] << 16) |
+           ((uint32_t)p[2] << 8) |
+           ((uint32_t)p[3]);
+}
+
+uint64_t frdc_rd_u64_be(const uint8_t *p) {
+    return (((uint64_t)frdc_rd_u32_be(p)) << 32) |
+           ((uint64_t)frdc_rd_u32_be(p + 4));
+}
+
+void frdc_wr_u16_be(uint8_t *p, uint16_t v) {
+    p[0] = (uint8_t)((v >> 8) & 0xFFU);
+    p[1] = (uint8_t)(v & 0xFFU);
+}
+
+void frdc_wr_u32_be(uint8_t *p, uint32_t v) {
+    p[0] = (uint8_t)((v >> 24) & 0xFFU);
+    p[1] = (uint8_t)((v >> 16) & 0xFFU);
+    p[2] = (uint8_t)((v >> 8) & 0xFFU);
+    p[3] = (uint8_t)(v & 0xFFU);
+}
+
+void frdc_wr_u64_be(uint8_t *p, uint64_t v) {
+    frdc_wr_u32_be(p, (uint32_t)((v >> 32) & 0xFFFFFFFFULL));
+    frdc_wr_u32_be(p + 4, (uint32_t)(v & 0xFFFFFFFFULL));
+}
+
+uint32_t frdc_rd_u32_le(const uint8_t *p) {
+    return ((uint32_t)p[0]) |
+           ((uint32_t)p[1] << 8) |
+           ((uint32_t)p[2] << 16) |
+           ((uint32_t)p[3] << 24);
+}
+
+uint64_t frdc_rd_u64_le(const uint8_t *p) {
+    return ((uint64_t)frdc_rd_u32_le(p)) |
+           (((uint64_t)frdc_rd_u32_le(p + 4)) << 32);
+}
+
+/* Pure C99 natural log (avoids linking -lm on Linux glibc) */
+static double frdc_ln(double x) {
+    if (x <= 0.0) return 0.0;
+    int k = 0;
+    while (x >= 2.0) {
+        x *= 0.5;
+        k++;
+    }
+    while (x < 1.0) {
+        x *= 2.0;
+        k--;
+    }
+    double t = (x - 1.0) / (x + 1.0);
+    double t2 = t * t;
+    double term = t;
+    double sum = t;
+    for (int denom = 3; denom <= 19; denom += 2) {
+        term *= t2;
+        sum += term / (double)denom;
+    }
+    return (double)k * 0.69314718055994530942 + 2.0 * sum;
+}
+
+static double frdc_round4(double x) {
+    if (x < 0.0) return 0.0;
+    double scaled = x * 10000.0 + 0.5;
+    if (scaled > 9.0e15) return x;
+    return (double)((long long)scaled) / 10000.0;
+}
+
+double frdc_monotonic_ms(void) {
+#ifdef _WIN32
+    static LARGE_INTEGER freq;
+    if (freq.QuadPart == 0) {
+        QueryPerformanceFrequency(&freq);
+    }
+    LARGE_INTEGER now;
+    QueryPerformanceCounter(&now);
+    if (freq.QuadPart == 0) return 0.0;
+    return ((double)now.QuadPart * 1000.0) / (double)freq.QuadPart;
+#else
+    struct timespec ts;
+    memset(&ts, 0, sizeof(ts));
+    if (clock_gettime(CLOCK_MONOTONIC, &ts) != 0) return 0.0;
+    return (double)ts.tv_sec * 1000.0 + (double)ts.tv_nsec / 1.0e6;
+#endif
+}
+
+/* -------------------------------------------------------------------------
+ * FRDCACHE v3 loader
+ * ------------------------------------------------------------------------- */
+
+void frdc_pack_free(frdc_pack_t *pack) {
+    if (!pack) return;
+    if (pack->doc) {
+        yyjson_doc_free(pack->doc);
+        pack->doc = NULL;
+    }
+    free(pack->json_buf);
+    memset(pack, 0, sizeof(*pack));
+}
+
+int frdc_pack_load(const char *path, frdc_pack_t *out) {
+    if (!path || !out) return -1;
+    memset(out, 0, sizeof(*out));
+
+    FILE *fp = fopen(path, "rb");
+    if (!fp) return -1;
+
+    if (fseek(fp, 0, SEEK_END) != 0) {
+        fclose(fp);
+        return -1;
+    }
+    long fsize_long = ftell(fp);
+    if (fsize_long < (long)FRDC_PACK_HEADER_SIZE ||
+        (unsigned long)fsize_long > (unsigned long)(FRDC_PACK_HEADER_SIZE + FRDC_PACK_MAX_BYTES)) {
+        fclose(fp);
+        return -1;
+    }
+    size_t fsize = (size_t)fsize_long;
+    if (fseek(fp, 0, SEEK_SET) != 0) {
+        fclose(fp);
+        return -1;
+    }
+
+    uint8_t raw_hdr[FRDC_PACK_HEADER_SIZE];
+    if (fread(raw_hdr, 1, FRDC_PACK_HEADER_SIZE, fp) != FRDC_PACK_HEADER_SIZE) {
+        fclose(fp);
+        return -1;
+    }
+
+    if (memcmp(raw_hdr, FRDC_PACK_MAGIC, FRDC_PACK_MAGIC_LEN) != 0) {
+        fclose(fp);
+        return -1;
+    }
+
+    frdc_pack_header_t hdr;
+    memcpy(hdr.magic, raw_hdr, FRDC_PACK_MAGIC_LEN);
+    hdr.version      = frdc_rd_u32_le(raw_hdr + 8);
+    hdr.flags        = frdc_rd_u32_le(raw_hdr + 12);
+    hdr.crc32        = frdc_rd_u32_le(raw_hdr + 16);
+    hdr.raw_len      = frdc_rd_u32_le(raw_hdr + 20);
+    hdr.comp_len     = frdc_rd_u32_le(raw_hdr + 24);
+    hdr.source_stamp = frdc_rd_u64_le(raw_hdr + 28);
+    hdr.op_count     = frdc_rd_u32_le(raw_hdr + 36);
+    hdr.pillar_count = frdc_rd_u32_le(raw_hdr + 40);
+    hdr.reserved     = frdc_rd_u32_le(raw_hdr + 44);
+
+    if (hdr.version != FRDC_PACK_VERSION ||
+        hdr.reserved != 0U ||
+        hdr.comp_len == 0U || hdr.comp_len > FRDC_PACK_MAX_BYTES ||
+        hdr.raw_len == 0U || hdr.raw_len > FRDC_PACK_MAX_BYTES ||
+        fsize != (size_t)FRDC_PACK_HEADER_SIZE + (size_t)hdr.comp_len) {
+        fclose(fp);
+        return -1;
+    }
+
+    uint8_t *payload = (uint8_t *)malloc((size_t)hdr.comp_len + 1U);
+    if (!payload) {
+        fclose(fp);
+        return -1;
+    }
+    if (fread(payload, 1, (size_t)hdr.comp_len, fp) != (size_t)hdr.comp_len) {
+        free(payload);
+        fclose(fp);
+        return -1;
+    }
+    fclose(fp);
+
+    if (frdc_crc32(payload, (size_t)hdr.comp_len) != hdr.crc32) {
+        free(payload);
+        return -1;
+    }
+
+    char *json_buf = NULL;
+    size_t json_len = 0;
+    if ((hdr.flags & FRDC_PACK_FLAG_ZLIB) != 0U) {
+        size_t dec_len = 0;
+        void *dec = tinfl_decompress_mem_to_heap(
+            payload, (size_t)hdr.comp_len, &dec_len, TINFL_FLAG_PARSE_ZLIB_HEADER);
+        free(payload);
+        if (!dec || dec_len != (size_t)hdr.raw_len) {
+            free(dec);
+            return -1;
+        }
+        json_buf = (char *)malloc(dec_len + 1U);
+        if (!json_buf) {
+            free(dec);
+            return -1;
+        }
+        memcpy(json_buf, dec, dec_len);
+        json_buf[dec_len] = '\0';
+        free(dec);
+        json_len = dec_len;
+    } else {
+        if (hdr.comp_len != hdr.raw_len) {
+            free(payload);
+            return -1;
+        }
+        payload[hdr.comp_len] = '\0';
+        json_buf = (char *)payload;
+        json_len = (size_t)hdr.raw_len;
+    }
+
+    yyjson_doc *doc = yyjson_read(json_buf, json_len, 0);
+    if (!doc) {
+        free(json_buf);
+        return -1;
+    }
+
+    yyjson_val *root = yyjson_doc_get_root(doc);
+    yyjson_val *pillars = root ? yyjson_obj_get(root, "pillars") : NULL;
+    yyjson_val *ops = root ? yyjson_obj_get(root, "ops") : NULL;
+    yyjson_val *mcp_ctrl = root ? yyjson_obj_get(root, "mcp_control_tools") : NULL;
+    yyjson_val *mcp_pil = root ? yyjson_obj_get(root, "mcp_pillar_tools") : NULL;
+
+    if (!root || !yyjson_is_obj(root) ||
+        !pillars || !yyjson_is_arr(pillars) ||
+        !ops || !yyjson_is_arr(ops) ||
+        !mcp_ctrl || !yyjson_is_arr(mcp_ctrl) ||
+        !mcp_pil || !yyjson_is_arr(mcp_pil)) {
+        yyjson_doc_free(doc);
+        free(json_buf);
+        return -1;
+    }
+
+    out->header = hdr;
+    out->json_buf = json_buf;
+    out->json_len = json_len;
+    out->doc = doc;
+    out->root = root;
+    out->pillars = pillars;
+    out->ops = ops;
+    out->mcp_control = mcp_ctrl;
+    out->mcp_pillars = mcp_pil;
+
+    yyjson_val *v_cli = yyjson_obj_get(root, "cli_version");
+    yyjson_val *v_mems = yyjson_obj_get(root, "mems_version");
+    yyjson_val *v_jl = yyjson_obj_get(root, "julia_version");
+    yyjson_val *v_mcp = yyjson_obj_get(root, "mcp_protocol_version");
+    yyjson_val *v_res = yyjson_obj_get(root, "mcp_resources");
+    yyjson_val *v_skill = yyjson_obj_get(root, "skill_bundle");
+    yyjson_val *v_inst = yyjson_obj_get(root, "mcp_instructions");
+
+    out->cli_version = (v_cli && yyjson_is_str(v_cli)) ? yyjson_get_str(v_cli) : "2.0.0";
+    out->mems_version = (v_mems && yyjson_is_str(v_mems)) ? yyjson_get_str(v_mems) : "2.1.3";
+    out->julia_version = (v_jl && yyjson_is_str(v_jl)) ? yyjson_get_str(v_jl) : "1.13";
+    out->mcp_protocol_version =
+        (v_mcp && yyjson_is_str(v_mcp)) ? yyjson_get_str(v_mcp) : "2024-11-05";
+    out->mcp_resources = (v_res && yyjson_is_arr(v_res)) ? v_res : NULL;
+    out->skill_bundle = (v_skill && yyjson_is_obj(v_skill)) ? v_skill : NULL;
+    out->mcp_instructions = (v_inst && yyjson_is_str(v_inst)) ? yyjson_get_str(v_inst) : NULL;
+
+    return 0;
+}
+
+/* -------------------------------------------------------------------------
+ * Pillar masks, ops filters, and flag classifiers
+ * ------------------------------------------------------------------------- */
+
+const char *frdc_domain_pillar_name(size_t idx) {
+    if (idx >= FRDC_DOMAIN_PILLAR_COUNT) return NULL;
+    return FRDC_DOMAIN_PILLARS[idx];
+}
+
+uint16_t frdc_pillar_bit(const char *name) {
+    if (!name) return 0U;
+    for (size_t i = 0; i < FRDC_DOMAIN_PILLAR_COUNT; i++) {
+        if (strcmp(name, FRDC_DOMAIN_PILLARS[i]) == 0) {
+            return (uint16_t)(1U << i);
         }
     }
-#else
-    signal(SIGPIPE, SIG_IGN);
-#endif
-}
-
-int frdc_stdout_is_tty(void) {
-#ifdef _WIN32
-    DWORD mode = 0;
-    HANDLE h = GetStdHandle(STD_OUTPUT_HANDLE);
-    return (h != INVALID_HANDLE_VALUE && h != NULL && GetConsoleMode(h, &mode)) ? 1 : 0;
-#else
-    return isatty(STDOUT_FILENO) ? 1 : 0;
-#endif
-}
-
-int frdc_stderr_is_tty(void) {
-#ifdef _WIN32
-    DWORD mode = 0;
-    HANDLE h = GetStdHandle(STD_ERROR_HANDLE);
-    return (h != INVALID_HANDLE_VALUE && h != NULL && GetConsoleMode(h, &mode)) ? 1 : 0;
-#else
-    return isatty(STDERR_FILENO) ? 1 : 0;
-#endif
-}
-
-static int frdc_stdout_tty_cols(void) {
-#ifdef _WIN32
-    CONSOLE_SCREEN_BUFFER_INFO csbi;
-    memset(&csbi, 0, sizeof(csbi));
-    HANDLE h = GetStdHandle(STD_OUTPUT_HANDLE);
-    if (h != INVALID_HANDLE_VALUE && h != NULL && GetConsoleScreenBufferInfo(h, &csbi)) {
-        int cols = (int)(csbi.srWindow.Right - csbi.srWindow.Left + 1);
-        if (cols > 0) return cols;
+    if (strcmp(name, "control") == 0) {
+        return FRDC_PILLAR_CONTROL;
     }
-#else
-    struct winsize ws;
-    memset(&ws, 0, sizeof(ws));
-    if (ioctl(STDOUT_FILENO, TIOCGWINSZ, &ws) == 0 && ws.ws_col > 0) {
-        return (int)ws.ws_col;
+    return 0U;
+}
+
+static void str_trim_lower(const char *src, char *dst, size_t cap) {
+    if (!src || cap == 0) {
+        if (cap > 0) dst[0] = '\0';
+        return;
     }
-#endif
-    const char *env_cols = getenv("COLUMNS");
-    if (env_cols && env_cols[0] != '\0') {
-        char *endp = NULL;
-        long v = strtol(env_cols, &endp, 10);
-        if (endp && *endp == '\0' && v > 0 && v <= 10000) {
-            return (int)v;
+    while (*src == ' ' || *src == '\t' || *src == '\r' || *src == '\n') src++;
+    size_t len = strlen(src);
+    while (len > 0 && (src[len - 1] == ' ' || src[len - 1] == '\t' ||
+                       src[len - 1] == '\r' || src[len - 1] == '\n')) {
+        len--;
+    }
+    if (len >= cap) len = cap - 1;
+    for (size_t i = 0; i < len; i++) {
+        dst[i] = (char)tolower((unsigned char)src[i]);
+    }
+    dst[len] = '\0';
+}
+
+int frdc_parse_pillar_mask(
+    const char *raw,
+    uint16_t *mask_out,
+    char *err_buf,
+    size_t err_cap)
+{
+    if (!mask_out) return -1;
+    if (err_buf && err_cap > 0) err_buf[0] = '\0';
+
+    char trimmed[512];
+    str_trim_lower(raw ? raw : "", trimmed, sizeof(trimmed));
+    if (trimmed[0] == '\0') {
+        if (err_buf && err_cap > 0) {
+            snprintf(err_buf, err_cap, "Pillar selector cannot be empty.");
         }
+        return -1;
+    }
+    if (strcmp(trimmed, "all") == 0) {
+        *mask_out = FRDC_PILLAR_ALL_MASK;
+        return 0;
+    }
+
+    uint16_t mask = FRDC_PILLAR_CONTROL;
+    const char *cur = trimmed;
+    for (;;) {
+        const char *comma = strchr(cur, ',');
+        size_t part_len = comma ? (size_t)(comma - cur) : strlen(cur);
+
+        char part_raw[64];
+        if (part_len >= sizeof(part_raw)) part_len = sizeof(part_raw) - 1;
+        memcpy(part_raw, cur, part_len);
+        part_raw[part_len] = '\0';
+
+        char tok[64];
+        str_trim_lower(part_raw, tok, sizeof(tok));
+        if (tok[0] == '\0') {
+            if (err_buf && err_cap > 0) {
+                snprintf(err_buf, err_cap, "Empty pillar token in '%s'.", raw ? raw : "");
+            }
+            return -1;
+        }
+        if (strcmp(tok, "all") == 0) {
+            mask |= FRDC_PILLAR_ALL_MASK;
+        } else {
+            uint16_t bit = frdc_pillar_bit(tok);
+            if (bit == 0U) {
+                if (err_buf && err_cap > 0) {
+                    snprintf(err_buf, err_cap, "Unknown pillar '%s'.", tok);
+                }
+                return -1;
+            }
+            mask |= bit;
+        }
+
+        if (!comma) break;
+        cur = comma + 1;
+    }
+
+    *mask_out = mask;
+    return 0;
+}
+
+int frdc_ops_filter_matches(const char *op_id, const char *ops_filter) {
+    if (!ops_filter || ops_filter[0] == '\0') return 1;
+    if (!op_id) return 0;
+
+    int has_any_pattern = 0;
+    const char *cur = ops_filter;
+    for (;;) {
+        const char *comma = strchr(cur, ',');
+        size_t plen = comma ? (size_t)(comma - cur) : strlen(cur);
+
+        while (plen > 0 && (*cur == ' ' || *cur == '\t')) {
+            cur++;
+            plen--;
+        }
+        while (plen > 0 && (cur[plen - 1] == ' ' || cur[plen - 1] == '\t')) {
+            plen--;
+        }
+
+        if (plen > 0) {
+            has_any_pattern = 1;
+            if (cur[plen - 1] == '*') {
+                size_t pfx_len = plen - 1;
+                if (strncmp(op_id, cur, pfx_len) == 0) return 1;
+            } else {
+                size_t oid_len = strlen(op_id);
+                if (oid_len == plen && memcmp(op_id, cur, plen) == 0) return 1;
+                if (oid_len > plen && memcmp(op_id, cur, plen) == 0 && op_id[plen] == '.') {
+                    return 1;
+                }
+            }
+        }
+
+        if (!comma) break;
+        cur = comma + 1;
+    }
+
+    return has_any_pattern ? 0 : 1;
+}
+
+int frdc_is_negative_number(const char *tok) {
+    if (!tok || tok[0] != '-' || tok[1] == '\0') return 0;
+    unsigned char c2 = (unsigned char)tok[1];
+    if (!(isdigit(c2) || (c2 == '.' && tok[2] != '\0' && isdigit((unsigned char)tok[2])))) {
+        return 0;
+    }
+    char *endp = NULL;
+    errno = 0;
+    (void)strtod(tok, &endp);
+    return (endp != NULL && *endp == '\0');
+}
+
+int frdc_is_short_flag(const char *tok) {
+    if (!tok) return 0;
+    if (tok[0] != '-' || tok[1] == '\0' || tok[1] == '-') return 0;
+    return !frdc_is_negative_number(tok);
+}
+
+/* -------------------------------------------------------------------------
+ * Progressive 3-depth schema & BM25 search (parity with schema.jl/registry.jl)
+ * ------------------------------------------------------------------------- */
+
+typedef struct {
+    char **items;
+    size_t count;
+    size_t cap;
+} str_vec_t;
+
+static void str_vec_free(str_vec_t *v) {
+    if (!v) return;
+    for (size_t i = 0; i < v->count; i++) {
+        free(v->items[i]);
+    }
+    free(v->items);
+    v->items = NULL;
+    v->count = 0;
+    v->cap = 0;
+}
+
+static int str_vec_pushn(str_vec_t *v, const char *s, size_t len) {
+    if (v->count >= v->cap) {
+        size_t ncap = (v->cap == 0) ? 16U : (v->cap * 2U);
+        char **ni = (char **)realloc(v->items, ncap * sizeof(char *));
+        if (!ni) return -1;
+        v->items = ni;
+        v->cap = ncap;
+    }
+    char *cp = (char *)malloc(len + 1U);
+    if (!cp) return -1;
+    memcpy(cp, s, len);
+    cp[len] = '\0';
+    v->items[v->count++] = cp;
+    return 0;
+}
+
+static int str_vec_contains(const str_vec_t *v, const char *s) {
+    for (size_t i = 0; i < v->count; i++) {
+        if (strcmp(v->items[i], s) == 0) return 1;
     }
     return 0;
 }
 
-const char *frdc_env_get(const char *primary, const char *legacy) {
-    const char *v = primary ? getenv(primary) : NULL;
-    if (v && v[0] != '\0') return v;
-    v = legacy ? getenv(legacy) : NULL;
-    if (v && v[0] != '\0') return v;
+static void tokenize_append(str_vec_t *out, const char *text, int unique_only) {
+    if (!text) return;
+    size_t i = 0;
+    while (text[i] != '\0') {
+        while (text[i] != '\0' && !isalnum((unsigned char)text[i])) i++;
+        size_t start = i;
+        while (text[i] != '\0' && isalnum((unsigned char)text[i])) i++;
+        if (i > start) {
+            size_t tlen = i - start;
+            char stack_buf[128];
+            char *tmp = (tlen < sizeof(stack_buf)) ? stack_buf : (char *)malloc(tlen + 1U);
+            if (!tmp) return;
+            for (size_t j = 0; j < tlen; j++) {
+                tmp[j] = (char)tolower((unsigned char)text[start + j]);
+            }
+            tmp[tlen] = '\0';
+            if (!unique_only || !str_vec_contains(out, tmp)) {
+                (void)str_vec_pushn(out, tmp, tlen);
+            }
+            if (tmp != stack_buf) free(tmp);
+        }
+    }
+}
+
+typedef struct {
+    yyjson_val *op_obj;
+    const char *id;
+    double      score;
+} scored_op_t;
+
+static int cmp_scored_op(const void *a, const void *b) {
+    const scored_op_t *sa = (const scored_op_t *)a;
+    const scored_op_t *sb = (const scored_op_t *)b;
+    if (sa->score > sb->score) return -1;
+    if (sa->score < sb->score) return 1;
+    return strcmp(sa->id, sb->id);
+}
+
+static yyjson_val *op_get_params_arr(yyjson_val *op_obj) {
+    yyjson_val *p = yyjson_obj_get(op_obj, "params");
+    if (p && yyjson_is_arr(p)) return p;
+    p = yyjson_obj_get(op_obj, "cli_flags");
+    if (p && yyjson_is_arr(p)) return p;
     return NULL;
 }
 
-static void frdc_set_env(const char *name, const char *val) {
-#ifdef _WIN32
-    _putenv_s(name, val);
-    wchar_t wname[128];
-    wchar_t wval[256];
-    if (MultiByteToWideChar(CP_UTF8, 0, name, -1, wname, 128) > 0 &&
-        MultiByteToWideChar(CP_UTF8, 0, val, -1, wval, 256) > 0) {
-        SetEnvironmentVariableW(wname, wval);
+static void op_collect_doc_tokens(yyjson_val *op_obj, str_vec_t *doc_toks) {
+    yyjson_val *v_id = yyjson_obj_get(op_obj, "id");
+    yyjson_val *v_pil = yyjson_obj_get(op_obj, "pillar");
+    yyjson_val *v_sum = yyjson_obj_get(op_obj, "summary");
+    yyjson_val *v_tags = yyjson_obj_get(op_obj, "tags");
+    yyjson_val *v_params = op_get_params_arr(op_obj);
+
+    if (v_id && yyjson_is_str(v_id)) tokenize_append(doc_toks, yyjson_get_str(v_id), 0);
+    if (v_pil && yyjson_is_str(v_pil)) tokenize_append(doc_toks, yyjson_get_str(v_pil), 0);
+    if (v_sum && yyjson_is_str(v_sum)) tokenize_append(doc_toks, yyjson_get_str(v_sum), 0);
+
+    if (v_tags && yyjson_is_arr(v_tags)) {
+        size_t ti = 0, tm = 0;
+        yyjson_val *t = NULL;
+        yyjson_arr_foreach(v_tags, ti, tm, t) {
+            if (yyjson_is_str(t)) tokenize_append(doc_toks, yyjson_get_str(t), 0);
+        }
     }
-#else
-    setenv(name, val, 1);
-#endif
+
+    if (v_params && yyjson_is_arr(v_params)) {
+        size_t pi = 0, pm = 0;
+        yyjson_val *pr = NULL;
+        yyjson_arr_foreach(v_params, pi, pm, pr) {
+            yyjson_val *pn = yyjson_obj_get(pr, "name");
+            yyjson_val *pd = yyjson_obj_get(pr, "description");
+            if (pn && yyjson_is_str(pn)) tokenize_append(doc_toks, yyjson_get_str(pn), 0);
+            if (pd && yyjson_is_str(pd)) tokenize_append(doc_toks, yyjson_get_str(pd), 0);
+        }
+    }
 }
 
-/* Container- and P-core-aware `auto` thread budget: min(physical/P-cores, cgroup quota, 4) ([PERF-W4] #358). */
-static int frdc_detect_auto_threads(void) {
-    int cores = 1;
-#ifdef _WIN32
-    DWORD len = 0;
-    GetLogicalProcessorInformationEx(RelationProcessorCore, NULL, &len);
-    if (len > 0 && GetLastError() == ERROR_INSUFFICIENT_BUFFER) {
-        uint8_t *buf = (uint8_t *)malloc(len);
-        if (buf) {
-            if (GetLogicalProcessorInformationEx(RelationProcessorCore,
-                    (PSYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX)buf, &len)) {
-                int pcores = 0;
-                DWORD off = 0;
-                while (off + sizeof(SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX) <= len) {
-                    PSYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX info =
-                        (PSYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX)(buf + off);
-                    if (info->Size == 0) break;
-                    if (info->Relationship == RelationProcessorCore) pcores++;
-                    off += info->Size;
+static yyjson_mut_val *schema_search_ops(
+    yyjson_mut_doc *doc,
+    const frdc_pack_t *pack,
+    uint16_t mask,
+    const char *query,
+    int limit)
+{
+    yyjson_mut_val *res = yyjson_mut_obj(doc);
+    yyjson_mut_obj_add_str(doc, res, "depth", "search");
+    yyjson_mut_obj_add_strcpy(doc, res, "query", query);
+
+    yyjson_mut_val *matches = yyjson_mut_arr(doc);
+    if (limit <= 0) {
+        yyjson_mut_obj_add_int(doc, res, "count", 0);
+        yyjson_mut_obj_add_val(doc, res, "matches", matches);
+        return res;
+    }
+
+    size_t total_ops = yyjson_arr_size(pack->ops);
+    yyjson_val **cands = (yyjson_val **)malloc((total_ops + 1U) * sizeof(yyjson_val *));
+    if (!cands) {
+        yyjson_mut_obj_add_int(doc, res, "count", 0);
+        yyjson_mut_obj_add_val(doc, res, "matches", matches);
+        return res;
+    }
+
+    size_t n_docs = 0;
+    size_t idx = 0, max = 0;
+    yyjson_val *op_obj = NULL;
+    yyjson_arr_foreach(pack->ops, idx, max, op_obj) {
+        yyjson_val *v_bit = yyjson_obj_get(op_obj, "bit");
+        if (!v_bit || !yyjson_is_int(v_bit)) continue;
+        uint16_t bit = (uint16_t)yyjson_get_uint(v_bit);
+        if ((bit & mask) != 0U) {
+            cands[n_docs++] = op_obj;
+        }
+    }
+
+    char q_trimmed[512];
+    str_trim_lower(query, q_trimmed, sizeof(q_trimmed));
+    str_vec_t q_tokens;
+    memset(&q_tokens, 0, sizeof(q_tokens));
+    tokenize_append(&q_tokens, q_trimmed, 1);
+
+    if (q_tokens.count == 0 || n_docs == 0) {
+        size_t top_n = ((size_t)limit < n_docs) ? (size_t)limit : n_docs;
+        if (q_tokens.count > 0) top_n = 0;
+        for (size_t i = 0; i < top_n; i++) {
+            yyjson_val *s = cands[i];
+            yyjson_mut_val *m = yyjson_mut_obj(doc);
+            yyjson_val *v_id = yyjson_obj_get(s, "id");
+            yyjson_val *v_path = yyjson_obj_get(s, "path");
+            yyjson_val *v_pil = yyjson_obj_get(s, "pillar");
+            yyjson_val *v_sum = yyjson_obj_get(s, "summary");
+            yyjson_val *v_tags = yyjson_obj_get(s, "tags");
+            yyjson_mut_obj_add_str(doc, m, "op", v_id ? yyjson_get_str(v_id) : "");
+            if (v_path) yyjson_mut_obj_add_val(doc, m, "path", yyjson_val_mut_copy(doc, v_path));
+            yyjson_mut_obj_add_str(doc, m, "pillar", v_pil ? yyjson_get_str(v_pil) : "");
+            yyjson_mut_obj_add_str(doc, m, "summary", v_sum ? yyjson_get_str(v_sum) : "");
+            if (v_tags) yyjson_mut_obj_add_val(doc, m, "tags", yyjson_val_mut_copy(doc, v_tags));
+            yyjson_mut_obj_add_real(doc, m, "score", 1.0);
+            yyjson_mut_arr_append(matches, m);
+        }
+        yyjson_mut_obj_add_uint(doc, res, "count", (uint64_t)top_n);
+        yyjson_mut_obj_add_val(doc, res, "matches", matches);
+        str_vec_free(&q_tokens);
+        free(cands);
+        return res;
+    }
+
+    str_vec_t *doc_toks = (str_vec_t *)calloc(n_docs, sizeof(str_vec_t));
+    size_t *df = (size_t *)calloc(q_tokens.count, sizeof(size_t));
+    scored_op_t *scored = (scored_op_t *)malloc(n_docs * sizeof(scored_op_t));
+
+    if (!doc_toks || !df || !scored) {
+        free(doc_toks);
+        free(df);
+        free(scored);
+        str_vec_free(&q_tokens);
+        free(cands);
+        yyjson_mut_obj_add_int(doc, res, "count", 0);
+        yyjson_mut_obj_add_val(doc, res, "matches", matches);
+        return res;
+    }
+
+    size_t total_len = 0;
+    for (size_t i = 0; i < n_docs; i++) {
+        op_collect_doc_tokens(cands[i], &doc_toks[i]);
+        total_len += doc_toks[i].count;
+        for (size_t q = 0; q < q_tokens.count; q++) {
+            if (str_vec_contains(&doc_toks[i], q_tokens.items[q])) {
+                df[q]++;
+            }
+        }
+    }
+
+    double avg_dl = (double)total_len / (double)n_docs;
+    if (avg_dl < 1.0) avg_dl = 1.0;
+
+    size_t scored_n = 0;
+    for (size_t i = 0; i < n_docs; i++) {
+        yyjson_val *s = cands[i];
+        const char *id_str = yyjson_get_str(yyjson_obj_get(s, "id"));
+        const char *pil_str = yyjson_get_str(yyjson_obj_get(s, "pillar"));
+        if (!id_str) id_str = "";
+        if (!pil_str) pil_str = "";
+
+        double score = 0.0;
+        char id_low[256];
+        str_trim_lower(id_str, id_low, sizeof(id_low));
+        size_t qlen = strlen(q_trimmed);
+        if (strcmp(id_low, q_trimmed) == 0) {
+            score += 20.0;
+        } else if (strncmp(id_low, q_trimmed, qlen) == 0) {
+            score += 10.0;
+        } else if (strstr(id_low, q_trimmed) != NULL) {
+            score += 5.0;
+        }
+
+        str_vec_t path_toks, tag_toks, param_toks;
+        memset(&path_toks, 0, sizeof(path_toks));
+        memset(&tag_toks, 0, sizeof(tag_toks));
+        memset(&param_toks, 0, sizeof(param_toks));
+
+        yyjson_val *v_path = yyjson_obj_get(s, "path");
+        if (v_path && yyjson_is_arr(v_path)) {
+            size_t pi = 0, pm = 0;
+            yyjson_val *pt = NULL;
+            yyjson_arr_foreach(v_path, pi, pm, pt) {
+                if (yyjson_is_str(pt)) tokenize_append(&path_toks, yyjson_get_str(pt), 0);
+            }
+        }
+        yyjson_val *v_tags = yyjson_obj_get(s, "tags");
+        if (v_tags && yyjson_is_arr(v_tags)) {
+            size_t ti = 0, tm = 0;
+            yyjson_val *tg = NULL;
+            yyjson_arr_foreach(v_tags, ti, tm, tg) {
+                if (yyjson_is_str(tg)) tokenize_append(&tag_toks, yyjson_get_str(tg), 0);
+            }
+        }
+        yyjson_val *v_params = op_get_params_arr(s);
+        if (v_params && yyjson_is_arr(v_params)) {
+            size_t pi = 0, pm = 0;
+            yyjson_val *pr = NULL;
+            yyjson_arr_foreach(v_params, pi, pm, pr) {
+                yyjson_val *pn = yyjson_obj_get(pr, "name");
+                if (pn && yyjson_is_str(pn)) tokenize_append(&param_toks, yyjson_get_str(pn), 0);
+            }
+        }
+
+        double dl = (doc_toks[i].count > 0) ? (double)doc_toks[i].count : 1.0;
+
+        for (size_t q = 0; q < q_tokens.count; q++) {
+            const char *qt = q_tokens.items[q];
+            size_t qt_len = strlen(qt);
+
+            if (str_vec_contains(&path_toks, qt)) {
+                score += 6.0;
+            } else {
+                for (size_t k = 0; k < path_toks.count; k++) {
+                    if (strstr(path_toks.items[k], qt) != NULL) {
+                        score += 2.5;
+                        break;
+                    }
                 }
-                if (pcores > 0) cores = pcores;
             }
-            free(buf);
-        }
-    }
-    if (cores <= 1) {
-        SYSTEM_INFO si;
-        memset(&si, 0, sizeof(si));
-        GetSystemInfo(&si);
-        if (si.dwNumberOfProcessors > 1) cores = (int)si.dwNumberOfProcessors;
-    }
-#elif defined(__APPLE__)
-    int val = 0;
-    size_t sz = sizeof(val);
-    if (sysctlbyname("hw.perflevel0.physicalcpu", &val, &sz, NULL, 0) == 0 && val > 0) {
-        cores = val;
-    } else {
-        sz = sizeof(val);
-        if (sysctlbyname("hw.physicalcpu", &val, &sz, NULL, 0) == 0 && val > 0) {
-            cores = val;
-        } else {
-            long n = sysconf(_SC_NPROCESSORS_ONLN);
-            if (n > 0) cores = (int)n;
-        }
-    }
-#else
-    long n = sysconf(_SC_NPROCESSORS_ONLN);
-    if (n > 0) cores = (int)n;
-#ifdef __linux__
-    FILE *fp = fopen("/sys/fs/cgroup/cpu.max", "r");
-    if (fp) {
-        char qbuf[64];
-        long long period = 0;
-        if (fscanf(fp, "%63s %lld", qbuf, &period) == 2 &&
-            strcmp(qbuf, "max") != 0 && period > 0) {
-            char *endp = NULL;
-            long long quota = strtoll(qbuf, &endp, 10);
-            if (endp && *endp == '\0' && quota > 0) {
-                int cg = (int)(quota / period);
-                if (cg < 1) cg = 1;
-                if (cg < cores) cores = cg;
+
+            if (strcmp(qt, pil_str) == 0) {
+                score += 3.5;
+            }
+
+            if (str_vec_contains(&tag_toks, qt)) {
+                score += 5.0;
+            } else {
+                for (size_t k = 0; k < tag_toks.count; k++) {
+                    if (strstr(tag_toks.items[k], qt) != NULL) {
+                        score += 2.0;
+                        break;
+                    }
+                }
+            }
+
+            if (str_vec_contains(&param_toks, qt)) {
+                score += 2.0;
+            }
+
+            size_t tf = 0;
+            for (size_t k = 0; k < doc_toks[i].count; k++) {
+                if (strcmp(doc_toks[i].items[k], qt) == 0) tf++;
+            }
+
+            if (tf > 0) {
+                double idf = frdc_ln(1.0 + ((double)n_docs - (double)df[q] + 0.5) / ((double)df[q] + 0.5));
+                score += idf * ((double)tf * 2.5) / ((double)tf + 1.5 * (0.25 + 0.75 * dl / avg_dl));
+            } else {
+                for (size_t k = 0; k < doc_toks[i].count; k++) {
+                    if (strncmp(doc_toks[i].items[k], qt, qt_len) == 0) {
+                        score += 0.75;
+                        break;
+                    }
+                }
             }
         }
-        fclose(fp);
-    } else {
-        FILE *fq = fopen("/sys/fs/cgroup/cpu/cpu.cfs_quota_us", "r");
-        FILE *fper = fopen("/sys/fs/cgroup/cpu/cpu.cfs_period_us", "r");
-        if (fq && fper) {
-            long long quota = -1, period = 0;
-            if (fscanf(fq, "%lld", &quota) == 1 &&
-                fscanf(fper, "%lld", &period) == 1 &&
-                quota > 0 && period > 0) {
-                int cg = (int)(quota / period);
-                if (cg < 1) cg = 1;
-                if (cg < cores) cores = cg;
-            }
+
+        str_vec_free(&path_toks);
+        str_vec_free(&tag_toks);
+        str_vec_free(&param_toks);
+
+        if (score > 0.0) {
+            scored[scored_n].op_obj = s;
+            scored[scored_n].id = id_str;
+            scored[scored_n].score = score;
+            scored_n++;
         }
-        if (fq) fclose(fq);
-        if (fper) fclose(fper);
     }
-#endif
-#endif
-    if (cores < 1) cores = 1;
-    if (cores > 4) cores = 4;
-    return cores;
+
+    if (scored_n > 1) {
+        qsort(scored, scored_n, sizeof(scored_op_t), cmp_scored_op);
+    }
+
+    size_t top_k = ((size_t)limit < scored_n) ? (size_t)limit : scored_n;
+    for (size_t i = 0; i < top_k; i++) {
+        yyjson_val *s = scored[i].op_obj;
+        yyjson_mut_val *m = yyjson_mut_obj(doc);
+        yyjson_val *v_id = yyjson_obj_get(s, "id");
+        yyjson_val *v_path = yyjson_obj_get(s, "path");
+        yyjson_val *v_pil = yyjson_obj_get(s, "pillar");
+        yyjson_val *v_sum = yyjson_obj_get(s, "summary");
+        yyjson_val *v_tags = yyjson_obj_get(s, "tags");
+
+        yyjson_mut_obj_add_str(doc, m, "op", v_id ? yyjson_get_str(v_id) : "");
+        if (v_path) yyjson_mut_obj_add_val(doc, m, "path", yyjson_val_mut_copy(doc, v_path));
+        yyjson_mut_obj_add_str(doc, m, "pillar", v_pil ? yyjson_get_str(v_pil) : "");
+        yyjson_mut_obj_add_str(doc, m, "summary", v_sum ? yyjson_get_str(v_sum) : "");
+        if (v_tags) yyjson_mut_obj_add_val(doc, m, "tags", yyjson_val_mut_copy(doc, v_tags));
+        yyjson_mut_obj_add_real(doc, m, "score", frdc_round4(scored[i].score));
+        yyjson_mut_arr_append(matches, m);
+    }
+
+    yyjson_mut_obj_add_uint(doc, res, "count", (uint64_t)top_k);
+    yyjson_mut_obj_add_val(doc, res, "matches", matches);
+
+    for (size_t i = 0; i < n_docs; i++) {
+        str_vec_free(&doc_toks[i]);
+    }
+    free(doc_toks);
+    free(df);
+    free(scored);
+    str_vec_free(&q_tokens);
+    free(cands);
+    return res;
 }
 
-static int parse_threads_val(const char *s, int *out_n) {
-    if (!s) return -1;
-    while (*s == ' ' || *s == '\t' || *s == '\n' || *s == '\r') s++;
-    size_t len = strlen(s);
-    while (len > 0 && (s[len - 1] == ' ' || s[len - 1] == '\t' ||
-                       s[len - 1] == '\n' || s[len - 1] == '\r')) {
-        len--;
+static yyjson_val *pack_find_op(const frdc_pack_t *pack, const char *op_id) {
+    if (!pack || !pack->ops || !op_id) return NULL;
+    size_t idx = 0, max = 0;
+    yyjson_val *op_obj = NULL;
+    yyjson_arr_foreach(pack->ops, idx, max, op_obj) {
+        yyjson_val *v_id = yyjson_obj_get(op_obj, "id");
+        if (v_id && yyjson_is_str(v_id) && strcmp(yyjson_get_str(v_id), op_id) == 0) {
+            return op_obj;
+        }
     }
-    if (len == 0) return -1;
-    if (len == 4 &&
-        tolower((unsigned char)s[0]) == 'a' &&
-        tolower((unsigned char)s[1]) == 'u' &&
-        tolower((unsigned char)s[2]) == 't' &&
-        tolower((unsigned char)s[3]) == 'o') {
-        if (out_n) *out_n = frdc_detect_auto_threads();
-        return 0;
+    return NULL;
+}
+
+static void normalize_op_query(const char *raw, char *out, size_t cap) {
+    if (!raw || cap == 0) {
+        if (cap > 0) out[0] = '\0';
+        return;
     }
-    int val = 0;
-    for (size_t i = 0; i < len; i++) {
-        if (s[i] < '0' || s[i] > '9') return -1;
-        val = val * 10 + (s[i] - '0');
-        if (val > 1024) return -1;
+    while (*raw == ' ' || *raw == '\t' || *raw == '\r' || *raw == '\n') raw++;
+    size_t w = 0;
+    int in_ws = 0;
+    while (*raw != '\0' && w + 1 < cap) {
+        if (*raw == ' ' || *raw == '\t' || *raw == '\r' || *raw == '\n') {
+            in_ws = 1;
+        } else {
+            if (in_ws && w > 0 && w + 1 < cap) {
+                out[w++] = '.';
+            }
+            in_ws = 0;
+            if (w + 1 < cap) out[w++] = *raw;
+        }
+        raw++;
     }
-    if (val < 1) return -1;
-    if (out_n) *out_n = val;
+    out[w] = '\0';
+}
+
+yyjson_mut_val *frdc_build_schema_json(
+    yyjson_mut_doc *doc,
+    const frdc_pack_t *pack,
+    uint16_t mask,
+    const char *pillar,
+    const char *op,
+    const char *search,
+    int limit,
+    char *err_code,
+    size_t err_code_cap,
+    char *err_msg,
+    size_t err_msg_cap,
+    char *err_hint,
+    size_t err_hint_cap)
+{
+    if (!doc || !pack) return NULL;
+
+    /* 1. Search mode */
+    if (search) {
+        char stmp[512];
+        str_trim_lower(search, stmp, sizeof(stmp));
+        if (stmp[0] != '\0') {
+            return schema_search_ops(doc, pack, mask, search, limit);
+        }
+    }
+
+    /* 2. Depth 2: single operation Draft 2020-12 JSON Schema */
+    if (op) {
+        char norm_id[256];
+        normalize_op_query(op, norm_id, sizeof(norm_id));
+        if (norm_id[0] != '\0') {
+            yyjson_val *spec = pack_find_op(pack, norm_id);
+            if (!spec) {
+                if (err_code && err_code_cap) snprintf(err_code, err_code_cap, "usage/unknown-op");
+                if (err_msg && err_msg_cap) snprintf(err_msg, err_msg_cap, "Unknown operation '%s'.", op);
+                if (err_hint && err_hint_cap) {
+                    snprintf(err_hint, err_hint_cap,
+                             "Run 'frdc schema' to inspect enabled pillars and operations.");
+                }
+                return NULL;
+            }
+            yyjson_val *v_bit = yyjson_obj_get(spec, "bit");
+            uint16_t bit = (v_bit && yyjson_is_int(v_bit)) ? (uint16_t)yyjson_get_uint(v_bit) : 0U;
+            yyjson_val *v_pil = yyjson_obj_get(spec, "pillar");
+            const char *pstr = (v_pil && yyjson_is_str(v_pil)) ? yyjson_get_str(v_pil) : "";
+            if ((bit & mask) == 0U) {
+                if (err_code && err_code_cap) snprintf(err_code, err_code_cap, "usage/pillar-denied");
+                if (err_msg && err_msg_cap) {
+                    snprintf(err_msg, err_msg_cap,
+                             "Operation '%s' belongs to disabled pillar '%s'.", norm_id, pstr);
+                }
+                if (err_hint && err_hint_cap) {
+                    snprintf(err_hint, err_hint_cap, "Enable pillar '%s' via --pillars.", pstr);
+                }
+                return NULL;
+            }
+
+            yyjson_mut_val *res = yyjson_mut_obj(doc);
+            yyjson_mut_obj_add_int(doc, res, "depth", 2);
+            yyjson_mut_obj_add_str(doc, res, "op", yyjson_get_str(yyjson_obj_get(spec, "id")));
+            yyjson_val *v_path = yyjson_obj_get(spec, "path");
+            if (v_path) yyjson_mut_obj_add_val(doc, res, "path", yyjson_val_mut_copy(doc, v_path));
+            yyjson_mut_obj_add_str(doc, res, "pillar", pstr);
+            yyjson_val *v_sum = yyjson_obj_get(spec, "summary");
+            yyjson_mut_obj_add_str(doc, res, "summary", v_sum ? yyjson_get_str(v_sum) : "");
+            yyjson_val *v_tags = yyjson_obj_get(spec, "tags");
+            if (v_tags) yyjson_mut_obj_add_val(doc, res, "tags", yyjson_val_mut_copy(doc, v_tags));
+
+            yyjson_val *v_ah = yyjson_obj_get(spec, "accepts_handle");
+            yyjson_val *v_ph = yyjson_obj_get(spec, "produces_handle");
+            yyjson_val *v_sp = yyjson_obj_get(spec, "supports_plot");
+            yyjson_val *v_uf = yyjson_obj_get(spec, "upstream_fn");
+
+            yyjson_mut_obj_add_bool(doc, res, "accepts_handle", v_ah && yyjson_get_bool(v_ah));
+            yyjson_mut_obj_add_bool(doc, res, "produces_handle", v_ph && yyjson_get_bool(v_ph));
+            yyjson_mut_obj_add_bool(doc, res, "supports_plot", v_sp && yyjson_get_bool(v_sp));
+            if (v_uf && yyjson_is_str(v_uf)) {
+                yyjson_mut_obj_add_str(doc, res, "upstream_fn", yyjson_get_str(v_uf));
+            } else {
+                yyjson_mut_obj_add_null(doc, res, "upstream_fn");
+            }
+
+            yyjson_val *v_params = op_get_params_arr(spec);
+            if (v_params) {
+                yyjson_mut_obj_add_val(doc, res, "cli_flags", yyjson_val_mut_copy(doc, v_params));
+            } else {
+                yyjson_mut_obj_add_val(doc, res, "cli_flags", yyjson_mut_arr(doc));
+            }
+
+            yyjson_val *v_schema = yyjson_obj_get(spec, "schema");
+            if (v_schema) {
+                yyjson_mut_obj_add_val(doc, res, "json_schema", yyjson_val_mut_copy(doc, v_schema));
+            } else {
+                yyjson_mut_obj_add_val(doc, res, "json_schema", yyjson_mut_obj(doc));
+            }
+            return res;
+        }
+    }
+
+    /* 3. Depth 1: operations within one pillar */
+    if (pillar) {
+        char p_low[64];
+        str_trim_lower(pillar, p_low, sizeof(p_low));
+        if (p_low[0] != '\0') {
+            uint16_t pbit = frdc_pillar_bit(p_low);
+            if (pbit == 0U) {
+                if (err_code && err_code_cap) snprintf(err_code, err_code_cap, "usage/invalid-pillar");
+                if (err_msg && err_msg_cap) snprintf(err_msg, err_msg_cap, "Unknown pillar '%s'.", pillar);
+                if (err_hint && err_hint_cap) {
+                    snprintf(err_hint, err_hint_cap,
+                             "Valid pillars: core, math, data, timeseries, multivariate, regression, "
+                             "teststat, structural, io, reporting, plotting, control.");
+                }
+                return NULL;
+            }
+            if ((pbit & mask) == 0U) {
+                if (err_code && err_code_cap) snprintf(err_code, err_code_cap, "usage/pillar-denied");
+                if (err_msg && err_msg_cap) {
+                    snprintf(err_msg, err_msg_cap,
+                             "Pillar '%s' is disabled in the active pillar mask.", p_low);
+                }
+                if (err_hint && err_hint_cap) {
+                    snprintf(err_hint, err_hint_cap, "Include '%s' in --pillars.", p_low);
+                }
+                return NULL;
+            }
+
+            yyjson_mut_val *ops_arr = yyjson_mut_arr(doc);
+            size_t count = 0;
+            size_t idx = 0, max = 0;
+            yyjson_val *s = NULL;
+            yyjson_arr_foreach(pack->ops, idx, max, s) {
+                yyjson_val *v_bit = yyjson_obj_get(s, "bit");
+                if (!v_bit || !yyjson_is_int(v_bit)) continue;
+                if ((uint16_t)yyjson_get_uint(v_bit) != pbit) continue;
+
+                yyjson_mut_val *entry = yyjson_mut_obj(doc);
+                yyjson_val *v_id = yyjson_obj_get(s, "id");
+                yyjson_val *v_path = yyjson_obj_get(s, "path");
+                yyjson_val *v_sum = yyjson_obj_get(s, "summary");
+                yyjson_val *v_tags = yyjson_obj_get(s, "tags");
+                yyjson_val *v_ah = yyjson_obj_get(s, "accepts_handle");
+                yyjson_val *v_ph = yyjson_obj_get(s, "produces_handle");
+                yyjson_val *v_sp = yyjson_obj_get(s, "supports_plot");
+
+                yyjson_mut_obj_add_str(doc, entry, "op", v_id ? yyjson_get_str(v_id) : "");
+                if (v_path) yyjson_mut_obj_add_val(doc, entry, "path", yyjson_val_mut_copy(doc, v_path));
+                yyjson_mut_obj_add_str(doc, entry, "summary", v_sum ? yyjson_get_str(v_sum) : "");
+                if (v_tags) yyjson_mut_obj_add_val(doc, entry, "tags", yyjson_val_mut_copy(doc, v_tags));
+                yyjson_mut_obj_add_bool(doc, entry, "accepts_handle", v_ah && yyjson_get_bool(v_ah));
+                yyjson_mut_obj_add_bool(doc, entry, "produces_handle", v_ph && yyjson_get_bool(v_ph));
+                yyjson_mut_obj_add_bool(doc, entry, "supports_plot", v_sp && yyjson_get_bool(v_sp));
+                yyjson_mut_arr_append(ops_arr, entry);
+                count++;
+            }
+
+            yyjson_mut_val *res = yyjson_mut_obj(doc);
+            yyjson_mut_obj_add_int(doc, res, "depth", 1);
+            yyjson_mut_obj_add_strcpy(doc, res, "pillar", p_low);
+            yyjson_mut_obj_add_uint(doc, res, "count", (uint64_t)count);
+            yyjson_mut_obj_add_val(doc, res, "operations", ops_arr);
+            return res;
+        }
+    }
+
+    /* 4. Depth 0: enabled pillars and operation counts */
+    uint32_t counts[12];
+    memset(counts, 0, sizeof(counts));
+    uint32_t total_visible = 0;
+
+    size_t idx = 0, max = 0;
+    yyjson_val *s = NULL;
+    yyjson_arr_foreach(pack->ops, idx, max, s) {
+        yyjson_val *v_bit = yyjson_obj_get(s, "bit");
+        if (!v_bit || !yyjson_is_int(v_bit)) continue;
+        uint16_t bit = (uint16_t)yyjson_get_uint(v_bit);
+        if ((bit & mask) == 0U) continue;
+        total_visible++;
+        for (size_t b = 0; b < 12U; b++) {
+            if (bit == (uint16_t)(1U << b)) {
+                counts[b]++;
+                break;
+            }
+        }
+    }
+
+    yyjson_mut_val *p_rows = yyjson_mut_arr(doc);
+    for (size_t i = 0; i < FRDC_DOMAIN_PILLAR_COUNT; i++) {
+        uint16_t bit = (uint16_t)(1U << i);
+        if ((mask & bit) == 0U) continue;
+        yyjson_mut_val *row = yyjson_mut_obj(doc);
+        yyjson_mut_obj_add_str(doc, row, "pillar", FRDC_DOMAIN_PILLARS[i]);
+        yyjson_mut_obj_add_uint(doc, row, "count", counts[i]);
+        yyjson_mut_arr_append(p_rows, row);
+    }
+    if ((mask & FRDC_PILLAR_CONTROL) != 0U && counts[11] > 0U) {
+        yyjson_mut_val *row = yyjson_mut_obj(doc);
+        yyjson_mut_obj_add_str(doc, row, "pillar", "control");
+        yyjson_mut_obj_add_uint(doc, row, "count", counts[11]);
+        yyjson_mut_arr_append(p_rows, row);
+    }
+
+    yyjson_mut_val *hints = yyjson_mut_obj(doc);
+    yyjson_mut_obj_add_str(doc, hints, "inspect_pillar", "frdc schema --pillar <pillar>");
+    yyjson_mut_obj_add_str(doc, hints, "inspect_op", "frdc schema --op <op_id>");
+    yyjson_mut_obj_add_str(doc, hints, "search", "frdc schema --search <query>");
+
+    yyjson_mut_val *res = yyjson_mut_obj(doc);
+    yyjson_mut_obj_add_int(doc, res, "depth", 0);
+    yyjson_mut_obj_add_str(doc, res, "cli_version", pack->cli_version);
+    yyjson_mut_obj_add_uint(doc, res, "total_ops", total_visible);
+    yyjson_mut_obj_add_val(doc, res, "pillars", p_rows);
+    yyjson_mut_obj_add_val(doc, res, "next_hints", hints);
+    return res;
+}
+
+/* -------------------------------------------------------------------------
+ * Envelope v2 builders for --version, --help, and errors
+ * ------------------------------------------------------------------------- */
+
+static yyjson_mut_val *build_envelope_meta(
+    yyjson_mut_doc *doc,
+    const frdc_pack_t *pack,
+    double elapsed_ms)
+{
+    const char *cli_v = (pack && pack->cli_version) ? pack->cli_version : "2.0.0";
+    const char *mems_v = (pack && pack->mems_version) ? pack->mems_version : "2.1.3";
+    const char *jl_v = (pack && pack->julia_version) ? pack->julia_version : "1.13";
+    if (elapsed_ms < 0.0) elapsed_ms = 0.0;
+
+    yyjson_mut_val *meta = yyjson_mut_obj(doc);
+    yyjson_mut_obj_add_str(doc, meta, "cli_version", cli_v);
+    yyjson_mut_obj_add_str(doc, meta, "detail", "full");
+    yyjson_mut_obj_add_real(doc, meta, "elapsed_ms", frdc_round4(elapsed_ms));
+    yyjson_mut_obj_add_str(doc, meta, "julia_version", jl_v);
+    yyjson_mut_obj_add_str(doc, meta, "mems_version", mems_v);
+    yyjson_mut_obj_add_str(doc, meta, "request_id", "fastpath");
+    yyjson_mut_obj_add_int(doc, meta, "seed", 42);
+    yyjson_mut_obj_add_str(doc, meta, "table_layout", "columnar");
+    yyjson_mut_obj_add_str(doc, meta, "wire_precision", "exact");
+    return meta;
+}
+
+static void write_mut_doc_stdout(yyjson_mut_doc *doc) {
+    size_t out_len = 0;
+    char *s = yyjson_mut_write(doc, 0, &out_len);
+    if (s) {
+        (void)fwrite(s, 1, out_len, stdout);
+        (void)fputc('\n', stdout);
+        (void)fflush(stdout);
+        free(s);
+    }
+}
+
+static void emit_error_envelope_ex(
+    const frdc_pack_t *pack,
+    const char *op,
+    const char *code,
+    int exit_code,
+    int retryable,
+    const char *message,
+    const char *field,
+    const char *expected,
+    const char *got,
+    const char *fix_hint,
+    const char *schema_ref,
+    const char *patch_op,
+    const char *patch_path,
+    int patch_has_bool_val,
+    int patch_bool_val,
+    double elapsed_ms)
+{
+    yyjson_mut_doc *doc = yyjson_mut_doc_new(NULL);
+    if (!doc) return;
+
+    yyjson_mut_val *root = yyjson_mut_obj(doc);
+    yyjson_mut_doc_set_root(doc, root);
+
+    yyjson_mut_obj_add_int(doc, root, "schema_version", 2);
+    yyjson_mut_obj_add_str(doc, root, "mode", "single");
+    yyjson_mut_obj_add_str(doc, root, "status", "error");
+    yyjson_mut_obj_add_str(doc, root, "op", op ? op : "");
+    yyjson_mut_obj_add_val(doc, root, "meta", build_envelope_meta(doc, pack, elapsed_ms));
+    yyjson_mut_obj_add_val(doc, root, "tables", yyjson_mut_arr(doc));
+    yyjson_mut_obj_add_val(doc, root, "reports", yyjson_mut_obj(doc));
+    yyjson_mut_obj_add_val(doc, root, "artifacts", yyjson_mut_arr(doc));
+    yyjson_mut_obj_add_null(doc, root, "nodes");
+    yyjson_mut_obj_add_val(doc, root, "warnings", yyjson_mut_arr(doc));
+
+    yyjson_mut_val *err = yyjson_mut_obj(doc);
+    yyjson_mut_obj_add_str(doc, err, "code", code ? code : "internal/unexpected");
+    yyjson_mut_obj_add_int(doc, err, "exit_code", exit_code);
+    yyjson_mut_obj_add_bool(doc, err, "retryable", retryable != 0);
+    yyjson_mut_obj_add_str(doc, err, "message", message ? message : "Error");
+    if (field && field[0] != '\0') yyjson_mut_obj_add_str(doc, err, "field", field);
+    if (expected && expected[0] != '\0') yyjson_mut_obj_add_str(doc, err, "expected", expected);
+    if (got && got[0] != '\0') yyjson_mut_obj_add_str(doc, err, "got", got);
+    if (fix_hint && fix_hint[0] != '\0') yyjson_mut_obj_add_str(doc, err, "fix_hint", fix_hint);
+    if (patch_op && patch_op[0] != '\0' && patch_path && patch_path[0] != '\0') {
+        yyjson_mut_val *patches = yyjson_mut_arr(doc);
+        yyjson_mut_val *po = yyjson_mut_obj(doc);
+        yyjson_mut_obj_add_str(doc, po, "op", patch_op);
+        yyjson_mut_obj_add_str(doc, po, "path", patch_path);
+        if (patch_has_bool_val) {
+            yyjson_mut_obj_add_bool(doc, po, "value", patch_bool_val != 0);
+        }
+        yyjson_mut_arr_append(patches, po);
+        yyjson_mut_obj_add_val(doc, err, "suggested_patch", patches);
+    }
+    if (schema_ref && schema_ref[0] != '\0') {
+        yyjson_mut_obj_add_str(doc, err, "schema_ref", schema_ref);
+    }
+
+    yyjson_mut_obj_add_val(doc, root, "error", err);
+    write_mut_doc_stdout(doc);
+    yyjson_mut_doc_free(doc);
+}
+
+void frdc_emit_error_envelope(
+    const frdc_pack_t *pack,
+    const char *op,
+    const char *code,
+    int exit_code,
+    int retryable,
+    const char *message,
+    const char *field,
+    const char *expected,
+    const char *got,
+    const char *fix_hint,
+    double elapsed_ms)
+{
+    emit_error_envelope_ex(
+        pack, op, code, exit_code, retryable,
+        message, field, expected, got, fix_hint,
+        NULL, NULL, NULL, 0, 0, elapsed_ms);
+}
+
+static void emit_version_envelope(const frdc_pack_t *pack, int text_mode, double elapsed_ms) {
+    if (text_mode) {
+        printf("frdc %s (MacroEconometricModels %s, Julia %s)\n",
+               pack->cli_version, pack->mems_version, pack->julia_version);
+        (void)fflush(stdout);
+        return;
+    }
+
+    yyjson_mut_doc *doc = yyjson_mut_doc_new(NULL);
+    if (!doc) return;
+
+    yyjson_mut_val *root = yyjson_mut_obj(doc);
+    yyjson_mut_doc_set_root(doc, root);
+
+    yyjson_mut_obj_add_int(doc, root, "schema_version", 2);
+    yyjson_mut_obj_add_str(doc, root, "mode", "single");
+    yyjson_mut_obj_add_str(doc, root, "status", "ok");
+    yyjson_mut_obj_add_str(doc, root, "op", "version");
+    yyjson_mut_obj_add_val(doc, root, "meta", build_envelope_meta(doc, pack, elapsed_ms));
+
+    yyjson_mut_val *tables = yyjson_mut_arr(doc);
+    yyjson_mut_val *tbl = yyjson_mut_obj(doc);
+    yyjson_mut_obj_add_str(doc, tbl, "name", "result");
+    yyjson_mut_obj_add_str(doc, tbl, "layout", "columnar");
+
+    yyjson_mut_val *schema = yyjson_mut_arr(doc);
+    yyjson_mut_val *c1 = yyjson_mut_obj(doc);
+    yyjson_mut_obj_add_str(doc, c1, "name", "key");
+    yyjson_mut_obj_add_str(doc, c1, "type", "string");
+    yyjson_mut_arr_append(schema, c1);
+    yyjson_mut_val *c2 = yyjson_mut_obj(doc);
+    yyjson_mut_obj_add_str(doc, c2, "name", "value");
+    yyjson_mut_obj_add_str(doc, c2, "type", "string");
+    yyjson_mut_arr_append(schema, c2);
+    yyjson_mut_obj_add_val(doc, tbl, "schema", schema);
+
+    yyjson_mut_obj_add_int(doc, tbl, "nrows_total", 3);
+    yyjson_mut_obj_add_int(doc, tbl, "nrows_returned", 3);
+    yyjson_mut_obj_add_bool(doc, tbl, "truncated", false);
+
+    yyjson_mut_val *cols = yyjson_mut_obj(doc);
+    yyjson_mut_val *kcol = yyjson_mut_arr(doc);
+    yyjson_mut_arr_add_str(doc, kcol, "cli_version");
+    yyjson_mut_arr_add_str(doc, kcol, "julia_version");
+    yyjson_mut_arr_add_str(doc, kcol, "mems_version");
+    yyjson_mut_obj_add_val(doc, cols, "key", kcol);
+
+    yyjson_mut_val *vcol = yyjson_mut_arr(doc);
+    yyjson_mut_arr_add_str(doc, vcol, pack->cli_version);
+    yyjson_mut_arr_add_str(doc, vcol, pack->julia_version);
+    yyjson_mut_arr_add_str(doc, vcol, pack->mems_version);
+    yyjson_mut_obj_add_val(doc, cols, "value", vcol);
+
+    yyjson_mut_obj_add_val(doc, tbl, "columns", cols);
+    yyjson_mut_arr_append(tables, tbl);
+
+    yyjson_mut_obj_add_val(doc, root, "tables", tables);
+    yyjson_mut_obj_add_val(doc, root, "reports", yyjson_mut_obj(doc));
+    yyjson_mut_obj_add_val(doc, root, "artifacts", yyjson_mut_arr(doc));
+    yyjson_mut_obj_add_null(doc, root, "nodes");
+    yyjson_mut_obj_add_val(doc, root, "warnings", yyjson_mut_arr(doc));
+    yyjson_mut_obj_add_null(doc, root, "error");
+
+    write_mut_doc_stdout(doc);
+    yyjson_mut_doc_free(doc);
+}
+
+static void emit_help_json(const frdc_pack_t *pack) {
+    yyjson_mut_doc *doc = yyjson_mut_doc_new(NULL);
+    if (!doc) return;
+
+    yyjson_mut_val *root = yyjson_mut_obj(doc);
+    yyjson_mut_doc_set_root(doc, root);
+
+    yyjson_mut_obj_add_str(doc, root, "cli_version", pack->cli_version);
+    yyjson_mut_obj_add_str(doc, root, "mems_version", pack->mems_version);
+    yyjson_mut_obj_add_str(doc, root, "usage",
+                           "frdc <command> [--<kebab-flag> <value> | --params '{...}']");
+    yyjson_mut_obj_add_uint(doc, root, "total_ops", (uint64_t)yyjson_arr_size(pack->ops));
+
+    yyjson_mut_val *cmds = yyjson_mut_arr(doc);
+    static const char *const top_cmds[] = {
+        "schema", "run", "serve", "daemon", "cache", "handle", "report", "plot"
+    };
+    for (size_t i = 0; i < sizeof(top_cmds) / sizeof(top_cmds[0]); i++) {
+        yyjson_mut_arr_add_str(doc, cmds, top_cmds[i]);
+    }
+    yyjson_mut_obj_add_val(doc, root, "commands", cmds);
+
+    yyjson_mut_val *pils = yyjson_mut_arr(doc);
+    size_t idx = 0, max = 0;
+    yyjson_val *p = NULL;
+    yyjson_arr_foreach(pack->pillars, idx, max, p) {
+        yyjson_val *vn = yyjson_obj_get(p, "name");
+        yyjson_val *vc = yyjson_obj_get(p, "count");
+        yyjson_val *vs = yyjson_obj_get(p, "summary");
+        if (!vn || !yyjson_is_str(vn)) continue;
+
+        yyjson_mut_val *row = yyjson_mut_obj(doc);
+        const char *name = yyjson_get_str(vn);
+        yyjson_mut_obj_add_str(doc, row, "pillar", name);
+        yyjson_mut_obj_add_str(doc, row, "name", name);
+        yyjson_mut_obj_add_uint(doc, row, "count", (vc && yyjson_is_int(vc)) ? yyjson_get_uint(vc) : 0U);
+        yyjson_mut_obj_add_str(doc, row, "summary", (vs && yyjson_is_str(vs)) ? yyjson_get_str(vs) : "");
+        yyjson_mut_arr_append(pils, row);
+    }
+    yyjson_mut_obj_add_val(doc, root, "pillars", pils);
+
+    yyjson_mut_val *hints = yyjson_mut_obj(doc);
+    yyjson_mut_obj_add_str(doc, hints, "inspect_pillar", "frdc schema --pillar <pillar>");
+    yyjson_mut_obj_add_str(doc, hints, "inspect_op", "frdc schema --op <op_id>");
+    yyjson_mut_obj_add_str(doc, hints, "search", "frdc schema --search <query>");
+    yyjson_mut_obj_add_val(doc, root, "next_hints", hints);
+
+    write_mut_doc_stdout(doc);
+    yyjson_mut_doc_free(doc);
+}
+
+/* -------------------------------------------------------------------------
+ * Platform executable path, sibling engine resolution, and direct exec
+ * ------------------------------------------------------------------------- */
+
+int frdc_get_self_exe_path(char *out, size_t cap) {
+    if (!out || cap < 16U) return -1;
+    out[0] = '\0';
+
+#ifdef _WIN32
+    wchar_t wbuf[FRDC_PATH_MAX];
+    DWORD wlen = GetModuleFileNameW(NULL, wbuf, (DWORD)FRDC_PATH_MAX);
+    if (wlen == 0 || wlen >= (DWORD)FRDC_PATH_MAX) return -1;
+    int n = WideCharToMultiByte(CP_UTF8, 0, wbuf, -1, out, (int)cap, NULL, NULL);
+    if (n <= 0) return -1;
     return 0;
-}
-
-/* Pre-exec thread env setup shared by frdc_exec_core & mcp_proxy ([PERF-W4] #358). */
-static void frdc_apply_thread_env(int argc, char **argv) {
-    const char *cli_val = NULL;
-    int cli_bad = 0;
-    for (int i = 1; i < argc; i++) {
-        if (strcmp(argv[i], "--") == 0) break;
-        if (strcmp(argv[i], "--threads") == 0) {
-            if (i + 1 < argc && strcmp(argv[i + 1], "--") != 0) {
-                cli_val = argv[++i];
-            } else {
-                cli_bad = 1;
-            }
-        } else if (strncmp(argv[i], "--threads=", 10) == 0) {
-            cli_val = argv[i] + 10;
-        }
-    }
-
-    int effective = 1;
-    int set_julia_env = 0;
-    if (!cli_bad && cli_val != NULL) {
-        if (parse_threads_val(cli_val, &effective) == 0) {
-            set_julia_env = 1;
-        } else {
-            return;
-        }
-    } else if (!cli_bad) {
-        const char *env_frdc = getenv("FRDC_THREADS");
-        if (env_frdc && env_frdc[0] != '\0') {
-            if (parse_threads_val(env_frdc, &effective) == 0) {
-                set_julia_env = 1;
-            } else {
-                return;
-            }
-        } else {
-            const char *env_jl = getenv("JULIA_NUM_THREADS");
-            if (env_jl && env_jl[0] != '\0') {
-                int tmp = 1;
-                if (parse_threads_val(env_jl, &tmp) == 0) {
-                    effective = tmp;
-                }
-            }
-        }
-    }
-
-    if (set_julia_env) {
-        char nbuf[32];
-        snprintf(nbuf, sizeof(nbuf), "%d", effective);
-        frdc_set_env("JULIA_NUM_THREADS", nbuf);
-    }
-    if (effective > 1) {
-        const char *ob = getenv("OPENBLAS_NUM_THREADS");
-        if (!ob || ob[0] == '\0') {
-            frdc_set_env("OPENBLAS_NUM_THREADS", "1");
-        }
-    }
-}
-
-void frdc_write_all_stdout(const uint8_t *buf, size_t len) {
-    if (!buf || len == 0) return;
-#ifdef _WIN32
-    size_t off = 0;
-    while (off < len) {
-        size_t chunk = len - off;
-        size_t n = fwrite(buf + off, 1, chunk, stdout);
-        if (n == 0) {
-            if (ferror(stdout)) exit(0);
-            break;
-        }
-        off += n;
-    }
-    fflush(stdout);
+#elif defined(__APPLE__)
+    char raw[FRDC_PATH_MAX];
+    uint32_t sz = (uint32_t)sizeof(raw);
+    if (_NSGetExecutablePath(raw, &sz) != 0) return -1;
+    char resolved[FRDC_PATH_MAX];
+    const char *src = realpath(raw, resolved) ? resolved : raw;
+    size_t len = strlen(src);
+    if (len >= cap) return -1;
+    memcpy(out, src, len + 1U);
+    return 0;
 #else
-    size_t off = 0;
-    while (off < len) {
-        ssize_t n = write(STDOUT_FILENO, buf + off, len - off);
-        if (n < 0) {
-            if (errno == EINTR) continue;
-            if (errno == EPIPE) _exit(0);
-            _exit(1);
-        }
-        if (n == 0) break;
-        off += (size_t)n;
-    }
+    char raw[FRDC_PATH_MAX];
+    ssize_t len = readlink("/proc/self/exe", raw, sizeof(raw) - 1U);
+    if (len <= 0 || (size_t)len >= sizeof(raw)) return -1;
+    raw[len] = '\0';
+    if ((size_t)len >= cap) return -1;
+    memcpy(out, raw, (size_t)len + 1U);
+    return 0;
 #endif
 }
 
-void frdc_write_all_stderr(const uint8_t *buf, size_t len) {
-    if (!buf || len == 0) return;
+int frdc_get_exe_dir(char *out, size_t cap) {
+    if (frdc_get_self_exe_path(out, cap) != 0) return -1;
 #ifdef _WIN32
-    fwrite(buf, 1, len, stderr);
-    fflush(stderr);
-#else
-    size_t off = 0;
-    while (off < len) {
-        ssize_t n = write(STDERR_FILENO, buf + off, len - off);
-        if (n < 0) {
-            if (errno == EINTR) continue;
-            break;
-        }
-        if (n == 0) break;
-        off += (size_t)n;
-    }
-#endif
-}
-
-/* Strip ANSI CSI SGR sequences (\x1b[...m) when !use_color */
-void frdc_emit_help_bytes(const uint8_t *buf, size_t len, int use_color) {
-    if (use_color) {
-        frdc_write_all_stdout(buf, len);
-        return;
-    }
-    uint8_t *out = (uint8_t *)malloc(len ? len : 1);
-    if (!out) {
-        frdc_write_all_stdout(buf, len);
-        return;
-    }
-    size_t j = 0;
-    size_t i = 0;
-    while (i < len) {
-        if (buf[i] == 0x1b && i + 1 < len && buf[i + 1] == '[') {
-            size_t k = i + 2;
-            while (k < len && ((buf[k] >= '0' && buf[k] <= '9') || buf[k] == ';')) {
-                k++;
-            }
-            if (k < len && buf[k] == 'm') {
-                i = k + 1;
-                continue;
-            }
-        }
-        out[j++] = buf[i++];
-    }
-    frdc_write_all_stdout(out, j);
-    free(out);
-}
-
-/* ── Path helpers & self-location ──────────────────────────────────────── */
-
-static int path_exists_file(const char *p) {
-#ifdef _WIN32
-    DWORD attr = GetFileAttributesA(p);
-    return (attr != INVALID_FILE_ATTRIBUTES && !(attr & FILE_ATTRIBUTE_DIRECTORY)) ? 1 : 0;
-#else
-    struct stat st;
-    return (stat(p, &st) == 0 && S_ISREG(st.st_mode)) ? 1 : 0;
-#endif
-}
-
-static int strip_last_component(char *path) {
-    size_t len = strlen(path);
-    while (len > 1 && (path[len - 1] == '/' || path[len - 1] == '\\')) {
-        path[--len] = '\0';
-    }
-    char *s1 = strrchr(path, '/');
-    char *s2 = strrchr(path, '\\');
-    char *sep = (s1 > s2) ? s1 : s2;
+    char *sep = strrchr(out, '\\');
+    char *sep2 = strrchr(out, '/');
+    if (sep2 && (!sep || sep2 > sep)) sep = sep2;
     if (!sep) return -1;
-    if (sep == path) {
-        sep[1] = '\0';
+    *sep = '\0';
+    return 0;
+#else
+    char *sep = strrchr(out, '/');
+    if (!sep) return -1;
+    if (sep == out) {
+        out[1] = '\0';
     } else {
         *sep = '\0';
     }
     return 0;
-}
-
-int frdc_get_self_exe(char *buf, size_t cap) {
-    if (!buf || cap < 16) return -1;
-#ifdef _WIN32
-    wchar_t wbuf[FRDC_PATH_MAX];
-    DWORD n = GetModuleFileNameW(NULL, wbuf, (DWORD)(sizeof(wbuf) / sizeof(wbuf[0])));
-    if (n == 0 || n >= (DWORD)(sizeof(wbuf) / sizeof(wbuf[0]))) return -1;
-    int u8len = WideCharToMultiByte(CP_UTF8, 0, wbuf, -1, buf, (int)cap, NULL, NULL);
-    return (u8len > 0) ? 0 : -1;
-#elif defined(__APPLE__)
-    uint32_t sz = (uint32_t)cap;
-    char raw[FRDC_PATH_MAX];
-    uint32_t rsz = sizeof(raw);
-    if (_NSGetExecutablePath(raw, &rsz) != 0) return -1;
-    char resolved[PATH_MAX];
-    if (realpath(raw, resolved) == NULL) {
-        if (strlen(raw) >= cap) return -1;
-        strcpy(buf, raw);
-        return 0;
-    }
-    (void)sz;
-    if (strlen(resolved) >= cap) return -1;
-    strcpy(buf, resolved);
-    return 0;
-#else
-    ssize_t n = readlink("/proc/self/exe", buf, cap - 1);
-    if (n <= 0 || (size_t)n >= cap) return -1;
-    buf[n] = '\0';
-    return 0;
 #endif
 }
 
-int frdc_resolve_core_path(const char *exe_path, char *out_buf, size_t out_cap, int *is_dev_out) {
-    if (is_dev_out) *is_dev_out = 0;
-    char dir[FRDC_PATH_MAX];
-    if (strlen(exe_path) >= sizeof(dir)) return -1;
-    strcpy(dir, exe_path);
-    if (strip_last_component(dir) != 0) return -1;
-
+static int file_exists(const char *path) {
+    if (!path || path[0] == '\0') return 0;
 #ifdef _WIN32
-    int nw = snprintf(out_buf, out_cap, "%s\\frdc-core.exe", dir);
+    wchar_t wpath[FRDC_PATH_MAX];
+    if (MultiByteToWideChar(CP_UTF8, 0, path, -1, wpath, (int)FRDC_PATH_MAX) <= 0) return 0;
+    DWORD attrs = GetFileAttributesW(wpath);
+    return (attrs != INVALID_FILE_ATTRIBUTES && !(attrs & FILE_ATTRIBUTE_DIRECTORY));
 #else
-    int nw = snprintf(out_buf, out_cap, "%s/frdc-core", dir);
-#endif
-    if (nw > 0 && (size_t)nw < out_cap && path_exists_file(out_buf)) {
-        return 0;
-    }
-
-    /* Check dev/source layout: parent has Project.toml and bin/frdc */
-    char root[FRDC_PATH_MAX];
-    strcpy(root, dir);
-    if (strip_last_component(root) == 0) {
-        char proj[FRDC_PATH_MAX];
-        char script[FRDC_PATH_MAX];
-        int np = snprintf(proj, sizeof(proj), "%s%cProject.toml", root, FRDC_PATH_SEP);
-        int ns = snprintf(script, sizeof(script), "%s%cbin%cfrdc", root, FRDC_PATH_SEP, FRDC_PATH_SEP);
-        if (np > 0 && (size_t)np < sizeof(proj) && path_exists_file(proj) &&
-            ns > 0 && (size_t)ns < sizeof(script) && path_exists_file(script)) {
-            if (is_dev_out) *is_dev_out = 1;
-            if (strlen(root) < out_cap) {
-                strcpy(out_buf, root);
-                return 0;
-            }
-        }
-    }
-    return -1;
-}
-
-static int resolve_pack_path(const char *exe_path, char *out_buf, size_t out_cap) {
-    const char *env_p = frdc_env_get("FRDC_CACHE_PATH", "FRIEDMAN_CACHE_PATH");
-    if (env_p) {
-        if (strlen(env_p) >= out_cap) return -1;
-        strcpy(out_buf, env_p);
-        return 0;
-    }
-    char root[FRDC_PATH_MAX];
-    if (strlen(exe_path) >= sizeof(root)) return -1;
-    strcpy(root, exe_path);
-    if (strip_last_component(root) != 0) return -1; /* bin */
-    if (strip_last_component(root) != 0) return -1; /* app root */
-#ifdef _WIN32
-    int n = snprintf(out_buf, out_cap, "%s\\share\\frdc\\cli_cache.bin", root);
-#else
-    int n = snprintf(out_buf, out_cap, "%s/share/frdc/cli_cache.bin", root);
-#endif
-    return (n > 0 && (size_t)n < out_cap) ? 0 : -1;
-}
-
-#ifndef _WIN32
-static int tree_newer_than(const char *dir_path, uint64_t stamp, int depth) {
-    if (depth > 8) return 0;
-    DIR *d = opendir(dir_path);
-    if (!d) return 0;
-    struct dirent *de;
-    char child[FRDC_PATH_MAX];
-    while ((de = readdir(d)) != NULL) {
-        if (de->d_name[0] == '.' &&
-            (de->d_name[1] == '\0' || (de->d_name[1] == '.' && de->d_name[2] == '\0'))) {
-            continue;
-        }
-        int n = snprintf(child, sizeof(child), "%s/%s", dir_path, de->d_name);
-        if (n <= 0 || (size_t)n >= sizeof(child)) continue;
-        struct stat st;
-        if (stat(child, &st) != 0) continue;
-        if (S_ISDIR(st.st_mode)) {
-            if (tree_newer_than(child, stamp, depth + 1)) {
-                closedir(d);
-                return 1;
-            }
-        } else if (S_ISREG(st.st_mode)) {
-            if ((uint64_t)st.st_mtime > stamp) {
-                closedir(d);
-                return 1;
-            }
-        }
-    }
-    closedir(d);
-    return 0;
-}
-
-static int dev_pack_is_stale(const char *repo_root, uint64_t stamp) {
-    if (stamp == 0) return 0;
-    char p[FRDC_PATH_MAX];
     struct stat st;
-    if (snprintf(p, sizeof(p), "%s/Project.toml", repo_root) < (int)sizeof(p) &&
-        stat(p, &st) == 0 && (uint64_t)st.st_mtime > stamp) {
-        return 1;
+    memset(&st, 0, sizeof(st));
+    return (stat(path, &st) == 0 && S_ISREG(st.st_mode));
+#endif
+}
+
+int frdc_resolve_engine_path(const char *exe_dir, char *out, size_t cap) {
+    if (!exe_dir || !out || cap < 16U) return -1;
+    out[0] = '\0';
+
+    const char *env_eng = getenv("FRDC_ENGINE");
+    if (env_eng && env_eng[0] != '\0' && file_exists(env_eng)) {
+        int n = snprintf(out, cap, "%s", env_eng);
+        return (n > 0 && (size_t)n < cap) ? 0 : -1;
     }
-    if (snprintf(p, sizeof(p), "%s/src", repo_root) < (int)sizeof(p) &&
-        tree_newer_than(p, stamp, 0)) {
-        return 1;
+
+#ifdef _WIN32
+    int n = snprintf(out, cap, "%s\\frdc-engine.exe", exe_dir);
+    if (n > 0 && (size_t)n < cap && file_exists(out)) return 0;
+    n = snprintf(out, cap, "%s\\frdc-engine.cmd", exe_dir);
+    if (n > 0 && (size_t)n < cap && file_exists(out)) return 0;
+    n = snprintf(out, cap, "%s\\frdc-engine.exe", exe_dir);
+    return (n > 0 && (size_t)n < cap) ? 0 : -1;
+#else
+    int n = snprintf(out, cap, "%s/frdc-engine", exe_dir);
+    return (n > 0 && (size_t)n < cap) ? 0 : -1;
+#endif
+}
+
+static int resolve_pack_path(const char *exe_dir, char *out, size_t cap) {
+    const char *env_pack = getenv("FRDC_CACHE_PACK");
+    if (env_pack && env_pack[0] != '\0' && file_exists(env_pack)) {
+        int n = snprintf(out, cap, "%s", env_pack);
+        return (n > 0 && (size_t)n < cap) ? 0 : -1;
     }
-    return 0;
+
+#ifdef _WIN32
+    int n = snprintf(out, cap, "%s\\..\\share\\frdc\\cli_cache.bin", exe_dir);
+    if (n > 0 && (size_t)n < cap && file_exists(out)) return 0;
+    n = snprintf(out, cap, "%s\\share\\frdc\\cli_cache.bin", exe_dir);
+    if (n > 0 && (size_t)n < cap && file_exists(out)) return 0;
+#else
+    int n = snprintf(out, cap, "%s/../share/frdc/cli_cache.bin", exe_dir);
+    if (n > 0 && (size_t)n < cap && file_exists(out)) return 0;
+    n = snprintf(out, cap, "%s/share/frdc/cli_cache.bin", exe_dir);
+    if (n > 0 && (size_t)n < cap && file_exists(out)) return 0;
+#endif
+    return -1;
+}
+
+int frdc_daemon_enabled(int no_daemon_flag) {
+    if (no_daemon_flag) return 0;
+    const char *env = getenv("FRDC_DAEMON");
+    if (!env || env[0] == '\0') return 1; /* Default ON */
+    char low[16];
+    str_trim_lower(env, low, sizeof(low));
+    if (strcmp(low, "0") == 0 || strcmp(low, "false") == 0 ||
+        strcmp(low, "off") == 0 || strcmp(low, "no") == 0) {
+        return 0;
+    }
+    return 1;
+}
+
+#ifdef _WIN32
+static void win_append_quoted_arg(char *buf, size_t cap, size_t *pos, const char *arg) {
+    if (*pos + 4U >= cap) return;
+    if (*pos > 0) buf[(*pos)++] = ' ';
+    buf[(*pos)++] = '"';
+    for (size_t i = 0; arg[i] != '\0' && *pos + 4U < cap; i++) {
+        if (arg[i] == '"') {
+            buf[(*pos)++] = '\\';
+        }
+        buf[(*pos)++] = arg[i];
+    }
+    if (*pos + 2U < cap) buf[(*pos)++] = '"';
+    buf[*pos] = '\0';
 }
 #endif
 
-/* ── FRDCACHE v1 loader & lookups ──────────────────────────────────────── */
-
-static int pool_slice(const FrdcPack *p, uint32_t off, uint32_t len, FrdcSlice *out) {
-    if ((uint64_t)off + (uint64_t)len >= (uint64_t)p->key_pool_len) return -1;
-    const uint8_t *base = p->buf + p->key_pool_off + off;
-    if (base[len] != 0) return -1;
-    out->ptr = base;
-    out->len = (size_t)len;
-    return 0;
-}
-
-int frdc_pack_load(FrdcPack *p, const char *path) {
-    memset(p, 0, sizeof(*p));
-    FILE *f = fopen(path, "rb");
-    if (!f) return -1;
-    if (fseek(f, 0, SEEK_END) != 0) { fclose(f); return -1; }
-    long sz = ftell(f);
-    if (sz < (long)FRDCACHE_HEADER_SIZE || sz > 64L * 1024L * 1024L) {
-        fclose(f);
-        return -1;
+int frdc_exec_engine_direct(const char *engine_path, int argc, char **argv) {
+    if (!engine_path || engine_path[0] == '\0') {
+        frdc_emit_error_envelope(
+            NULL, "", "env/engine-unavailable", 6, 0,
+            "Sibling frdc-engine executable could not be located.",
+            NULL, NULL, NULL,
+            "Ensure frdc-engine is installed alongside frdc.", 0.0);
+        return 6;
     }
-    if (fseek(f, 0, SEEK_SET) != 0) { fclose(f); return -1; }
-    uint8_t *buf = (uint8_t *)malloc((size_t)sz);
-    if (!buf) { fclose(f); return -1; }
-    if (fread(buf, 1, (size_t)sz, f) != (size_t)sz) {
-        free(buf);
-        fclose(f);
-        return -1;
-    }
-    fclose(f);
-
-    if (memcmp(buf, FRDCACHE_MAGIC_STR, FRDCACHE_MAGIC_LEN) != 0) {
-        free(buf);
-        return -1;
-    }
-    uint32_t version    = frdc_rd_u32(buf + 8);
-    uint32_t flags      = frdc_rd_u32(buf + 12);
-    uint32_t header_crc = frdc_rd_u32(buf + 16);
-    if (version != FRDCACHE_VERSION) {
-        free(buf);
-        return -1;
-    }
-
-    uint32_t n_meta       = frdc_rd_u32(buf + 20);
-    uint32_t n_nodes      = frdc_rd_u32(buf + 24);
-    uint32_t n_repls      = frdc_rd_u32(buf + 28);
-    uint32_t n_aliases    = frdc_rd_u32(buf + 32);
-    uint32_t n_blocks     = frdc_rd_u32(buf + 36);
-    uint32_t n_entries    = frdc_rd_u32(buf + 40);
-    uint32_t meta_off     = frdc_rd_u32(buf + 44);
-    uint32_t meta_len     = frdc_rd_u32(buf + 48);
-    uint32_t node_off     = frdc_rd_u32(buf + 52);
-    uint32_t node_len     = frdc_rd_u32(buf + 56);
-    uint32_t repl_off     = frdc_rd_u32(buf + 60);
-    uint32_t repl_len     = frdc_rd_u32(buf + 64);
-    uint32_t alias_off    = frdc_rd_u32(buf + 68);
-    uint32_t alias_len    = frdc_rd_u32(buf + 72);
-    uint32_t block_off    = frdc_rd_u32(buf + 76);
-    uint32_t block_len    = frdc_rd_u32(buf + 80);
-    uint32_t entry_off    = frdc_rd_u32(buf + 84);
-    uint32_t entry_len    = frdc_rd_u32(buf + 88);
-    uint32_t key_pool_off = frdc_rd_u32(buf + 92);
-    uint32_t key_pool_len = frdc_rd_u32(buf + 96);
-    uint64_t source_stamp = frdc_rd_u64(buf + 100);
-
-    uint64_t index_end = (uint64_t)key_pool_off + (uint64_t)key_pool_len;
-    if (index_end > (uint64_t)sz || index_end < FRDCACHE_HEADER_SIZE ||
-        (uint64_t)meta_off  + (uint64_t)meta_len  > index_end ||
-        (uint64_t)node_off  + (uint64_t)node_len  > index_end ||
-        (uint64_t)repl_off  + (uint64_t)repl_len  > index_end ||
-        (uint64_t)alias_off + (uint64_t)alias_len > index_end ||
-        (uint64_t)block_off + (uint64_t)block_len > index_end ||
-        (uint64_t)entry_off + (uint64_t)entry_len > index_end ||
-        meta_len  != n_meta    * 16u ||
-        node_len  != n_nodes   * 12u ||
-        repl_len  != n_repls   * 16u ||
-        alias_len != n_aliases * 16u ||
-        block_len != n_blocks  * 16u ||
-        entry_len != n_entries * 20u ||
-        key_pool_len == 0) {
-        free(buf);
-        return -1;
-    }
-
-    uint32_t actual_crc = frdc_crc32(buf + 20, (size_t)(index_end - 20));
-    if (actual_crc != header_crc) {
-        free(buf);
-        return -1;
-    }
-
-    p->buf          = buf;
-    p->buf_len      = (size_t)sz;
-    p->version      = version;
-    p->flags        = flags;
-    p->n_meta       = n_meta;
-    p->n_nodes      = n_nodes;
-    p->n_repls      = n_repls;
-    p->n_aliases    = n_aliases;
-    p->n_blocks     = n_blocks;
-    p->n_entries    = n_entries;
-    p->meta_off     = meta_off;
-    p->node_off     = node_off;
-    p->repl_off     = repl_off;
-    p->alias_off    = alias_off;
-    p->block_off    = block_off;
-    p->entry_off    = entry_off;
-    p->key_pool_off = key_pool_off;
-    p->key_pool_len = key_pool_len;
-    p->index_end    = (uint32_t)index_end;
-    p->source_stamp = source_stamp;
-    return 0;
-}
-
-void frdc_pack_free(FrdcPack *p) {
-    if (p && p->buf) {
-        free(p->buf);
-        memset(p, 0, sizeof(*p));
-    }
-}
-
-static int slice_cmp(const uint8_t *a, size_t alen, const uint8_t *b, size_t blen) {
-    size_t m = alen < blen ? alen : blen;
-    int r = m ? memcmp(a, b, m) : 0;
-    if (r != 0) return r;
-    return (alen < blen) ? -1 : ((alen > blen) ? 1 : 0);
-}
-
-int frdc_pack_meta(const FrdcPack *p, const char *key, FrdcSlice *out) {
-    size_t klen = strlen(key);
-    uint32_t lo = 0, hi = p->n_meta;
-    while (lo < hi) {
-        uint32_t mid = lo + (hi - lo) / 2u;
-        const uint8_t *rec = p->buf + p->meta_off + mid * 16u;
-        FrdcSlice k;
-        if (pool_slice(p, frdc_rd_u32(rec), frdc_rd_u32(rec + 4), &k) != 0) return -1;
-        int c = slice_cmp(k.ptr, k.len, (const uint8_t *)key, klen);
-        if (c == 0) {
-            return pool_slice(p, frdc_rd_u32(rec + 8), frdc_rd_u32(rec + 12), out);
-        }
-        if (c < 0) lo = mid + 1u; else hi = mid;
-    }
-    return -1;
-}
-
-int frdc_pack_node(const FrdcPack *p, const char *path, size_t path_len, uint32_t *flags_out) {
-    uint32_t lo = 0, hi = p->n_nodes;
-    while (lo < hi) {
-        uint32_t mid = lo + (hi - lo) / 2u;
-        const uint8_t *rec = p->buf + p->node_off + mid * 12u;
-        FrdcSlice k;
-        if (pool_slice(p, frdc_rd_u32(rec), frdc_rd_u32(rec + 4), &k) != 0) return -1;
-        int c = slice_cmp(k.ptr, k.len, (const uint8_t *)path, path_len);
-        if (c == 0) {
-            if (flags_out) *flags_out = frdc_rd_u32(rec + 8);
-            return 0;
-        }
-        if (c < 0) lo = mid + 1u; else hi = mid;
-    }
-    return -1;
-}
-
-int frdc_pack_repl(const FrdcPack *p, const char *old_path, size_t old_len, FrdcSlice *new_out) {
-    uint32_t lo = 0, hi = p->n_repls;
-    while (lo < hi) {
-        uint32_t mid = lo + (hi - lo) / 2u;
-        const uint8_t *rec = p->buf + p->repl_off + mid * 16u;
-        FrdcSlice k;
-        if (pool_slice(p, frdc_rd_u32(rec), frdc_rd_u32(rec + 4), &k) != 0) return -1;
-        int c = slice_cmp(k.ptr, k.len, (const uint8_t *)old_path, old_len);
-        if (c == 0) {
-            return pool_slice(p, frdc_rd_u32(rec + 8), frdc_rd_u32(rec + 12), new_out);
-        }
-        if (c < 0) lo = mid + 1u; else hi = mid;
-    }
-    return -1;
-}
-
-int frdc_pack_alias(const FrdcPack *p, const char *parent_path, size_t parent_len,
-                    const char *tok, size_t tok_len, FrdcSlice *canon_out) {
-    if (p->n_aliases == 0) return -1;
-    if (parent_len + 1u + tok_len >= 320u) return -1;
-    char akey[320];
-    if (parent_len > 0) memcpy(akey, parent_path, parent_len);
-    akey[parent_len] = '|';
-    if (tok_len > 0) memcpy(akey + parent_len + 1u, tok, tok_len);
-    size_t alen = parent_len + 1u + tok_len;
-    akey[alen] = '\0';
-
-    uint32_t lo = 0, hi = p->n_aliases;
-    while (lo < hi) {
-        uint32_t mid = lo + (hi - lo) / 2u;
-        const uint8_t *rec = p->buf + p->alias_off + mid * 16u;
-        FrdcSlice k;
-        if (pool_slice(p, frdc_rd_u32(rec), frdc_rd_u32(rec + 4), &k) != 0) return -1;
-        int c = slice_cmp(k.ptr, k.len, (const uint8_t *)akey, alen);
-        if (c == 0) {
-            return pool_slice(p, frdc_rd_u32(rec + 8), frdc_rd_u32(rec + 12), canon_out);
-        }
-        if (c < 0) lo = mid + 1u; else hi = mid;
-    }
-    return -1;
-}
-
-/* Resolve `tok` under canonical `parent_path` through FRDCACHE v2 alias_tbl.
-   Returns canonical segment pointer (either into `out_buf` or `tok` itself) and sets `*out_len`. */
-static const char *resolve_seg(const FrdcPack *pack, const char *parent_path, size_t parent_len,
-                               const char *tok, char *out_buf, size_t out_cap, size_t *out_len) {
-    size_t tlen = strlen(tok);
-    FrdcSlice canon;
-    if (frdc_pack_alias(pack, parent_path, parent_len, tok, tlen, &canon) == 0 &&
-        canon.len > 0 && canon.len < out_cap) {
-        memcpy(out_buf, canon.ptr, canon.len);
-        out_buf[canon.len] = '\0';
-        if (out_len) *out_len = canon.len;
-        return out_buf;
-    }
-    if (out_len) *out_len = tlen;
-    return tok;
-}
-
-int frdc_pack_read_entry(const FrdcPack *p, const char *key, size_t key_len,
-                         uint8_t **out_buf, size_t *out_len) {
-    uint32_t lo = 0, hi = p->n_entries;
-    while (lo < hi) {
-        uint32_t mid = lo + (hi - lo) / 2u;
-        const uint8_t *rec = p->buf + p->entry_off + mid * 20u;
-        FrdcSlice k;
-        if (pool_slice(p, frdc_rd_u32(rec), frdc_rd_u32(rec + 4), &k) != 0) return -1;
-        int c = slice_cmp(k.ptr, k.len, (const uint8_t *)key, key_len);
-        if (c == 0) {
-            uint32_t bidx = frdc_rd_u32(rec + 8);
-            uint32_t roff = frdc_rd_u32(rec + 12);
-            uint32_t rlen = frdc_rd_u32(rec + 16);
-            if (bidx >= p->n_blocks) return -1;
-            const uint8_t *brec = p->buf + p->block_off + bidx * 16u;
-            uint32_t foff = frdc_rd_u32(brec);
-            uint32_t clen = frdc_rd_u32(brec + 4);
-            uint32_t blen = frdc_rd_u32(brec + 8);
-            uint32_t bcrc = frdc_rd_u32(brec + 12);
-            if (foff < p->index_end || (uint64_t)foff + (uint64_t)clen > (uint64_t)p->buf_len) {
-                return -1;
-            }
-            if ((uint64_t)roff + (uint64_t)rlen > (uint64_t)blen) return -1;
-
-            uint8_t *raw = (uint8_t *)malloc(blen ? (size_t)blen : 1);
-            if (!raw) return -1;
-            size_t got = tinfl_decompress_mem_to_mem(
-                raw, (size_t)blen, p->buf + foff, (size_t)clen,
-                TINFL_FLAG_PARSE_ZLIB_HEADER | TINFL_FLAG_USING_NON_WRAPPING_OUTPUT_BUF);
-            if (got != (size_t)blen) {
-                free(raw);
-                return -1;
-            }
-            if (frdc_crc32(raw, (size_t)blen) != bcrc) {
-                free(raw);
-                return -1;
-            }
-            uint8_t *slice = (uint8_t *)malloc((size_t)rlen + 1u);
-            if (!slice) {
-                free(raw);
-                return -1;
-            }
-            if (rlen > 0) memcpy(slice, raw + roff, (size_t)rlen);
-            slice[rlen] = '\0';
-            free(raw);
-            *out_buf = slice;
-            *out_len = (size_t)rlen;
-            return 0;
-        }
-        if (c < 0) lo = mid + 1u; else hi = mid;
-    }
-    return -1;
-}
-
-/* ── Cross-platform handoff to frdc-core (or julia --project in dev) ───── */
 
 #ifdef _WIN32
-static BOOL WINAPI win_ctrl_handler(DWORD ctrl_type) {
-    if (ctrl_type == CTRL_C_EVENT || ctrl_type == CTRL_BREAK_EVENT) {
-        return TRUE; /* let child handle Ctrl-C cleanly */
-    }
-    return FALSE;
-}
+    size_t elen = strlen(engine_path);
+    int is_cmd = (elen >= 4 &&
+                  engine_path[elen - 4] == '.' &&
+                  tolower((unsigned char)engine_path[elen - 3]) == 'c' &&
+                  tolower((unsigned char)engine_path[elen - 2]) == 'm' &&
+                  tolower((unsigned char)engine_path[elen - 1]) == 'd');
 
-static wchar_t *utf8_to_wide(const char *s) {
-    int n = MultiByteToWideChar(CP_UTF8, 0, s, -1, NULL, 0);
-    if (n <= 0) return NULL;
-    wchar_t *w = (wchar_t *)malloc((size_t)n * sizeof(wchar_t));
-    if (!w) return NULL;
-    if (MultiByteToWideChar(CP_UTF8, 0, s, -1, w, n) <= 0) {
-        free(w);
-        return NULL;
-    }
-    return w;
-}
+    size_t cap = 32768U;
+    char *cmd = (char *)malloc(cap);
+    if (!cmd) return 6;
+    cmd[0] = '\0';
+    size_t pos = 0;
 
-static wchar_t *build_win_cmdline(const wchar_t *core_wpath) {
-    const wchar_t *raw = GetCommandLineW();
-    if (!raw) return NULL;
-    /* Skip argv[0] in raw command line, preserving exact quoting of arguments */
-    const wchar_t *p = raw;
-    while (*p == L' ' || *p == L'\t') p++;
-    if (*p == L'"') {
-        p++;
-        while (*p && *p != L'"') p++;
-        if (*p == L'"') p++;
+    if (is_cmd) {
+        int n = snprintf(cmd, cap, "cmd.exe /c \"\"%s\"", engine_path);
+        if (n <= 0 || (size_t)n >= cap) {
+            free(cmd);
+            return 6;
+        }
+        pos = (size_t)n;
+        for (int i = 1; i < argc; i++) {
+            win_append_quoted_arg(cmd, cap, &pos, argv[i] ? argv[i] : "");
+        }
+        if (pos + 2U < cap) {
+            cmd[pos++] = '"';
+            cmd[pos] = '\0';
+        }
     } else {
-        while (*p && *p != L' ' && *p != L'\t') p++;
-    }
-    size_t core_len = wcslen(core_wpath);
-    size_t tail_len = wcslen(p);
-    wchar_t *cmd = (wchar_t *)malloc((core_len + tail_len + 4) * sizeof(wchar_t));
-    if (!cmd) return NULL;
-    cmd[0] = L'"';
-    memcpy(cmd + 1, core_wpath, core_len * sizeof(wchar_t));
-    cmd[1 + core_len] = L'"';
-    memcpy(cmd + 2 + core_len, p, (tail_len + 1) * sizeof(wchar_t));
-    return cmd;
-}
-
-int frdc_exec_core(const char *exe_path, int argc, char **argv) {
-    frdc_apply_thread_env(argc, argv);
-    char core_path[FRDC_PATH_MAX];
-    int is_dev = 0;
-    if (frdc_resolve_core_path(exe_path, core_path, sizeof(core_path), &is_dev) != 0) {
-        fprintf(stderr, "Error: frdc-core.exe not found next to %s\n", exe_path);
-        return 1;
-    }
-    if (is_dev) {
-        fprintf(stderr, "Error: dev fallback via julia is not supported on Windows thin wrapper without frdc-core.exe\n");
-        return 1;
-    }
-    wchar_t *wcore = utf8_to_wide(core_path);
-    if (!wcore) return 1;
-    wchar_t *wcmd = build_win_cmdline(wcore);
-    if (!wcmd) { free(wcore); return 1; }
-
-    HANDLE job = CreateJobObjectW(NULL, NULL);
-    if (job) {
-        JOBOBJECT_EXTENDED_LIMIT_INFORMATION jeli;
-        memset(&jeli, 0, sizeof(jeli));
-        jeli.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
-        SetInformationJobObject(job, JobObjectExtendedLimitInformation, &jeli, sizeof(jeli));
+        win_append_quoted_arg(cmd, cap, &pos, engine_path);
+        for (int i = 1; i < argc; i++) {
+            win_append_quoted_arg(cmd, cap, &pos, argv[i] ? argv[i] : "");
+        }
     }
 
-    SetConsoleCtrlHandler(win_ctrl_handler, TRUE);
+    int wlen = MultiByteToWideChar(CP_UTF8, 0, cmd, -1, NULL, 0);
+    wchar_t *wcmd = (wlen > 0) ? (wchar_t *)malloc((size_t)wlen * sizeof(wchar_t)) : NULL;
+    if (!wcmd || MultiByteToWideChar(CP_UTF8, 0, cmd, -1, wcmd, wlen) <= 0) {
+        free(wcmd);
+        free(cmd);
+        return 6;
+    }
+    free(cmd);
 
     STARTUPINFOW si;
     PROCESS_INFORMATION pi;
@@ -946,1481 +1590,3135 @@ int frdc_exec_core(const char *exe_path, int argc, char **argv) {
     memset(&pi, 0, sizeof(pi));
     si.cb = sizeof(si);
 
-    BOOL ok = CreateProcessW(wcore, wcmd, NULL, NULL, TRUE, 0, NULL, NULL, &si, &pi);
+    BOOL ok = CreateProcessW(
+        NULL, wcmd, NULL, NULL, TRUE, 0, NULL, NULL, &si, &pi);
     free(wcmd);
-    free(wcore);
     if (!ok) {
-        if (job) CloseHandle(job);
-        fprintf(stderr, "Error: failed to launch %s (Win32 error %lu)\n", core_path, (unsigned long)GetLastError());
-        return 1;
+        frdc_emit_error_envelope(
+            NULL, "", "env/engine-unavailable", 6, 0,
+            "Failed to launch sibling frdc-engine process.",
+            NULL, NULL, engine_path,
+            "Verify frdc-engine installation and permissions.", 0.0);
+        return 6;
     }
-    if (job) AssignProcessToJobObject(job, pi.hProcess);
 
     WaitForSingleObject(pi.hProcess, INFINITE);
-    DWORD exit_code = 1;
-    GetExitCodeProcess(pi.hProcess, &exit_code);
+    DWORD code = 1;
+    GetExitCodeProcess(pi.hProcess, &code);
     CloseHandle(pi.hThread);
     CloseHandle(pi.hProcess);
-    if (job) CloseHandle(job);
-    return (int)exit_code;
-}
+    return (int)code;
 #else
-int frdc_exec_core(const char *exe_path, int argc, char **argv) {
-    frdc_apply_thread_env(argc, argv);
-    char core_path[FRDC_PATH_MAX];
-    int is_dev = 0;
-    if (frdc_resolve_core_path(exe_path, core_path, sizeof(core_path), &is_dev) != 0) {
-        fprintf(stderr, "Error: frdc-core not found next to %s\n", exe_path);
-        return 1;
-    }
-    if (!is_dev) {
-        char **nargv = (char **)malloc(((size_t)argc + 1u) * sizeof(char *));
-        if (!nargv) return 1;
-        nargv[0] = core_path;
-        for (int i = 1; i < argc; i++) nargv[i] = argv[i];
-        nargv[argc] = NULL;
-        execv(core_path, nargv);
-        fprintf(stderr, "Error: execv(%s) failed: %s\n", core_path, strerror(errno));
-        free(nargv);
-        return 1;
-    }
-
-    /* Dev/source fallback: execvp("julia", ["--project=<root>", ...]) */
-    char proj_flag[FRDC_PATH_MAX + 16];
-    char script_path[FRDC_PATH_MAX + 16];
-    char sysimg_path[FRDC_PATH_MAX + 32];
-    char sysimg_flag[FRDC_PATH_MAX + 48];
-    snprintf(proj_flag, sizeof(proj_flag), "--project=%s", core_path);
-    snprintf(script_path, sizeof(script_path), "%s/bin/frdc", core_path);
-    snprintf(sysimg_path, sizeof(sysimg_path), "%s/frdc.so", core_path);
-    int has_sysimg = path_exists_file(sysimg_path);
-    if (!has_sysimg) {
-        snprintf(sysimg_path, sizeof(sysimg_path), "%s/friedman.so", core_path);
-        has_sysimg = path_exists_file(sysimg_path);
-    }
-
-    size_t extra = has_sysimg ? 5u : 4u;
-    char **jargv = (char **)malloc(((size_t)argc + extra + 1u) * sizeof(char *));
-    if (!jargv) return 1;
-    size_t k = 0;
-    jargv[k++] = (char *)"julia";
-    jargv[k++] = proj_flag;
-    if (has_sysimg) {
-        snprintf(sysimg_flag, sizeof(sysimg_flag), "--sysimage=%s", sysimg_path);
-        jargv[k++] = sysimg_flag;
-    }
-    jargv[k++] = script_path;
-    jargv[k++] = (char *)"--";
-    for (int i = 1; i < argc; i++) jargv[k++] = argv[i];
-    jargv[k] = NULL;
-    execvp("julia", jargv);
-    fprintf(stderr, "Error: execvp(julia) failed: %s\n", strerror(errno));
-    free(jargv);
-    return 1;
-}
-#endif
-
-/* ── Global flag pre-scan & command probing (mirrors src/io.jl) ────────── */
-
-static int streq_ci(const char *a, const char *b) {
-    while (*a && *b) {
-        if (tolower((unsigned char)*a) != tolower((unsigned char)*b)) return 0;
-        a++; b++;
-    }
-    return (*a == '\0' && *b == '\0');
-}
-
-static int parse_strict_i64(const char *s, int64_t *out) {
-    if (!s || !*s) return -1;
-    while (*s == ' ' || *s == '\t' || *s == '\n' || *s == '\r') s++;
-    if (!*s) return -1;
-    char *end = NULL;
-    errno = 0;
-    long long v = strtoll(s, &end, 10);
-    if (errno != 0 || end == s) return -1;
-    while (*end == ' ' || *end == '\t' || *end == '\n' || *end == '\r') end++;
-    if (*end != '\0') return -1;
-    *out = (int64_t)v;
-    return 0;
-}
-
-static int parse_display_digits(const char *s) {
-    if (!s) return -1;
-    while (*s == ' ' || *s == '\t' || *s == '\n' || *s == '\r') s++;
-    size_t len = strlen(s);
-    while (len > 0 && (s[len - 1] == ' ' || s[len - 1] == '\t' ||
-                       s[len - 1] == '\n' || s[len - 1] == '\r')) {
-        len--;
-    }
-    if (len == 0) return -1;
-    if (len == 4 &&
-        tolower((unsigned char)s[0]) == 'f' &&
-        tolower((unsigned char)s[1]) == 'u' &&
-        tolower((unsigned char)s[2]) == 'l' &&
-        tolower((unsigned char)s[3]) == 'l') {
-        return 0;
-    }
-    int val = 0;
-    for (size_t i = 0; i < len; i++) {
-        if (s[i] < '0' || s[i] > '9') return -1;
-        val = val * 10 + (s[i] - '0');
-        if (val > 16) return -1;
-    }
-    return 0;
-}
-
-typedef struct {
-    char cmd_path[256];
-    size_t cmd_path_len;
-    int has_leaf;
-    uint32_t leaf_flags;
-    int first_cmd_idx;
-} ProbeResult;
-
-static void probe_target_command(const FrdcPack *pack, int argc, char **argv, int stop_idx,
-                                 ProbeResult *res) {
-    memset(res, 0, sizeof(*res));
-    res->first_cmd_idx = stop_idx;
-    int i = 1;
-    while (i < stop_idx) {
-        const char *tok = argv[i];
-        if (strcmp(tok, "--quiet") == 0 || strcmp(tok, "--no-color") == 0 ||
-            strcmp(tok, "--json") == 0 || strcmp(tok, "-J") == 0 ||
-            strcmp(tok, "--compact") == 0 ||
-            strncmp(tok, "--seed=", 7) == 0 || strncmp(tok, "--digits=", 9) == 0 ||
-            strncmp(tok, "--threads=", 10) == 0 ||
-            (strcmp(tok, "-q") == 0 && res->cmd_path_len == 0)) {
-            i++;
-        } else if (strcmp(tok, "--seed") == 0 || strcmp(tok, "--digits") == 0 ||
-                   strcmp(tok, "--threads") == 0) {
-            i += 2;
-        } else if (tok[0] == '-') {
-            i++;
-        } else {
-            char seg_buf[128];
-            size_t seg_len = 0;
-            const char *seg = resolve_seg(pack, res->cmd_path, res->cmd_path_len,
-                                          tok, seg_buf, sizeof(seg_buf), &seg_len);
-            if (res->cmd_path_len == 0 && strcmp(seg, "schema") == 0) {
-                if (res->first_cmd_idx == stop_idx) res->first_cmd_idx = i;
-                strcpy(res->cmd_path, "schema");
-                res->cmd_path_len = 6;
-                return;
-            }
-            char cand[256];
-            int n = res->cmd_path_len == 0
-                ? snprintf(cand, sizeof(cand), "%s", seg)
-                : snprintf(cand, sizeof(cand), "%s %s", res->cmd_path, seg);
-            if (n <= 0 || (size_t)n >= sizeof(cand)) break;
-            uint32_t fl = 0;
-            if (frdc_pack_node(pack, cand, (size_t)n, &fl) != 0) {
-                break;
-            }
-            if (res->first_cmd_idx == stop_idx) res->first_cmd_idx = i;
-            memcpy(res->cmd_path, cand, (size_t)n + 1);
-            res->cmd_path_len = (size_t)n;
-            if (fl & FRDC_NODE_IS_LEAF) {
-                res->has_leaf = 1;
-                res->leaf_flags = fl;
-                return;
-            }
-            i++;
-        }
-    }
-    (void)argc;
-}
-
-static const char *explicit_format_in(char **args, int stop_idx) {
-    const char *fmt = NULL;
-    for (int i = 0; i < stop_idx; i++) {
-        const char *tok = args[i];
-        if (strncmp(tok, "--format=", 9) == 0) {
-            fmt = tok + 9;
-        } else if (strncmp(tok, "-f=", 3) == 0) {
-            fmt = tok + 3;
-        } else if ((strcmp(tok, "--format") == 0 || strcmp(tok, "-f") == 0) && i + 1 < stop_idx) {
-            fmt = args[i + 1];
-        }
-    }
-    return fmt;
-}
-
-static int wants_help_in(char **args, int start, int n) {
-    for (int i = start; i < n; i++) {
-        if (strcmp(args[i], "--help") == 0 || strcmp(args[i], "-h") == 0) return 1;
-    }
-    return 0;
-}
-
-static int looks_like_value(const char *s) {
-    if (!s || !*s) return 1;
-    if (s[0] != '-') return 1;
-    /* Negative numbers like -1 or -0.5 look like values */
-    if (s[1] >= '0' && s[1] <= '9') return 1;
-    if (s[1] == '.' && s[2] >= '0' && s[2] <= '9') return 1;
-    return 0;
-}
-
-/* ── Growable buffer, RFC 8259 JSON string escaper, clock & envelopes ──── */
-
-typedef struct {
-    char *data;
-    size_t len;
-    size_t cap;
-    int oom;
-} FrdcBuf;
-
-static void buf_init(FrdcBuf *b) {
-    b->data = NULL;
-    b->len = 0;
-    b->cap = 0;
-    b->oom = 0;
-}
-
-static void buf_free(FrdcBuf *b) {
-    free(b->data);
-    b->data = NULL;
-    b->len = 0;
-    b->cap = 0;
-    b->oom = 0;
-}
-
-static int buf_reserve(FrdcBuf *b, size_t extra) {
-    if (b->oom) return -1;
-    if (extra > SIZE_MAX - b->len - 1u) { b->oom = 1; return -1; }
-    size_t need = b->len + extra + 1u;
-    if (need <= b->cap) return 0;
-    size_t ncap = b->cap ? b->cap : 256u;
-    while (ncap < need) {
-        if (ncap > SIZE_MAX / 2u) { ncap = need; break; }
-        ncap *= 2u;
-    }
-    char *p = (char *)realloc(b->data, ncap);
-    if (!p) { b->oom = 1; return -1; }
-    b->data = p;
-    b->cap = ncap;
-    return 0;
-}
-
-static void buf_append_mem(FrdcBuf *b, const void *src, size_t n) {
-    if (n == 0) return;
-    if (buf_reserve(b, n) != 0) return;
-    memcpy(b->data + b->len, src, n);
-    b->len += n;
-    b->data[b->len] = '\0';
-}
-
-static void buf_append_str(FrdcBuf *b, const char *s) {
-    if (s) buf_append_mem(b, s, strlen(s));
-}
-
-static void buf_append_ch(FrdcBuf *b, char c) {
-    if (buf_reserve(b, 1u) != 0) return;
-    b->data[b->len++] = c;
-    b->data[b->len] = '\0';
-}
-
-static void buf_append_json_str(FrdcBuf *b, const char *s, size_t len) {
-    static const char HEX[] = "0123456789abcdef";
-    buf_append_ch(b, '"');
-    for (size_t i = 0; i < len; i++) {
-        unsigned char c = (unsigned char)s[i];
-        switch (c) {
-            case '"':  buf_append_mem(b, "\\\"", 2); break;
-            case '\\': buf_append_mem(b, "\\\\", 2); break;
-            case '\b': buf_append_mem(b, "\\b", 2); break;
-            case '\f': buf_append_mem(b, "\\f", 2); break;
-            case '\n': buf_append_mem(b, "\\n", 2); break;
-            case '\r': buf_append_mem(b, "\\r", 2); break;
-            case '\t': buf_append_mem(b, "\\t", 2); break;
-            default:
-                if (c < 0x20u) {
-                    char esc[6];
-                    esc[0] = '\\'; esc[1] = 'u'; esc[2] = '0'; esc[3] = '0';
-                    esc[4] = HEX[(c >> 4) & 0x0Fu];
-                    esc[5] = HEX[c & 0x0Fu];
-                    buf_append_mem(b, esc, 6);
-                } else {
-                    buf_append_ch(b, (char)c);
-                }
-                break;
-        }
-    }
-    buf_append_ch(b, '"');
-}
-
-static void buf_append_json_cstr(FrdcBuf *b, const char *s) {
-    if (!s) s = "";
-    buf_append_json_str(b, s, strlen(s));
-}
-
-static uint64_t monotonic_ns(void) {
-#ifdef _WIN32
-    LARGE_INTEGER freq, ctr;
-    if (QueryPerformanceFrequency(&freq) && QueryPerformanceCounter(&ctr) && freq.QuadPart > 0) {
-        return (uint64_t)((double)ctr.QuadPart * 1e9 / (double)freq.QuadPart);
-    }
-    return 0;
-#else
-    struct timespec ts;
-    if (clock_gettime(CLOCK_MONOTONIC, &ts) == 0) {
-        return (uint64_t)ts.tv_sec * 1000000000ull + (uint64_t)ts.tv_nsec;
-    }
-    return 0;
-#endif
-}
-
-static void format_utc_iso8601(char out[80]) {
-    time_t now = time(NULL);
-    struct tm gmt;
-    memset(&gmt, 0, sizeof(gmt));
-#ifdef _WIN32
-    gmtime_s(&gmt, &now);
-#else
-    gmtime_r(&now, &gmt);
-#endif
-    snprintf(out, 80, "%04d-%02d-%02dT%02d:%02d:%02dZ",
-             gmt.tm_year + 1900, gmt.tm_mon + 1, gmt.tm_mday,
-             gmt.tm_hour, gmt.tm_min, gmt.tm_sec);
-}
-
-static int argv_wants_json(int argc, char **argv, int stop_idx) {
-    for (int i = 1; i < stop_idx; i++) {
-        const char *tok = argv[i];
-        if (strcmp(tok, "--format=json") == 0 ||
-            strcmp(tok, "-f=json") == 0 ||
-            strcmp(tok, "--json") == 0 ||
-            strcmp(tok, "-J") == 0) {
-            return 1;
-        }
-        if ((strcmp(tok, "--format") == 0 || strcmp(tok, "-f") == 0) &&
-            i + 1 < stop_idx && strcmp(argv[i + 1], "json") == 0) {
-            return 1;
-        }
-    }
-    (void)argc;
-    return 0;
-}
-
-static void resolve_net_command(const FrdcPack *pack, int argc, char **argv,
-                                char *out, size_t cap) {
-    FrdcSlice cname;
-    const char *prog = "frdc";
-    if (frdc_pack_meta(pack, "cli_name", &cname) == 0 && cname.len > 0) {
-        prog = (const char *)cname.ptr;
-    }
-    char path[256];
-    size_t plen = 0;
-    path[0] = '\0';
+    char **child_argv = (char **)malloc(((size_t)argc + 1U) * sizeof(char *));
+    if (!child_argv) return 6;
+    child_argv[0] = (char *)engine_path;
     for (int i = 1; i < argc; i++) {
-        const char *tok = argv[i];
-        if (strcmp(tok, "--") == 0) break;
-        if (strcmp(tok, "--seed") == 0 || strcmp(tok, "--digits") == 0 ||
-            strcmp(tok, "--threads") == 0) {
-            i++;
-            continue;
-        }
-        if (tok[0] == '-') continue;
-        char seg_buf[128];
-        const char *seg = resolve_seg(pack, path, plen, tok, seg_buf, sizeof(seg_buf), NULL);
-        char cand[256];
-        int n = plen == 0
-            ? snprintf(cand, sizeof(cand), "%s", seg)
-            : snprintf(cand, sizeof(cand), "%s %s", path, seg);
-        if (n <= 0 || (size_t)n >= sizeof(cand)) break;
-        uint32_t fl = 0;
-        if (frdc_pack_node(pack, cand, (size_t)n, &fl) != 0) break;
-        memcpy(path, cand, (size_t)n + 1);
-        plen = (size_t)n;
-        if (fl & FRDC_NODE_IS_LEAF) break;
+        child_argv[i] = argv[i];
     }
-    if (plen == 0) {
-        snprintf(out, cap, "%s", prog);
-    } else {
-        snprintf(out, cap, "%s %s", prog, path);
-    }
+    child_argv[argc] = NULL;
+    execv(engine_path, child_argv);
+    free(child_argv);
+
+    char msg[512];
+    snprintf(msg, sizeof(msg), "Failed to execute '%s': %s", engine_path, strerror(errno));
+    frdc_emit_error_envelope(
+        NULL, "", "env/engine-unavailable", 6, 0,
+        msg, NULL, NULL, engine_path,
+        "Ensure sibling frdc-engine is installed and executable.", 0.0);
+    return 6;
+#endif
 }
 
-static void emit_stderr_error(const char *msg, int quiet, int stderr_use_color) {
-    (void)quiet;
-    if (stderr_use_color) {
-        const char *styled = "\x1b[31m\x1b[1mError: \x1b[22m\x1b[39m";
-        frdc_write_all_stderr((const uint8_t *)styled, strlen(styled));
-    } else {
-        const char *plain = "Error: ";
-        frdc_write_all_stderr((const uint8_t *)plain, strlen(plain));
-    }
-    frdc_write_all_stderr((const uint8_t *)msg, strlen(msg));
-    const uint8_t nl = '\n';
-    frdc_write_all_stderr(&nl, 1);
-}
+/* -------------------------------------------------------------------------
+ * CLI flag utilities and fast-path handlers
+ * ------------------------------------------------------------------------- */
 
-static void buf_append_argv_array(FrdcBuf *b, int argc, char **argv) {
-    buf_append_ch(b, '[');
-    for (int i = 1; i < argc; i++) {
-        if (i > 1) buf_append_ch(b, ',');
-        buf_append_json_cstr(b, argv[i]);
-    }
-    buf_append_ch(b, ']');
-}
-
-static void emit_error_envelope(const FrdcPack *pack, int argc, char **argv,
-                                const char *code, const char *msg, const char *hint,
-                                int exit_code, int has_seed, int64_t seed_val,
-                                uint64_t t0_ns) {
-    FrdcSlice cli_ver = { (const uint8_t *)"0.0.0", 5 };
-    FrdcSlice jl_ver  = { (const uint8_t *)"unknown", 7 };
-    FrdcSlice mems_ver = { (const uint8_t *)"unknown", 7 };
-    frdc_pack_meta(pack, "cli_version", &cli_ver);
-    frdc_pack_meta(pack, "julia_version", &jl_ver);
-    frdc_pack_meta(pack, "mems_version", &mems_ver);
-
-    char cmd[300];
-    resolve_net_command(pack, argc, argv, cmd, sizeof(cmd));
-
-    uint64_t t1_ns = monotonic_ns();
-    double elapsed_ms = (t1_ns >= t0_ns) ? ((double)(t1_ns - t0_ns) / 1e6) : 0.0;
-    char numbuf[64];
-
-    FrdcBuf b;
-    buf_init(&b);
-    buf_append_str(&b, "{\"schema_version\":1,\"command\":");
-    buf_append_json_cstr(&b, cmd);
-    buf_append_str(&b, ",\"status\":\"error\",\"meta\":{\"cli_version\":");
-    buf_append_json_str(&b, (const char *)cli_ver.ptr, cli_ver.len);
-    buf_append_str(&b, ",\"julia\":");
-    buf_append_json_str(&b, (const char *)jl_ver.ptr, jl_ver.len);
-    buf_append_str(&b, ",\"seed\":");
-    if (has_seed) {
-        snprintf(numbuf, sizeof(numbuf), "%" PRId64, seed_val);
-        buf_append_str(&b, numbuf);
-    } else {
-        buf_append_str(&b, "null");
-    }
-    buf_append_str(&b, ",\"argv\":");
-    buf_append_argv_array(&b, argc, argv);
-    snprintf(numbuf, sizeof(numbuf), "%.6f", elapsed_ms);
-    buf_append_str(&b, ",\"elapsed_ms\":");
-    buf_append_str(&b, numbuf);
-    buf_append_str(&b, ",\"mems_version\":");
-    buf_append_json_str(&b, (const char *)mems_ver.ptr, mems_ver.len);
-    buf_append_str(&b, "},\"data\":{},\"warnings\":[],\"artifacts\":[],\"error\":{\"code\":");
-    buf_append_json_cstr(&b, code);
-    buf_append_str(&b, ",\"message\":");
-    buf_append_json_cstr(&b, msg);
-    if (hint && hint[0] != '\0') {
-        buf_append_str(&b, ",\"hint\":");
-        buf_append_json_cstr(&b, hint);
-    }
-    snprintf(numbuf, sizeof(numbuf), "%d", exit_code);
-    buf_append_str(&b, ",\"exit_code\":");
-    buf_append_str(&b, numbuf);
-    buf_append_str(&b, "}}\n");
-    if (!b.oom) {
-        frdc_write_all_stdout((const uint8_t *)b.data, b.len);
-    }
-    buf_free(&b);
-}
-
-static int levenshtein_bounded(const char *a, size_t alen, const char *b, size_t blen) {
-    if (alen > 128u || blen > 128u) return 3;
-    if (alen > blen ? (alen - blen > 2u) : (blen - alen > 2u)) return 3;
-    int prev[130];
-    int curr[130];
-    for (size_t j = 0; j <= blen; j++) prev[j] = (int)j;
-    for (size_t i = 0; i < alen; i++) {
-        curr[0] = (int)(i + 1u);
-        for (size_t j = 0; j < blen; j++) {
-            int cost = (a[i] == b[j]) ? 0 : 1;
-            int del_c = prev[j + 1] + 1;
-            int ins_c = curr[j] + 1;
-            int sub_c = prev[j] + cost;
-            int m = del_c < ins_c ? del_c : ins_c;
-            if (sub_c < m) m = sub_c;
-            curr[j + 1] = m;
-        }
-        memcpy(prev, curr, (blen + 1u) * sizeof(int));
-    }
-    return prev[blen];
-}
-
-static int find_nearest_subcmd(const FrdcPack *pack, const char *cur_path,
-                               const char *word, char *out, size_t cap) {
-    size_t wlen = strlen(word);
-    size_t clen = cur_path ? strlen(cur_path) : 0u;
-    int best_d = 3;
-    const char *best_ptr = NULL;
-    size_t best_len = 0u;
-    int is_root = (clen == 0u);
-    int checked_repl = !is_root;
-
-    for (uint32_t i = 0; i < pack->n_nodes; i++) {
-        const uint8_t *row = pack->buf + pack->node_off + (size_t)i * 12u;
-        uint32_t poff = frdc_rd_u32(row);
-        uint32_t plen = frdc_rd_u32(row + 4);
-        if ((uint64_t)poff + (uint64_t)plen > pack->key_pool_len) continue;
-        const char *pstr = (const char *)(pack->buf + pack->key_pool_off + poff);
-        const char *seg = NULL;
-        size_t slen = 0u;
-        if (is_root) {
-            if (memchr(pstr, ' ', plen) != NULL) continue;
-            seg = pstr;
-            slen = plen;
-        } else {
-            if (plen <= clen + 1u) continue;
-            if (memcmp(pstr, cur_path, clen) != 0 || pstr[clen] != ' ') continue;
-            seg = pstr + clen + 1u;
-            slen = plen - clen - 1u;
-            if (memchr(seg, ' ', slen) != NULL) continue;
-        }
-        /* Match Julia sort!(cands) tie-breaking for "repl" at root */
-        if (!checked_repl) {
-            size_t cmp_n = slen < 4u ? slen : 4u;
-            int cmp = memcmp(seg, "repl", cmp_n);
-            if (cmp > 0 || (cmp == 0 && slen > 4u)) {
-                int dr = levenshtein_bounded(word, wlen, "repl", 4u);
-                if (dr < best_d) {
-                    best_d = dr;
-                    best_ptr = "repl";
-                    best_len = 4u;
-                }
-                checked_repl = 1;
-            }
-        }
-        int d = levenshtein_bounded(word, wlen, seg, slen);
-        if (d < best_d) {
-            best_d = d;
-            best_ptr = seg;
-            best_len = slen;
-        }
-    }
-    if (!checked_repl) {
-        int dr = levenshtein_bounded(word, wlen, "repl", 4u);
-        if (dr < best_d) {
-            best_d = dr;
-            best_ptr = "repl";
-            best_len = 4u;
-        }
-    }
-    if (best_d <= 2 && best_ptr != NULL && best_len + 1u <= cap) {
-        memcpy(out, best_ptr, best_len);
-        out[best_len] = '\0';
+static int is_known_bool_flag(const char *flag) {
+    if (!flag) return 0;
+    if (strcmp(flag, "--") == 0 ||
+        strcmp(flag, "--no-daemon") == 0 ||
+        strcmp(flag, "--no-overwatch") == 0 ||
+        strcmp(flag, "--async") == 0 ||
+        strcmp(flag, "--async-fallback") == 0 ||
+        strcmp(flag, "--unsafe-allow-heavy") == 0 ||
+        strcmp(flag, "--all") == 0 ||
+        strcmp(flag, "--any") == 0 ||
+        strcmp(flag, "--emit-result") == 0 ||
+        strcmp(flag, "--help") == 0 ||
+        strcmp(flag, "--version") == 0 ||
+        strcmp(flag, "--warranty") == 0 ||
+        strcmp(flag, "--conditions") == 0 ||
+        strcmp(flag, "--force") == 0 ||
+        strcmp(flag, "--mcp") == 0 ||
+        strcmp(flag, "--no-mcp") == 0) {
         return 1;
     }
+    if (strncmp(flag, "--no-", 5) == 0) return 1;
     return 0;
 }
 
-/* Format unknown-command message matching _unknown_command_message in src/cli/dispatch.jl */
-static void build_unknown_cmd_msg(const FrdcPack *pack, const char *cur_path,
-                                  const char *subcmd, const char *const *rest, int n_rest,
-                                  FrdcBuf *out) {
-    FrdcSlice cname;
-    const char *prog = "frdc";
-    if (frdc_pack_meta(pack, "cli_name", &cname) == 0 && cname.len > 0) {
-        prog = (const char *)cname.ptr;
-    }
-
-    /* Build base: "<prog>[ <cur_path>]: unknown command '<subcmd>'" */
-    buf_append_str(out, prog);
-    if (cur_path && cur_path[0] != '\0') {
-        buf_append_ch(out, ' ');
-        buf_append_str(out, cur_path);
-    }
-    buf_append_str(out, ": unknown command '");
-    buf_append_str(out, subcmd);
-    buf_append_ch(out, '\'');
-
-    /* Longest-prefix lookup in repl_tbl over [cur_path_segs..., subcmd, rest...] */
-    const char *toks[8];
-    int ntoks = 0;
-    char cur_copy[256];
-    if (cur_path && cur_path[0] != '\0' && strlen(cur_path) < sizeof(cur_copy)) {
-        strcpy(cur_copy, cur_path);
-        char *p = cur_copy;
-        while (*p && ntoks < 6) {
-            while (*p == ' ') p++;
-            if (!*p) break;
-            toks[ntoks++] = p;
-            while (*p && *p != ' ') p++;
-            if (*p == ' ') *p++ = '\0';
-        }
-    }
-    if (ntoks < 8) toks[ntoks++] = subcmd;
-    for (int i = 0; i < n_rest && ntoks < 8; i++) {
-        toks[ntoks++] = rest[i];
-    }
-
-    int max_len = ntoks < 4 ? ntoks : 4;
-    for (int len = max_len; len >= 1; len--) {
-        char cand[300];
-        size_t clen = 0;
-        cand[0] = '\0';
-        int ok = 1;
-        for (int j = 0; j < len; j++) {
-            size_t tl = strlen(toks[j]);
-            if (clen + (j > 0 ? 1u : 0u) + tl >= sizeof(cand)) { ok = 0; break; }
-            if (j > 0) cand[clen++] = ' ';
-            memcpy(cand + clen, toks[j], tl);
-            clen += tl;
-            cand[clen] = '\0';
-        }
-        if (!ok) continue;
-        FrdcSlice repl;
-        if (frdc_pack_repl(pack, cand, clen, &repl) == 0 && repl.len > 0) {
-            /* UTF-8 em-dash: " — use `<new>`" */
-            buf_append_str(out, " \xe2\x80\x94 use `");
-            buf_append_mem(out, repl.ptr, repl.len);
-            buf_append_ch(out, '`');
-            return;
-        }
-    }
-
-    char sugg[128];
-    if (find_nearest_subcmd(pack, cur_path, subcmd, sugg, sizeof(sugg))) {
-        buf_append_str(out, " \xe2\x80\x94 did you mean '");
-        buf_append_str(out, sugg);
-        buf_append_str(out, "'?");
-    }
-}
-
-/* ── Tier 1, Tier 2, Tier 3 & Tier 4 Fast-Path Handlers ────────────────── */
-
-static int handle_help_key(const FrdcPack *pack, const char *path, size_t path_len, int use_color) {
-    /* Narrow interactive TTY (< 100 cols): fail open to frdc-core so _help_width wraps (#352). */
-    if (frdc_stdout_is_tty()) {
-        int cols = frdc_stdout_tty_cols();
-        if (cols > 0 && cols < 100) return -1;
-    }
-    char key[300];
-    if (path_len + 3 > sizeof(key)) return -1;
-    key[0] = 'H';
-    key[1] = ':';
-    if (path_len > 0) memcpy(key + 2, path, path_len);
-    key[2 + path_len] = '\0';
-
-    uint8_t *buf = NULL;
-    size_t len = 0;
-    if (frdc_pack_read_entry(pack, key, 2 + path_len, &buf, &len) != 0) return -1;
-    frdc_emit_help_bytes(buf, len, use_color);
-    free(buf);
-    return 0;
-}
-
-/* Returns: 0 = handled (exit 0), 2 = handled fast-fail (exit 2), -1 = fail open */
-static int handle_schema_cmd(const FrdcPack *pack, int orig_argc, char **orig_argv,
-                             char **args, int nargs, int use_color,
-                             int quiet, int stderr_use_color, int wants_json,
-                             int has_seed, int64_t seed_val, uint64_t t0_ns) {
-    if (wants_help_in(args, 0, nargs)) {
-        return handle_help_key(pack, "schema", 6, use_color);
-    }
-
-    int docs = 0;
-    const char *format = "json";
-    const char *path_parts[8];
-    int n_parts = 0;
-
-    int i = 0;
-    while (i < nargs) {
-        const char *tok = args[i];
-        if (strcmp(tok, "--docs") == 0) {
-            docs = 1;
-            i++;
-        } else if (strcmp(tok, "--format") == 0 || strcmp(tok, "-f") == 0) {
-            if (i + 1 >= nargs || !looks_like_value(args[i + 1])) return -1;
-            format = args[i + 1];
-            i += 2;
-        } else if (strncmp(tok, "--format=", 9) == 0) {
-            format = tok + 9;
-            i++;
-        } else if (strncmp(tok, "-f=", 3) == 0) {
-            format = tok + 3;
-            i++;
-        } else if (strcmp(tok, "--output") == 0 || strcmp(tok, "-o") == 0 ||
-                   strncmp(tok, "--output=", 9) == 0 || strncmp(tok, "-o=", 3) == 0) {
-            /* Delegate -o to frdc-core so path confinement & status prose stay single-sourced */
-            return -1;
-        } else if (tok[0] == '-') {
-            /* Unknown option -> fail open to frdc-core */
-            return -1;
-        } else {
-            if (n_parts >= 8) return -1;
-            path_parts[n_parts++] = tok;
-            i++;
-        }
-    }
-
-    if (strcmp(format, "json") != 0) return -1;
-
-    /* Walk path_parts replicating _resolve_schema_path() in src/commands/schema.jl */
-    char cur[256];
-    size_t clen = 0;
-    cur[0] = '\0';
-    for (int p = 0; p < n_parts; p++) {
-        char seg_buf[128];
-        const char *seg = resolve_seg(pack, cur, clen, path_parts[p], seg_buf, sizeof(seg_buf), NULL);
-        char cand[256];
-        int n = clen == 0
-            ? snprintf(cand, sizeof(cand), "%s", seg)
-            : snprintf(cand, sizeof(cand), "%s %s", cur, seg);
-        if (n <= 0 || (size_t)n >= sizeof(cand)) return -1;
-
-        uint32_t fl = 0;
-        if (frdc_pack_node(pack, cand, (size_t)n, &fl) != 0) {
-            /* Tier 4 fast-fail: unknown schema path */
-            FrdcBuf msg;
-            buf_init(&msg);
-            build_unknown_cmd_msg(pack, cur, path_parts[p],
-                                  path_parts + p + 1, n_parts - p - 1, &msg);
-            FrdcBuf emsg;
-            buf_init(&emsg);
-            buf_append_str(&emsg, "usage/unknown-command: ");
-            buf_append_mem(&emsg, msg.data, msg.len);
-            if (!emsg.oom) emit_stderr_error(emsg.data, quiet, stderr_use_color);
-            if (wants_json && !msg.oom) {
-                emit_error_envelope(pack, orig_argc, orig_argv,
-                                    "usage/unknown-command", msg.data, NULL,
-                                    2, has_seed, seed_val, t0_ns);
-            }
-            buf_free(&emsg);
-            buf_free(&msg);
-            return 2;
-        }
-        memcpy(cur, cand, (size_t)n + 1);
-        clen = (size_t)n;
-        if ((fl & FRDC_NODE_IS_LEAF) && p + 1 < n_parts) {
-            /* Extra tokens after a leaf (uses canonical segment name matching _resolve_schema_path) */
-            FrdcBuf msg;
-            buf_init(&msg);
-            buf_append_str(&msg, "schema: '");
-            buf_append_str(&msg, seg);
-            buf_append_str(&msg, "' is a leaf; extra path ");
-            for (int q = p + 1; q < n_parts; q++) {
-                if (q > p + 1) buf_append_ch(&msg, ' ');
-                buf_append_str(&msg, path_parts[q]);
-            }
-            FrdcBuf emsg;
-            buf_init(&emsg);
-            buf_append_str(&emsg, "usage/unknown-command: ");
-            buf_append_mem(&emsg, msg.data, msg.len);
-            if (!emsg.oom) emit_stderr_error(emsg.data, quiet, stderr_use_color);
-            if (wants_json && !msg.oom) {
-                emit_error_envelope(pack, orig_argc, orig_argv,
-                                    "usage/unknown-command", msg.data, NULL,
-                                    2, has_seed, seed_val, t0_ns);
-            }
-            buf_free(&emsg);
-            buf_free(&msg);
-            return 2;
-        }
-    }
-
-    char key[300];
-    key[0] = 'S';
-    key[1] = ':';
-    if (clen > 0) memcpy(key + 2, cur, clen);
-    key[2 + clen] = '\0';
-
-    uint8_t *raw = NULL;
-    size_t rlen = 0;
-    if (frdc_pack_read_entry(pack, key, 2 + clen, &raw, &rlen) != 0) return -1;
-
-    if (!docs) {
-        frdc_write_all_stdout(raw, rlen);
-        const uint8_t nl = '\n';
-        frdc_write_all_stdout(&nl, 1);
-        free(raw);
+static int parse_bool_str_local(const char *raw, int *out) {
+    char low[16];
+    str_trim_lower(raw ? raw : "", low, sizeof(low));
+    if (strcmp(low, "true") == 0 || strcmp(low, "1") == 0 || strcmp(low, "yes") == 0) {
+        *out = 1;
         return 0;
     }
-
-    if (rlen < 2 || raw[rlen - 1] != '}') {
-        free(raw);
-        return -1;
-    }
-    FrdcSlice guide;
-    if (frdc_pack_meta(pack, "agent_guide_json_escaped", &guide) != 0) {
-        free(raw);
-        return -1;
-    }
-    frdc_write_all_stdout(raw, rlen - 1);
-    const char *mid = ",\"docs\":";
-    frdc_write_all_stdout((const uint8_t *)mid, strlen(mid));
-    frdc_write_all_stdout(guide.ptr, guide.len);
-    const char *tail = "}\n";
-    frdc_write_all_stdout((const uint8_t *)tail, 2);
-    free(raw);
-    return 0;
-}
-
-static int handle_completions_cmd(const FrdcPack *pack, const char *shell,
-                                  int leaf_argc, int force_json) {
-    if (leaf_argc != 0 || force_json) return -1;
-    char key[32];
-    int n = snprintf(key, sizeof(key), "C:%s", shell);
-    if (n <= 0 || (size_t)n >= sizeof(key)) return -1;
-    uint8_t *buf = NULL;
-    size_t len = 0;
-    if (frdc_pack_read_entry(pack, key, (size_t)n, &buf, &len) != 0) return -1;
-    frdc_write_all_stdout(buf, len);
-    free(buf);
-    return 0;
-}
-
-/* Tier 3: Static offline catalogs (`data list` and `io sources`) */
-static int handle_catalog_cmd(const FrdcPack *pack, const char *tag, const char *cmd_label,
-                              int orig_argc, char **orig_argv,
-                              char **leaf_args, int leaf_argc,
-                              int compact, int has_seed, int64_t seed_val,
-                              uint64_t t0_ns) {
-    const char *format = "table";
-    int i = 0;
-    while (i < leaf_argc) {
-        const char *tok = leaf_args[i];
-        if (strcmp(tok, "--format") == 0 || strcmp(tok, "-f") == 0) {
-            if (i + 1 >= leaf_argc) return -1;
-            format = leaf_args[i + 1];
-            i += 2;
-        } else if (strncmp(tok, "--format=", 9) == 0) {
-            format = tok + 9;
-            i++;
-        } else if (strncmp(tok, "-f=", 3) == 0) {
-            format = tok + 3;
-            i++;
-        } else {
-            /* -o/--output, unknown options, or positionals -> fail open */
-            return -1;
-        }
-    }
-
-    if (strcmp(format, "table") == 0) {
-        if (compact && frdc_stdout_is_tty()) return -1;
-        char key[64];
-        int n = snprintf(key, sizeof(key), "D:%s:table", tag);
-        if (n <= 0 || (size_t)n >= sizeof(key)) return -1;
-        uint8_t *buf = NULL;
-        size_t len = 0;
-        if (frdc_pack_read_entry(pack, key, (size_t)n, &buf, &len) != 0) return -1;
-        frdc_write_all_stdout(buf, len);
-        free(buf);
+    if (strcmp(low, "false") == 0 || strcmp(low, "0") == 0 || strcmp(low, "no") == 0) {
+        *out = 0;
         return 0;
     }
-
-    if (strcmp(format, "csv") == 0) {
-        char key[64];
-        int n = snprintf(key, sizeof(key), "D:%s:csv", tag);
-        if (n <= 0 || (size_t)n >= sizeof(key)) return -1;
-        uint8_t *buf = NULL;
-        size_t len = 0;
-        if (frdc_pack_read_entry(pack, key, (size_t)n, &buf, &len) != 0) return -1;
-        frdc_write_all_stdout(buf, len);
-        free(buf);
-        return 0;
-    }
-
-    if (strcmp(format, "json") == 0) {
-        char key[64];
-        int n = snprintf(key, sizeof(key), "D:%s:json_data", tag);
-        if (n <= 0 || (size_t)n >= sizeof(key)) return -1;
-        uint8_t *data_json = NULL;
-        size_t data_len = 0;
-        if (frdc_pack_read_entry(pack, key, (size_t)n, &data_json, &data_len) != 0) return -1;
-
-        FrdcSlice cli_ver, jl_ver, mems_ver, deps_json, os_s, mach_s, git_sha;
-        if (frdc_pack_meta(pack, "cli_version", &cli_ver) != 0 ||
-            frdc_pack_meta(pack, "julia_version", &jl_ver) != 0 ||
-            frdc_pack_meta(pack, "mems_version", &mems_ver) != 0 ||
-            frdc_pack_meta(pack, "manifest_deps_json", &deps_json) != 0 ||
-            frdc_pack_meta(pack, "os", &os_s) != 0 ||
-            frdc_pack_meta(pack, "machine", &mach_s) != 0 ||
-            frdc_pack_meta(pack, "cli_git_sha", &git_sha) != 0) {
-            free(data_json);
-            return -1;
-        }
-
-        char ts[80];
-        format_utc_iso8601(ts);
-        uint64_t t1_ns = monotonic_ns();
-        double elapsed_ms = (t1_ns >= t0_ns) ? ((double)(t1_ns - t0_ns) / 1e6) : 0.0;
-        char seed_buf[64];
-        char ms_buf[64];
-        if (has_seed) {
-            snprintf(seed_buf, sizeof(seed_buf), "%" PRId64, seed_val);
-        } else {
-            strcpy(seed_buf, "null");
-        }
-        snprintf(ms_buf, sizeof(ms_buf), "%.6f", elapsed_ms);
-
-        FrdcBuf b;
-        buf_init(&b);
-        buf_append_str(&b, "{\"schema_version\":1,\"command\":");
-        buf_append_json_cstr(&b, cmd_label);
-        buf_append_str(&b, ",\"status\":\"ok\",\"meta\":{\"cli_version\":");
-        buf_append_json_str(&b, (const char *)cli_ver.ptr, cli_ver.len);
-        buf_append_str(&b, ",\"julia\":");
-        buf_append_json_str(&b, (const char *)jl_ver.ptr, jl_ver.len);
-        buf_append_str(&b, ",\"seed\":");
-        buf_append_str(&b, seed_buf);
-        buf_append_str(&b, ",\"argv\":");
-        buf_append_argv_array(&b, orig_argc, orig_argv);
-        buf_append_str(&b, ",\"mems_version\":");
-        buf_append_json_str(&b, (const char *)mems_ver.ptr, mems_ver.len);
-        buf_append_str(&b, ",\"manifest\":{\"seed\":");
-        buf_append_str(&b, seed_buf);
-        buf_append_str(&b, ",\"n_threads\":1,\"blas_threads\":1,\"julia_version\":");
-        buf_append_json_str(&b, (const char *)jl_ver.ptr, jl_ver.len);
-        buf_append_str(&b, ",\"package_version\":");
-        buf_append_json_str(&b, (const char *)mems_ver.ptr, mems_ver.len);
-        buf_append_str(&b, ",\"dependency_versions\":");
-        buf_append_mem(&b, deps_json.ptr, deps_json.len);
-        buf_append_str(&b, ",\"os\":");
-        buf_append_json_str(&b, (const char *)os_s.ptr, os_s.len);
-        buf_append_str(&b, ",\"machine\":");
-        buf_append_json_str(&b, (const char *)mach_s.ptr, mach_s.len);
-        buf_append_str(&b, ",\"timestamp\":");
-        buf_append_json_cstr(&b, ts);
-        buf_append_str(&b, ",\"git_sha\":");
-        buf_append_json_str(&b, (const char *)git_sha.ptr, git_sha.len);
-        buf_append_str(&b, ",\"git_dirty\":false,\"settings\":{}},\"elapsed_ms\":");
-        buf_append_str(&b, ms_buf);
-        buf_append_str(&b, "},\"data\":");
-        buf_append_mem(&b, data_json, data_len);
-        buf_append_str(&b, ",\"warnings\":[],\"artifacts\":[],\"error\":null}\n");
-
-        free(data_json);
-        if (b.oom) { buf_free(&b); return -1; }
-        frdc_write_all_stdout((const uint8_t *)b.data, b.len);
-        buf_free(&b);
-        return 0;
-    }
-
     return -1;
 }
 
-/* ── Main thin entry point ─────────────────────────────────────────────── */
-
-static int run_thin(int argc, char **argv) {
-    uint64_t t0_ns = monotonic_ns();
-    frdc_setup_console();
-
-    char exe_path[FRDC_PATH_MAX];
-    if (frdc_get_self_exe(exe_path, sizeof(exe_path)) != 0) {
-        if (argc > 0 && argv[0] && strlen(argv[0]) < sizeof(exe_path)) {
-            strcpy(exe_path, argv[0]);
-        } else {
-            return 1;
-        }
+static const char *split_flag_val(const char *tok, char *flag_buf, size_t flag_cap) {
+    const char *eq = strchr(tok, '=');
+    if (!eq) {
+        snprintf(flag_buf, flag_cap, "%s", tok);
+        return NULL;
     }
+    size_t flen = (size_t)(eq - tok);
+    if (flen >= flag_cap) flen = flag_cap - 1;
+    memcpy(flag_buf, tok, flen);
+    flag_buf[flen] = '\0';
+    return eq + 1;
+}
 
-    /* 1. Explicit bypass: FRDC_NO_FASTPATH=1 / FRIEDMAN_NO_FASTPATH=1 or --julia-args */
-    const char *no_fp = frdc_env_get("FRDC_NO_FASTPATH", "FRIEDMAN_NO_FASTPATH");
-    if (no_fp && strcmp(no_fp, "1") == 0) {
-        return frdc_exec_core(exe_path, argc, argv);
-    }
-    for (int i = 1; i < argc; i++) {
-        if (strcmp(argv[i], "--julia-args") == 0) {
-            return frdc_exec_core(exe_path, argc, argv);
-        }
-    }
+/* Fast-path `schema` subcommand handler.
+ * Returns >= 0 (process exit code) if handled locally, or -1 to fall back to engine. */
+static int handle_schema_cli(
+    const frdc_pack_t *pack,
+    int argc,
+    char **argv,
+    int cmd_idx,
+    double t0)
+{
+    const char *pillar = NULL;
+    const char *op = NULL;
+    const char *search = NULL;
+    const char *pillars_raw = NULL;
+    int limit = 15;
+    char pos_buf[256];
+    pos_buf[0] = '\0';
+    int pos_count = 0;
 
-    /* 2. Locate and validate FRDCACHE v1 pack (fail open on any error) */
-    char pack_path[FRDC_PATH_MAX];
-    if (resolve_pack_path(exe_path, pack_path, sizeof(pack_path)) != 0) {
-        return frdc_exec_core(exe_path, argc, argv);
-    }
-    FrdcPack pack;
-    if (frdc_pack_load(&pack, pack_path) != 0) {
-        return frdc_exec_core(exe_path, argc, argv);
-    }
-
-#ifndef _WIN32
-    /* Dev-mode staleness check: when pack embeds a non-zero source_stamp (dev builds),
-       fall back to frdc-core/julia whenever src/ or Project.toml is newer. */
-    if (pack.source_stamp > 0) {
-        FrdcSlice sroot;
-        char core_tmp[FRDC_PATH_MAX];
-        int is_dev = 0;
-        const char *check_root = NULL;
-        if (frdc_pack_meta(&pack, "source_root", &sroot) == 0 && sroot.len > 0) {
-            check_root = (const char *)sroot.ptr;
-        } else if (frdc_resolve_core_path(exe_path, core_tmp, sizeof(core_tmp), &is_dev) == 0 && is_dev) {
-            check_root = core_tmp;
-        }
-        if (check_root && dev_pack_is_stale(check_root, pack.source_stamp)) {
-            frdc_pack_free(&pack);
-            return frdc_exec_core(exe_path, argc, argv);
-        }
-    }
-#endif
-
-    int env_no_color = (getenv("NO_COLOR") != NULL) ? 1 : 0;
-
-    /* 3. Handle argv[1] == "repl" BEFORE global-flag scanning (matches run_cli:230) */
-    if (argc >= 2 && strcmp(argv[1], "repl") == 0) {
-        if (wants_help_in(argv, 2, argc)) {
-            int use_color = frdc_stdout_is_tty() && !env_no_color;
-            int rc = handle_help_key(&pack, "repl", 4, use_color);
-            frdc_pack_free(&pack);
-            if (rc == 0) return 0;
-            return frdc_exec_core(exe_path, argc, argv);
-        }
-        if (argc > 2) {
-            /* Tier 4 fast-fail: repl takes no positional arguments */
-            FrdcBuf msg;
-            buf_init(&msg);
-            buf_append_str(&msg, "frdc repl takes no positional arguments (got '");
-            buf_append_str(&msg, argv[2]);
-            buf_append_str(&msg, "'); run 'frdc repl --help'");
-            if (!msg.oom) emit_stderr_error(msg.data, 0, frdc_stderr_is_tty() && !env_no_color);
-            buf_free(&msg);
-            frdc_pack_free(&pack);
-            return 2;
-        }
-        frdc_pack_free(&pack);
-        return frdc_exec_core(exe_path, argc, argv);
-    }
-
-    /* 4. Replicate _probe_target_command() + _extract_global_flags!() */
-    int dd = argc;
-    for (int i = 1; i < argc; i++) {
-        if (strcmp(argv[i], "--") == 0) { dd = i; break; }
-    }
-    int stop_idx = dd;
-    int wants_json = argv_wants_json(argc, argv, stop_idx);
-
-    ProbeResult probe;
-    probe_target_command(&pack, argc, argv, stop_idx, &probe);
-
-    int leaf_owns_seed    = probe.has_leaf && ((probe.leaf_flags & FRDC_NODE_OWNS_SEED) != 0);
-    int leaf_owns_q       = probe.has_leaf && ((probe.leaf_flags & FRDC_NODE_OWNS_SHORT_Q) != 0);
-    int leaf_owns_compact = probe.has_leaf && ((probe.leaf_flags & FRDC_NODE_OWNS_COMPACT) != 0);
-    int leaf_has_format   = probe.has_leaf ? ((probe.leaf_flags & FRDC_NODE_HAS_FORMAT_OPT) != 0) : 1;
-    int leaf_is_serve       = (strcmp(probe.cmd_path, "serve") == 0);
-    int leaf_is_completions = (strncmp(probe.cmd_path, "completions", 11) == 0 &&
-                               (probe.cmd_path[11] == '\0' || probe.cmd_path[11] == ' '));
-    int leaf_is_schema      = (strcmp(probe.cmd_path, "schema") == 0);
-
-    int quiet = 0;
-    int no_color = env_no_color;
-    int compact = 0;
-    int force_json = 0;
-    int explicit_digits = 0;
-    int explicit_threads = 0;
-    int threads_val = 1;
-    int has_seed = 0;
-    int64_t seed_val = 0;
-
-    char **rem = (char **)malloc(((size_t)argc + 4u) * sizeof(char *));
-    if (!rem) {
-        frdc_pack_free(&pack);
-        return frdc_exec_core(exe_path, argc, argv);
-    }
-    int rem_n = 0;
-    int i = 1;
-    while (i < stop_idx) {
+    for (int i = cmd_idx + 1; i < argc; i++) {
         const char *tok = argv[i];
-        int is_leading = (i < probe.first_cmd_idx);
-        if (strcmp(tok, "--quiet") == 0) {
-            quiet = 1;
-            i++;
-        } else if (strcmp(tok, "-q") == 0 && (is_leading || !leaf_owns_q)) {
-            quiet = 1;
-            i++;
-        } else if (strcmp(tok, "--no-color") == 0) {
-            no_color = 1;
-            i++;
-        } else if (strcmp(tok, "--compact") == 0 && (is_leading || !leaf_owns_compact)) {
-            compact = 1;
-            i++;
-        } else if (strcmp(tok, "--json") == 0 || strcmp(tok, "-J") == 0) {
-            force_json = 1;
-            i++;
-        } else if (strcmp(tok, "--threads") == 0) {
-            if (i + 1 >= stop_idx || parse_threads_val(argv[i + 1], &threads_val) != 0) {
-                free(rem);
-                frdc_pack_free(&pack);
-                return frdc_exec_core(exe_path, argc, argv);
-            }
-            explicit_threads = 1;
-            i += 2;
-        } else if (strncmp(tok, "--threads=", 10) == 0) {
-            if (parse_threads_val(tok + 10, &threads_val) != 0) {
-                free(rem);
-                frdc_pack_free(&pack);
-                return frdc_exec_core(exe_path, argc, argv);
-            }
-            explicit_threads = 1;
-            i++;
-        } else if (strcmp(tok, "--digits") == 0) {
-            if (i + 1 >= stop_idx || parse_display_digits(argv[i + 1]) != 0) {
-                free(rem);
-                frdc_pack_free(&pack);
-                return frdc_exec_core(exe_path, argc, argv);
-            }
-            explicit_digits = 1;
-            i += 2;
-        } else if (strncmp(tok, "--digits=", 9) == 0) {
-            if (parse_display_digits(tok + 9) != 0) {
-                free(rem);
-                frdc_pack_free(&pack);
-                return frdc_exec_core(exe_path, argc, argv);
-            }
-            explicit_digits = 1;
-            i++;
-        } else if (strcmp(tok, "--seed") == 0) {
-            if (i + 1 >= stop_idx || parse_strict_i64(argv[i + 1], &seed_val) != 0) {
-                free(rem);
-                frdc_pack_free(&pack);
-                return frdc_exec_core(exe_path, argc, argv);
-            }
-            has_seed = 1;
-            if (!is_leading && leaf_owns_seed) {
-                rem[rem_n++] = argv[i];
-                rem[rem_n++] = argv[i + 1];
-            }
-            i += 2;
-        } else if (strncmp(tok, "--seed=", 7) == 0) {
-            if (parse_strict_i64(tok + 7, &seed_val) != 0) {
-                free(rem);
-                frdc_pack_free(&pack);
-                return frdc_exec_core(exe_path, argc, argv);
-            }
-            has_seed = 1;
-            if (!is_leading && leaf_owns_seed) {
-                rem[rem_n++] = argv[i];
-            }
-            i++;
-        } else {
-            rem[rem_n++] = argv[i];
-            i++;
-        }
-    }
-    int rem_dd = rem_n;
-    if (dd < argc) {
-        for (int j = dd; j < argc; j++) rem[rem_n++] = argv[j];
-    }
+        if (!tok) continue;
 
-    if (!explicit_threads) {
-        const char *env_thr = getenv("FRDC_THREADS");
-        if (env_thr) {
-            const char *p = env_thr;
-            while (*p == ' ' || *p == '\t' || *p == '\n' || *p == '\r') p++;
-            if (*p != '\0' && parse_threads_val(env_thr, &threads_val) != 0) {
-                free(rem);
-                frdc_pack_free(&pack);
-                return frdc_exec_core(exe_path, argc, argv);
+        if (strncmp(tok, "--", 2) != 0) {
+            if (pos_count >= 3) return -1;
+            if (pos_count > 0) {
+                size_t cur_len = strlen(pos_buf);
+                snprintf(pos_buf + cur_len, sizeof(pos_buf) - cur_len, ".%s", tok);
+            } else {
+                snprintf(pos_buf, sizeof(pos_buf), "%s", tok);
             }
-        } else {
-            const char *env_jl = getenv("JULIA_NUM_THREADS");
-            if (env_jl && env_jl[0] != '\0') {
-                int tmp_t = 1;
-                if (parse_threads_val(env_jl, &tmp_t) == 0) {
-                    threads_val = tmp_t;
+            pos_count++;
+            continue;
+        }
+
+        char flag[64];
+        const char *inline_val = split_flag_val(tok, flag, sizeof(flag));
+
+        if (strcmp(flag, "--help") == 0) {
+            op = "schema";
+            continue;
+        }
+        if (strcmp(flag, "--no-daemon") == 0) {
+            continue;
+        }
+        if (strcmp(flag, "--format") == 0) {
+            const char *val = inline_val;
+            if (!val) {
+                if (i + 1 >= argc || strncmp(argv[i + 1], "--", 2) == 0) {
+                    frdc_emit_error_envelope(
+                        pack, "schema", "usage/missing-value", 2, 1,
+                        "Flag '--format' requires a value.", "--format", NULL, NULL,
+                        "Provide a value after --format.", frdc_monotonic_ms() - t0);
+                    return 2;
                 }
+                val = argv[++i];
             }
+            char fl[32];
+            str_trim_lower(val, fl, sizeof(fl));
+            if (strcmp(fl, "json") != 0) {
+                return -1; /* Let Julia render non-JSON formats */
+            }
+            continue;
         }
-    }
-
-    if (!explicit_digits) {
-        const char *env_dig = getenv("FRDC_DIGITS");
-        if (env_dig) {
-            const char *p = env_dig;
-            while (*p == ' ' || *p == '\t' || *p == '\n' || *p == '\r') p++;
-            if (*p != '\0' && parse_display_digits(env_dig) != 0) {
-                free(rem);
-                frdc_pack_free(&pack);
-                return frdc_exec_core(exe_path, argc, argv);
-            }
+        if (strcmp(flag, "--params") == 0) {
+            return -1; /* Delegate --params JSON merging to engine */
         }
-    }
 
-    if (force_json) {
-        const char *efmt = explicit_format_in(rem, rem_dd);
-        if (efmt != NULL) {
-            if (!streq_ci(efmt, "json")) {
-                free(rem);
-                frdc_pack_free(&pack);
-                return frdc_exec_core(exe_path, argc, argv);
-            }
-        } else if (leaf_is_serve) {
-            free(rem);
-            frdc_pack_free(&pack);
-            return frdc_exec_core(exe_path, argc, argv);
-        } else if (leaf_is_completions || leaf_is_schema) {
-            /* handled natively */
-        } else if (leaf_has_format) {
-            /* Insert --format json before -- */
-            for (int j = rem_n - 1; j >= rem_dd; j--) rem[j + 2] = rem[j];
-            rem[rem_dd]     = (char *)"--format";
-            rem[rem_dd + 1] = (char *)"json";
-            rem_n += 2;
-            rem_dd += 2;
-        }
-    }
-
-    int use_color = frdc_stdout_is_tty() && !no_color;
-    int stderr_use_color = frdc_stderr_is_tty() && !no_color;
-
-    /* 5. Tier 1: Leading-only --version/-V, --warranty, --conditions */
-    if (rem_n >= 1) {
-        if (strcmp(rem[0], "--version") == 0 || strcmp(rem[0], "-V") == 0) {
-            FrdcSlice v;
-            if (frdc_pack_meta(&pack, "version_line", &v) == 0) {
-                frdc_write_all_stdout(v.ptr, v.len);
-                free(rem);
-                frdc_pack_free(&pack);
-                return 0;
-            }
-        } else if (strcmp(rem[0], "--warranty") == 0) {
-            FrdcSlice w;
-            if (frdc_pack_meta(&pack, "warranty_text", &w) == 0) {
-                frdc_write_all_stdout(w.ptr, w.len);
-                free(rem);
-                frdc_pack_free(&pack);
-                return 0;
-            }
-        } else if (strcmp(rem[0], "--conditions") == 0) {
-            FrdcSlice c;
-            if (frdc_pack_meta(&pack, "conditions_text", &c) == 0) {
-                frdc_write_all_stdout(c.ptr, c.len);
-                free(rem);
-                frdc_pack_free(&pack);
-                return 0;
-            }
-        }
-    }
-
-    /* 6. Tier 1: Root Entry help */
-    if (rem_n == 0 || strcmp(rem[0], "--help") == 0 || strcmp(rem[0], "-h") == 0) {
-        int rc = handle_help_key(&pack, "", 0, use_color);
-        free(rem);
-        frdc_pack_free(&pack);
-        if (rc == 0) return 0;
-        return frdc_exec_core(exe_path, argc, argv);
-    }
-
-    /* 7. Tier 2 & 4: Dedicated schema dispatcher (resolve root alias first — Landmine L5) */
-    {
-        char top_buf[128];
-        const char *top_canon = resolve_seg(&pack, "", 0, rem[0], top_buf, sizeof(top_buf), NULL);
-        if (strcmp(top_canon, "schema") == 0) {
-            int rc = handle_schema_cmd(&pack, argc, argv, rem + 1, rem_n - 1,
-                                       use_color, quiet, stderr_use_color,
-                                       wants_json, has_seed, seed_val, t0_ns);
-            free(rem);
-            frdc_pack_free(&pack);
-            if (rc >= 0) return rc;
-            return frdc_exec_core(exe_path, argc, argv);
-        }
-    }
-
-    /* 8. Walk NodeCommand / LeafCommand tree (resolving FRDCACHE v2 aliases per segment) */
-    char cur_path[256];
-    size_t cur_len = 0;
-    cur_path[0] = '\0';
-
-    for (int k = 0; k < rem_n; k++) {
-        char seg_buf[128];
-        const char *seg = resolve_seg(&pack, cur_path, cur_len, rem[k], seg_buf, sizeof(seg_buf), NULL);
-        char cand[256];
-        int n = cur_len == 0
-            ? snprintf(cand, sizeof(cand), "%s", seg)
-            : snprintf(cand, sizeof(cand), "%s %s", cur_path, seg);
-        if (n <= 0 || (size_t)n >= sizeof(cand)) break;
-
-        uint32_t fl = 0;
-        if (frdc_pack_node(&pack, cand, (size_t)n, &fl) != 0) {
-            if (cur_len == 0 && strcmp(rem[k], "repl") == 0) {
-                /* Interactive REPL (and `--quiet repl --help`) lives in frdc-core. */
-                break;
-            }
-            if (strcmp(rem[k], "--help") == 0 || strcmp(rem[k], "-h") == 0) {
-                if (cur_len > 0) {
-                    int rc = handle_help_key(&pack, cur_path, cur_len, use_color);
-                    free(rem);
-                    frdc_pack_free(&pack);
-                    if (rc == 0) return 0;
-                    return frdc_exec_core(exe_path, argc, argv);
+        if (strcmp(flag, "--pillar") == 0 ||
+            strcmp(flag, "--op") == 0 ||
+            strcmp(flag, "--search") == 0 ||
+            strcmp(flag, "--pillars") == 0 ||
+            strcmp(flag, "--limit") == 0) {
+            const char *val = inline_val;
+            if (!val) {
+                if (i + 1 >= argc || strncmp(argv[i + 1], "--", 2) == 0) {
+                    char msg[160];
+                    char hint[160];
+                    snprintf(msg, sizeof(msg), "Flag '%s' requires a value.", flag);
+                    snprintf(hint, sizeof(hint), "Provide a value after %s.", flag);
+                    frdc_emit_error_envelope(
+                        pack, "schema", "usage/missing-value", 2, 1,
+                        msg, flag, NULL, NULL, hint, frdc_monotonic_ms() - t0);
+                    return 2;
                 }
-                break;
+                val = argv[++i];
             }
-            /* Tier 4 fast-fail: unknown command with longest-prefix _PATH_REPLACEMENTS / did-you-mean */
-            FrdcBuf msg;
-            buf_init(&msg);
-            build_unknown_cmd_msg(&pack, cur_path, rem[k],
-                                  (const char *const *)(rem + k + 1), rem_n - k - 1, &msg);
-            if (!msg.oom) {
-                emit_stderr_error(msg.data, quiet, stderr_use_color);
-                if (wants_json) {
-                    emit_error_envelope(&pack, argc, argv, "usage/unknown-command",
-                                        msg.data, NULL, 2, has_seed, seed_val, t0_ns);
+
+            if (strcmp(flag, "--pillar") == 0) {
+                pillar = val;
+            } else if (strcmp(flag, "--op") == 0) {
+                op = val;
+            } else if (strcmp(flag, "--search") == 0) {
+                search = val;
+            } else if (strcmp(flag, "--pillars") == 0) {
+                pillars_raw = val;
+            } else if (strcmp(flag, "--limit") == 0) {
+                char *endp = NULL;
+                long lv = strtol(val, &endp, 10);
+                if (!endp || *endp != '\0') {
+                    char msg[160];
+                    snprintf(msg, sizeof(msg), "Invalid integer value '%s' for '--limit'.", val);
+                    frdc_emit_error_envelope(
+                        pack, "schema", "usage/invalid-type", 2, 1,
+                        msg, "limit", "int", val, "Pass an integer for --limit.",
+                        frdc_monotonic_ms() - t0);
+                    return 2;
                 }
-            }
-            buf_free(&msg);
-            free(rem);
-            frdc_pack_free(&pack);
-            return 2;
-        }
-
-        memcpy(cur_path, cand, (size_t)n + 1);
-        cur_len = (size_t)n;
-
-        if (!(fl & FRDC_NODE_IS_LEAF)) {
-            /* NodeCommand with no further tokens -> print node help */
-            if (k == rem_n - 1) {
-                int rc = handle_help_key(&pack, cur_path, cur_len, use_color);
-                free(rem);
-                frdc_pack_free(&pack);
-                if (rc == 0) return 0;
-                return frdc_exec_core(exe_path, argc, argv);
+                limit = (int)lv;
             }
             continue;
         }
 
-        /* Matched LeafCommand */
-        int leaf_start = k + 1;
-        int leaf_argc = rem_n - leaf_start;
+        /* Unknown or global slicing flag: let Julia engine handle */
+        return -1;
+    }
 
-        /* Leaf help: --help / -h anywhere in leaf args, or empty args with required arg */
-        if (wants_help_in(rem, leaf_start, rem_n) ||
-            (leaf_argc == 0 && (fl & FRDC_NODE_HAS_REQUIRED_ARG))) {
-            int rc = handle_help_key(&pack, cur_path, cur_len, use_color);
-            free(rem);
-            frdc_pack_free(&pack);
-            if (rc == 0) return 0;
-            return frdc_exec_core(exe_path, argc, argv);
-        }
-
-        /* Tier 2: completions bash|zsh|fish */
-        if (strcmp(cur_path, "completions bash") == 0) {
-            int rc = handle_completions_cmd(&pack, "bash", leaf_argc, force_json);
-            if (rc == 0) { free(rem); frdc_pack_free(&pack); return 0; }
-        } else if (strcmp(cur_path, "completions zsh") == 0) {
-            int rc = handle_completions_cmd(&pack, "zsh", leaf_argc, force_json);
-            if (rc == 0) { free(rem); frdc_pack_free(&pack); return 0; }
-        } else if (strcmp(cur_path, "completions fish") == 0) {
-            int rc = handle_completions_cmd(&pack, "fish", leaf_argc, force_json);
-            if (rc == 0) { free(rem); frdc_pack_free(&pack); return 0; }
-        }
-
-        /* Tier 3: static offline catalogs (data list & io sources) */
-        if (strcmp(cur_path, "data list") == 0) {
-            if (explicit_threads && threads_val > 1) break;
-            int rc = handle_catalog_cmd(&pack, "data_list", "frdc data list",
-                                        argc, argv, rem + leaf_start, leaf_argc,
-                                        compact, has_seed, seed_val, t0_ns);
-            if (rc == 0) { free(rem); frdc_pack_free(&pack); return 0; }
-        } else if (strcmp(cur_path, "io sources") == 0) {
-            if (explicit_threads && threads_val > 1) break;
-            int rc = handle_catalog_cmd(&pack, "io_sources", "frdc io sources",
-                                        argc, argv, rem + leaf_start, leaf_argc,
-                                        compact, has_seed, seed_val, t0_ns);
-            if (rc == 0) { free(rem); frdc_pack_free(&pack); return 0; }
-        }
-
-        /* Tier 4: bare `serve` missing --mcp (and #299 lazy MCP proxy hook) */
-        if (strcmp(cur_path, "serve") == 0) {
-            /* #343: global --seed on serve is rejected by frdc-core with usage/invalid (exit 2);
-               fail open so stderr, hint, and --json error envelope match byte-for-byte. */
-            if (has_seed) {
-                break;
+    if (pos_count > 0 && !pillar && !op && !search) {
+        if (pos_count == 1) {
+            char low[64];
+            str_trim_lower(pos_buf, low, sizeof(low));
+            if (frdc_pillar_bit(low) != 0U && pack_find_op(pack, low) == NULL) {
+                pillar = pos_buf;
+            } else {
+                op = pos_buf;
             }
-            if (leaf_argc == 0 && !force_json) {
-                const char *msg  = "serve requires --mcp (the only supported mode)";
-                const char *hint = "frdc serve --mcp speaks JSON-RPC 2.0 / Model Context Protocol on stdio";
-                const char *emsg = "usage/missing: serve requires --mcp (the only supported mode) "
-                                   "(hint: frdc serve --mcp speaks JSON-RPC 2.0 / Model Context Protocol on stdio)";
-                emit_stderr_error(emsg, quiet, stderr_use_color);
-                if (wants_json) {
-                    emit_error_envelope(&pack, argc, argv, "usage/missing",
-                                        msg, hint, 2, has_seed, seed_val, t0_ns);
+        } else {
+            op = pos_buf;
+        }
+    }
+
+    uint16_t mask = FRDC_PILLAR_ALL_MASK;
+    if (pillars_raw && pillars_raw[0] != '\0') {
+        char perr[256];
+        if (frdc_parse_pillar_mask(pillars_raw, &mask, perr, sizeof(perr)) != 0) {
+            frdc_emit_error_envelope(
+                pack, "schema", "usage/invalid-pillar", 2, 1,
+                perr, "pillars",
+                "core, math, data, timeseries, multivariate, regression, teststat, structural, io, reporting, plotting",
+                pillars_raw,
+                "Pass --pillars all or a comma-separated list of valid pillar names.",
+                frdc_monotonic_ms() - t0);
+            return 2;
+        }
+    }
+
+    yyjson_mut_doc *doc = yyjson_mut_doc_new(NULL);
+    if (!doc) return 1;
+
+    char err_code[64], err_msg[256], err_hint[256];
+    err_code[0] = '\0';
+    err_msg[0] = '\0';
+    err_hint[0] = '\0';
+
+    yyjson_mut_val *res = frdc_build_schema_json(
+        doc, pack, mask, pillar, op, search, limit,
+        err_code, sizeof(err_code),
+        err_msg, sizeof(err_msg),
+        err_hint, sizeof(err_hint));
+
+    if (!res) {
+        yyjson_mut_doc_free(doc);
+        frdc_emit_error_envelope(
+            pack, "schema",
+            err_code[0] ? err_code : "usage/invalid-schema",
+            2,
+            strcmp(err_code, "usage/pillar-denied") != 0,
+            err_msg[0] ? err_msg : "Schema discovery failed.",
+            op ? "op" : (pillar ? "pillar" : NULL),
+            NULL,
+            op ? op : (pillar ? pillar : NULL),
+            err_hint[0] ? err_hint : NULL,
+            frdc_monotonic_ms() - t0);
+        return 2;
+    }
+
+    yyjson_mut_doc_set_root(doc, res);
+    write_mut_doc_stdout(doc);
+    yyjson_mut_doc_free(doc);
+    return 0;
+}
+
+/* Fast-path `serve --mcp` subcommand handler. */
+static int handle_serve_cli(
+    const frdc_pack_t *pack,
+    const char *engine_path,
+    int argc,
+    char **argv,
+    int cmd_idx,
+    int leading_no_daemon,
+    double t0)
+{
+    int mcp_enabled = 1;
+    int mode = FRDC_MCP_MODE_ALL;
+    const char *pillars_raw = "all";
+    int no_daemon = leading_no_daemon;
+
+    char ops_buf[4096];
+    ops_buf[0] = '\0';
+
+    for (int i = cmd_idx + 1; i < argc; i++) {
+        const char *tok = argv[i];
+        if (!tok) continue;
+        if (strncmp(tok, "--", 2) != 0) {
+            return -1;
+        }
+
+        char flag[64];
+        const char *inline_val = split_flag_val(tok, flag, sizeof(flag));
+
+        if (strcmp(flag, "--help") == 0) {
+            yyjson_mut_doc *doc = yyjson_mut_doc_new(NULL);
+            if (!doc) return 1;
+            char ec[64], em[256], eh[256];
+            yyjson_mut_val *res = frdc_build_schema_json(
+                doc, pack, FRDC_PILLAR_ALL_MASK, NULL, "serve", NULL, 15,
+                ec, sizeof(ec), em, sizeof(em), eh, sizeof(eh));
+            if (res) {
+                yyjson_mut_doc_set_root(doc, res);
+                write_mut_doc_stdout(doc);
+            }
+            yyjson_mut_doc_free(doc);
+            return 0;
+        } else if (strcmp(flag, "--mcp") == 0) {
+            if (inline_val) {
+                if (parse_bool_str_local(inline_val, &mcp_enabled) != 0) return -1;
+            } else if (i + 1 < argc) {
+                int bv = 1;
+                if (parse_bool_str_local(argv[i + 1], &bv) == 0) {
+                    mcp_enabled = bv;
+                    i++;
+                } else {
+                    mcp_enabled = 1;
                 }
-                free(rem);
-                frdc_pack_free(&pack);
+            } else {
+                mcp_enabled = 1;
+            }
+        } else if (strcmp(flag, "--no-mcp") == 0) {
+            mcp_enabled = 0;
+        } else if (strcmp(flag, "--no-daemon") == 0) {
+            if (inline_val) {
+                if (parse_bool_str_local(inline_val, &no_daemon) != 0) return -1;
+            } else {
+                no_daemon = 1;
+            }
+        } else if (strcmp(flag, "--mode") == 0) {
+            const char *val = inline_val;
+            if (!val) {
+                if (i + 1 >= argc || strncmp(argv[i + 1], "--", 2) == 0) {
+                    frdc_emit_error_envelope(
+                        pack, "serve", "usage/missing-value", 2, 1,
+                        "Flag '--mode' requires a value.", "--mode", "all, minimal, flat", NULL,
+                        "Use --mode all, --mode minimal, or --mode flat.", frdc_monotonic_ms() - t0);
+                    return 2;
+                }
+                val = argv[++i];
+            }
+            char mlow[32];
+            str_trim_lower(val, mlow, sizeof(mlow));
+            if (strcmp(mlow, "all") == 0) {
+                mode = FRDC_MCP_MODE_ALL;
+            } else if (strcmp(mlow, "minimal") == 0) {
+                mode = FRDC_MCP_MODE_MINIMAL;
+            } else if (strcmp(mlow, "flat") == 0) {
+                mode = FRDC_MCP_MODE_FLAT;
+            } else {
+                char msg[160];
+                snprintf(msg, sizeof(msg), "Unknown MCP mode '%s'.", val);
+                frdc_emit_error_envelope(
+                    pack, "serve", "usage/invalid-mode", 2, 1,
+                    msg, "mode", "all, minimal, flat", val,
+                    "Use --mode all, --mode minimal, or --mode flat.", frdc_monotonic_ms() - t0);
                 return 2;
             }
-#ifdef FRDC_ENABLE_MCP_PROXY
-            if (!force_json) {
-                int has_mcp = 0;
-                int mcp_compact = compact;
-                const char *mcp_families = "";
-                const char *mcp_tools = "";
-                int ok_opts = 1;
-                for (int si = leaf_start; si < rem_n; ) {
-                    const char *st = rem[si];
-                    if (strcmp(st, "--mcp") == 0) {
-                        has_mcp = 1;
-                        si++;
-                    } else if (strcmp(st, "--compact") == 0) {
-                        mcp_compact = 1;
-                        si++;
-                    } else if (strcmp(st, "--families") == 0 && si + 1 < rem_n) {
-                        mcp_families = rem[si + 1];
-                        si += 2;
-                    } else if (strncmp(st, "--families=", 11) == 0) {
-                        mcp_families = st + 11;
-                        si++;
-                    } else if (strcmp(st, "--tools") == 0 && si + 1 < rem_n) {
-                        mcp_tools = rem[si + 1];
-                        si += 2;
-                    } else if (strncmp(st, "--tools=", 8) == 0) {
-                        mcp_tools = st + 8;
-                        si++;
-                    } else {
-                        ok_opts = 0;
+        } else if (strcmp(flag, "--pillars") == 0) {
+            const char *val = inline_val;
+            if (!val) {
+                if (i + 1 >= argc || strncmp(argv[i + 1], "--", 2) == 0) {
+                    frdc_emit_error_envelope(
+                        pack, "serve", "usage/missing-value", 2, 1,
+                        "Flag '--pillars' requires a value.", "--pillars", NULL, NULL,
+                        "Pass --pillars all or comma-separated pillar names.",
+                        frdc_monotonic_ms() - t0);
+                    return 2;
+                }
+                val = argv[++i];
+            }
+            pillars_raw = val;
+        } else if (strcmp(flag, "--ops") == 0) {
+            const char *val = inline_val;
+            if (!val) {
+                if (i + 1 >= argc || strncmp(argv[i + 1], "--", 2) == 0) {
+                    frdc_emit_error_envelope(
+                        pack, "serve", "usage/missing-value", 2, 1,
+                        "Flag '--ops' requires a value.", "--ops", NULL, NULL,
+                        "Pass comma-separated operation IDs after --ops.",
+                        frdc_monotonic_ms() - t0);
+                    return 2;
+                }
+                val = argv[++i];
+            }
+            size_t cur = strlen(ops_buf);
+            if (cur > 0 && cur + 1 < sizeof(ops_buf)) {
+                ops_buf[cur++] = ',';
+                ops_buf[cur] = '\0';
+            }
+            snprintf(ops_buf + cur, sizeof(ops_buf) - cur, "%s", val);
+        } else {
+            return -1;
+        }
+    }
+
+    if (!mcp_enabled) {
+        return -1;
+    }
+
+    uint16_t pmask = FRDC_PILLAR_ALL_MASK;
+    char perr[256];
+    if (frdc_parse_pillar_mask(pillars_raw, &pmask, perr, sizeof(perr)) != 0) {
+        frdc_emit_error_envelope(
+            pack, "serve", "usage/invalid-pillar", 2, 1,
+            perr, "pillars",
+            "core, math, data, timeseries, multivariate, regression, teststat, structural, io, reporting, plotting",
+            pillars_raw,
+            "Pass --pillars all or a comma-separated list of valid pillar names.",
+            frdc_monotonic_ms() - t0);
+        return 2;
+    }
+
+    frdc_mcp_opts_t mopts;
+    memset(&mopts, 0, sizeof(mopts));
+    mopts.mode = mode;
+    mopts.pillar_mask = pmask;
+    mopts.pillars_raw = pillars_raw;
+    mopts.ops_filter = (ops_buf[0] != '\0') ? ops_buf : NULL;
+    mopts.use_daemon = frdc_daemon_enabled(no_daemon);
+    mopts.engine_path = engine_path;
+
+    return frdc_mcp_serve(pack, &mopts);
+}
+
+typedef struct {
+    const char *key;
+    yyjson_val *val;
+    int         synth_kind; /* 0 = val, 1 = bool true, 2 = bool false, 3 = string sock_path, 4 = uint64 */
+    uint64_t    synth_u64;
+} daemon_kv_t;
+
+static int cmp_daemon_kv(const void *a, const void *b) {
+    const daemon_kv_t *ka = (const daemon_kv_t *)a;
+    const daemon_kv_t *kb = (const daemon_kv_t *)b;
+    return strcmp(ka->key, kb->key);
+}
+
+static void emit_kv_table_envelope(
+    const frdc_pack_t *pack,
+    const char *op,
+    daemon_kv_t *entries,
+    size_t n_entries,
+    const char *sock_path,
+    double elapsed_ms)
+{
+    if (n_entries > 1U) {
+        qsort(entries, n_entries, sizeof(daemon_kv_t), cmp_daemon_kv);
+    }
+
+    yyjson_mut_doc *doc = yyjson_mut_doc_new(NULL);
+    if (!doc) return;
+
+    yyjson_mut_val *root = yyjson_mut_obj(doc);
+    yyjson_mut_doc_set_root(doc, root);
+
+    yyjson_mut_obj_add_int(doc, root, "schema_version", 2);
+    yyjson_mut_obj_add_str(doc, root, "mode", "single");
+    yyjson_mut_obj_add_str(doc, root, "status", "ok");
+    yyjson_mut_obj_add_str(doc, root, "op", op ? op : "");
+    yyjson_mut_obj_add_val(doc, root, "meta", build_envelope_meta(doc, pack, elapsed_ms));
+
+    yyjson_mut_val *tables = yyjson_mut_arr(doc);
+    if (n_entries > 0U) {
+        yyjson_mut_val *tbl = yyjson_mut_obj(doc);
+        yyjson_mut_obj_add_str(doc, tbl, "name", "result");
+        yyjson_mut_obj_add_str(doc, tbl, "layout", "columnar");
+
+        yyjson_mut_val *schema = yyjson_mut_arr(doc);
+        yyjson_mut_val *c1 = yyjson_mut_obj(doc);
+        yyjson_mut_obj_add_str(doc, c1, "name", "key");
+        yyjson_mut_obj_add_str(doc, c1, "type", "string");
+        yyjson_mut_arr_append(schema, c1);
+        yyjson_mut_val *c2 = yyjson_mut_obj(doc);
+        yyjson_mut_obj_add_str(doc, c2, "name", "value");
+        yyjson_mut_obj_add_str(doc, c2, "type", "any");
+        yyjson_mut_arr_append(schema, c2);
+        yyjson_mut_obj_add_val(doc, tbl, "schema", schema);
+
+        yyjson_mut_obj_add_uint(doc, tbl, "nrows_total", (uint64_t)n_entries);
+        yyjson_mut_obj_add_uint(doc, tbl, "nrows_returned", (uint64_t)n_entries);
+        yyjson_mut_obj_add_bool(doc, tbl, "truncated", false);
+
+        yyjson_mut_val *cols = yyjson_mut_obj(doc);
+        yyjson_mut_val *kcol = yyjson_mut_arr(doc);
+        yyjson_mut_val *vcol = yyjson_mut_arr(doc);
+
+        for (size_t i = 0; i < n_entries; i++) {
+            yyjson_mut_arr_add_strcpy(doc, kcol, entries[i].key);
+            if (entries[i].synth_kind == 1) {
+                yyjson_mut_arr_add_bool(doc, vcol, true);
+            } else if (entries[i].synth_kind == 2) {
+                yyjson_mut_arr_add_bool(doc, vcol, false);
+            } else if (entries[i].synth_kind == 3) {
+                yyjson_mut_arr_add_strcpy(doc, vcol, sock_path ? sock_path : "");
+            } else if (entries[i].synth_kind == 4) {
+                yyjson_mut_arr_add_uint(doc, vcol, entries[i].synth_u64);
+            } else {
+                yyjson_val *v = entries[i].val;
+                if (!v || yyjson_is_null(v)) {
+                    yyjson_mut_arr_add_null(doc, vcol);
+                } else if (yyjson_is_bool(v)) {
+                    yyjson_mut_arr_add_bool(doc, vcol, yyjson_get_bool(v));
+                } else if (yyjson_is_sint(v)) {
+                    yyjson_mut_arr_add_sint(doc, vcol, yyjson_get_sint(v));
+                } else if (yyjson_is_uint(v)) {
+                    yyjson_mut_arr_add_uint(doc, vcol, yyjson_get_uint(v));
+                } else if (yyjson_is_real(v)) {
+                    yyjson_mut_arr_add_real(doc, vcol, yyjson_get_real(v));
+                } else if (yyjson_is_str(v)) {
+                    yyjson_mut_arr_add_strncpy(doc, vcol, yyjson_get_str(v), yyjson_get_len(v));
+                } else if (yyjson_is_obj(v)) {
+                    char sbuf[64];
+                    snprintf(sbuf, sizeof(sbuf), "Dict(%lu entries)",
+                             (unsigned long)yyjson_obj_size(v));
+                    yyjson_mut_arr_add_strcpy(doc, vcol, sbuf);
+                } else if (yyjson_is_arr(v)) {
+                    char sbuf[64];
+                    snprintf(sbuf, sizeof(sbuf), "Vector{Any}(%lu)",
+                             (unsigned long)yyjson_arr_size(v));
+                    yyjson_mut_arr_add_strcpy(doc, vcol, sbuf);
+                } else {
+                    yyjson_mut_arr_add_null(doc, vcol);
+                }
+            }
+        }
+
+        yyjson_mut_obj_add_val(doc, cols, "key", kcol);
+        yyjson_mut_obj_add_val(doc, cols, "value", vcol);
+        yyjson_mut_obj_add_val(doc, tbl, "columns", cols);
+        yyjson_mut_arr_append(tables, tbl);
+    }
+
+    yyjson_mut_obj_add_val(doc, root, "tables", tables);
+    yyjson_mut_obj_add_val(doc, root, "reports", yyjson_mut_obj(doc));
+    yyjson_mut_obj_add_val(doc, root, "artifacts", yyjson_mut_arr(doc));
+    yyjson_mut_obj_add_null(doc, root, "nodes");
+    yyjson_mut_obj_add_val(doc, root, "warnings", yyjson_mut_arr(doc));
+    yyjson_mut_obj_add_null(doc, root, "error");
+
+    write_mut_doc_stdout(doc);
+    yyjson_mut_doc_free(doc);
+}
+
+/* Direct C99 fast-path for `frdc daemon status` and `frdc daemon stop`.
+ * Returns >= 0 (process exit code) if handled locally, or -1 to fall back to engine. */
+static int daemon_control_cli(
+    const frdc_pack_t *pack,
+    int argc,
+    char **argv,
+    int first_cmd_idx,
+    double t0_ms,
+    int is_stop)
+{
+    if (first_cmd_idx < 1 || first_cmd_idx >= argc || !argv[first_cmd_idx]) {
+        return -1;
+    }
+
+    const char *op_name = is_stop ? "daemon.stop" : "daemon.status";
+    const char *subcmd = is_stop ? "stop" : "status";
+    int cmd_end_idx = first_cmd_idx;
+
+    if (strcmp(argv[first_cmd_idx], op_name) == 0) {
+        cmd_end_idx = first_cmd_idx;
+    } else if (strcmp(argv[first_cmd_idx], "daemon") == 0 &&
+               first_cmd_idx + 1 < argc &&
+               argv[first_cmd_idx + 1] &&
+               strcmp(argv[first_cmd_idx + 1], subcmd) == 0) {
+        cmd_end_idx = first_cmd_idx + 1;
+    } else {
+        return -1;
+    }
+
+    const char *sock_override = NULL;
+    for (int i = 1; i < argc; i++) {
+        if (i >= first_cmd_idx && i <= cmd_end_idx) continue;
+        const char *tok = argv[i];
+        if (!tok) continue;
+        if (strncmp(tok, "--", 2) != 0) {
+            return -1;
+        }
+
+        char flag[64];
+        const char *inline_val = split_flag_val(tok, flag, sizeof(flag));
+
+        if (strcmp(flag, "--no-daemon") == 0) {
+            if (inline_val) {
+                int bv = 0;
+                if (parse_bool_str_local(inline_val, &bv) != 0) return -1;
+            }
+            continue;
+        } else if (strcmp(flag, "--socket") == 0) {
+            const char *val = inline_val;
+            if (!val) {
+                if (i + 1 >= argc || i + 1 == first_cmd_idx ||
+                    !argv[i + 1] || strncmp(argv[i + 1], "--", 2) == 0) {
+                    frdc_emit_error_envelope(
+                        pack, op_name, "usage/missing-value", 2, 1,
+                        "Flag '--socket' requires a value.", "--socket", NULL, NULL,
+                        "Provide a socket path after --socket.", frdc_monotonic_ms() - t0_ms);
+                    return 2;
+                }
+                val = argv[++i];
+            }
+            sock_override = val;
+        } else if (strcmp(flag, "--format") == 0) {
+            const char *val = inline_val;
+            if (!val) {
+                if (i + 1 >= argc || i + 1 == first_cmd_idx ||
+                    !argv[i + 1] || strncmp(argv[i + 1], "--", 2) == 0) {
+                    frdc_emit_error_envelope(
+                        pack, op_name, "usage/missing-value", 2, 1,
+                        "Flag '--format' requires a value.", "--format", NULL, NULL,
+                        "Provide a value after --format.", frdc_monotonic_ms() - t0_ms);
+                    return 2;
+                }
+                val = argv[++i];
+            }
+            char fl[32];
+            str_trim_lower(val, fl, sizeof(fl));
+            if (strcmp(fl, "json") != 0) {
+                return -1; /* Let Julia engine render non-JSON formats */
+            }
+        } else {
+            return -1; /* Delegate unknown or slicing flags to engine */
+        }
+    }
+
+    char sock_path[FRDC_PATH_MAX];
+    if (frdc_resolve_socket_path(sock_override, sock_path, sizeof(sock_path)) != 0) {
+        frdc_emit_error_envelope(
+            pack, op_name, "env/daemon-unavailable", 6, 1,
+            "Unable to resolve daemon socket path.", NULL, NULL, NULL,
+            "Pass --socket <path> or check FRDC_SOCKET.", frdc_monotonic_ms() - t0_ms);
+        return 6;
+    }
+
+    static const uint8_t empty_obj[2] = { '{', '}' };
+    frdc_ipc_frame_t reply;
+    memset(&reply, 0, sizeof(reply));
+    char err_buf[256];
+    err_buf[0] = '\0';
+
+    int rc = frdc_ipc_exchange(
+        sock_path,
+        NULL,
+        0,
+        is_stop ? (uint8_t)FRDIPC_MSG_SHUTDOWN : (uint8_t)FRDIPC_MSG_PING,
+        0U,
+        1U,
+        empty_obj,
+        2U,
+        &reply,
+        err_buf,
+        sizeof(err_buf));
+
+    if (!is_stop) {
+        if (rc == 0 && reply.msg_type == FRDIPC_MSG_PONG &&
+            reply.payload && reply.payload_len > 0U) {
+            yyjson_doc *pdoc = yyjson_read((const char *)reply.payload, (size_t)reply.payload_len, 0);
+            yyjson_val *pobj = pdoc ? yyjson_doc_get_root(pdoc) : NULL;
+            if (pobj && yyjson_is_obj(pobj)) {
+                size_t cap = yyjson_obj_size(pobj) + 2U;
+                daemon_kv_t *entries = (daemon_kv_t *)calloc(cap, sizeof(daemon_kv_t));
+                if (entries) {
+                    size_t count = 0;
+                    entries[count].key = "running";
+                    entries[count].val = NULL;
+                    entries[count].synth_kind = 1;
+                    count++;
+                    entries[count].key = "socket";
+                    entries[count].val = NULL;
+                    entries[count].synth_kind = 3;
+                    count++;
+
+                    size_t idx = 0, max = 0;
+                    yyjson_val *k = NULL, *v = NULL;
+                    yyjson_obj_foreach(pobj, idx, max, k, v) {
+                        if (!k || !yyjson_is_str(k)) continue;
+                        const char *ks = yyjson_get_str(k);
+                        int replaced = 0;
+                        for (size_t j = 0; j < count; j++) {
+                            if (strcmp(entries[j].key, ks) == 0) {
+                                entries[j].val = v;
+                                entries[j].synth_kind = 0;
+                                replaced = 1;
+                                break;
+                            }
+                        }
+                        if (!replaced && count < cap) {
+                            entries[count].key = ks;
+                            entries[count].val = v;
+                            entries[count].synth_kind = 0;
+                            count++;
+                        }
+                    }
+
+                    emit_kv_table_envelope(
+                        pack, "daemon.status", entries, count, sock_path,
+                        frdc_monotonic_ms() - t0_ms);
+                    free(entries);
+                    yyjson_doc_free(pdoc);
+                    frdc_ipc_frame_free(&reply);
+                    return 0;
+                }
+            }
+            if (pdoc) yyjson_doc_free(pdoc);
+        }
+        frdc_ipc_frame_free(&reply);
+
+        daemon_kv_t offline[2];
+        offline[0].key = "running";
+        offline[0].val = NULL;
+        offline[0].synth_kind = 2;
+        offline[1].key = "socket";
+        offline[1].val = NULL;
+        offline[1].synth_kind = 3;
+        emit_kv_table_envelope(
+            pack, "daemon.status", offline, 2U, sock_path,
+            frdc_monotonic_ms() - t0_ms);
+        return 0;
+    }
+
+    /* daemon.stop */
+    if (rc == 0 && reply.msg_type == FRDIPC_MSG_PONG &&
+        reply.payload && reply.payload_len > 0U) {
+        yyjson_doc *pdoc = yyjson_read((const char *)reply.payload, (size_t)reply.payload_len, 0);
+        yyjson_val *pobj = pdoc ? yyjson_doc_get_root(pdoc) : NULL;
+        if (pobj && yyjson_is_obj(pobj)) {
+            size_t cap = yyjson_obj_size(pobj) + 1U;
+            daemon_kv_t *entries = (daemon_kv_t *)calloc(cap, sizeof(daemon_kv_t));
+            if (entries) {
+                size_t count = 0;
+                size_t idx = 0, max = 0;
+                yyjson_val *k = NULL, *v = NULL;
+                yyjson_obj_foreach(pobj, idx, max, k, v) {
+                    if (!k || !yyjson_is_str(k)) continue;
+                    const char *ks = yyjson_get_str(k);
+                    int replaced = 0;
+                    for (size_t j = 0; j < count; j++) {
+                        if (strcmp(entries[j].key, ks) == 0) {
+                            entries[j].val = v;
+                            entries[j].synth_kind = 0;
+                            replaced = 1;
+                            break;
+                        }
+                    }
+                    if (!replaced && count < cap) {
+                        entries[count].key = ks;
+                        entries[count].val = v;
+                        entries[count].synth_kind = 0;
+                        count++;
+                    }
+                }
+                emit_kv_table_envelope(
+                    pack, "daemon.stop", entries, count, sock_path,
+                    frdc_monotonic_ms() - t0_ms);
+                free(entries);
+                yyjson_doc_free(pdoc);
+                frdc_ipc_frame_free(&reply);
+                return 0;
+            }
+        }
+        if (pdoc) yyjson_doc_free(pdoc);
+        frdc_ipc_frame_free(&reply);
+        frdc_emit_error_envelope(
+            pack, "daemon.stop", "env/daemon-eof", 6, 1,
+            "Daemon closed connection before sending a valid response.",
+            NULL, NULL, NULL, NULL, frdc_monotonic_ms() - t0_ms);
+        return 6;
+    }
+
+    frdc_ipc_frame_free(&reply);
+    if (strncmp(err_buf, "Unable to connect", 17) == 0) {
+        char msg[FRDC_PATH_MAX + 64];
+        snprintf(msg, sizeof(msg), "Could not connect to daemon at '%s'.", sock_path);
+        frdc_emit_error_envelope(
+            pack, "daemon.stop", "env/daemon-unavailable", 6, 1,
+            msg, NULL, NULL, NULL,
+            "Start the daemon via 'frdc daemon start' or pass --no-daemon.",
+            frdc_monotonic_ms() - t0_ms);
+    } else {
+        frdc_emit_error_envelope(
+            pack, "daemon.stop", "env/daemon-eof", 6, 1,
+            err_buf[0] ? err_buf : "Daemon closed connection before sending a response.",
+            NULL, NULL, NULL, NULL, frdc_monotonic_ms() - t0_ms);
+    }
+    return 6;
+}
+
+int frdc_daemon_status_cli(
+    const frdc_pack_t *pack,
+    int argc,
+    char **argv,
+    int first_cmd_idx,
+    double t0_ms)
+{
+    return daemon_control_cli(pack, argc, argv, first_cmd_idx, t0_ms, 0);
+}
+
+int frdc_daemon_stop_cli(
+    const frdc_pack_t *pack,
+    int argc,
+    char **argv,
+    int first_cmd_idx,
+    double t0_ms)
+{
+    return daemon_control_cli(pack, argc, argv, first_cmd_idx, t0_ms, 1);
+}
+
+static int parse_nonneg_int_local(const char *s, int *out) {
+    if (!s || !out) return -1;
+    while (*s == ' ' || *s == '\t' || *s == '\r' || *s == '\n') s++;
+    if (*s == '\0' || !isdigit((unsigned char)*s)) return -1;
+    char *endp = NULL;
+    errno = 0;
+    long v = strtol(s, &endp, 10);
+    if (errno != 0 || !endp || endp == s) return -1;
+    while (*endp == ' ' || *endp == '\t' || *endp == '\r' || *endp == '\n') endp++;
+    if (*endp != '\0' || v < 0L || v > 86400000L) return -1;
+    *out = (int)v;
+    return 0;
+}
+
+int frdc_daemon_restart_cli(
+    const frdc_pack_t *pack,
+    const char *engine_path,
+    int argc,
+    char **argv,
+    int first_cmd_idx,
+    double t0_ms)
+{
+    if (first_cmd_idx < 1 || first_cmd_idx >= argc || !argv[first_cmd_idx]) {
+        return -1;
+    }
+
+    int cmd_end_idx = first_cmd_idx;
+    if (strcmp(argv[first_cmd_idx], "daemon.restart") == 0) {
+        cmd_end_idx = first_cmd_idx;
+    } else if (strcmp(argv[first_cmd_idx], "daemon") == 0 &&
+               first_cmd_idx + 1 < argc &&
+               argv[first_cmd_idx + 1] &&
+               strcmp(argv[first_cmd_idx + 1], "restart") == 0) {
+        cmd_end_idx = first_cmd_idx + 1;
+    } else {
+        return -1;
+    }
+
+    const char *sock_override = NULL;
+    int idle_seconds = -1;
+    int soft_rss_mb = -1;
+    int hard_rss_mb = -1;
+
+    for (int i = 1; i < argc; i++) {
+        if (i >= first_cmd_idx && i <= cmd_end_idx) continue;
+        const char *tok = argv[i];
+        if (!tok) continue;
+        if (strncmp(tok, "--", 2) != 0) {
+            return -1;
+        }
+
+        char flag[64];
+        const char *inline_val = split_flag_val(tok, flag, sizeof(flag));
+
+        if (strcmp(flag, "--no-daemon") == 0) {
+            if (inline_val) {
+                int bv = 0;
+                if (parse_bool_str_local(inline_val, &bv) != 0) return -1;
+            }
+            continue;
+        } else if (strcmp(flag, "--socket") == 0) {
+            const char *val = inline_val;
+            if (!val) {
+                if (i + 1 >= argc || i + 1 == first_cmd_idx ||
+                    !argv[i + 1] || strncmp(argv[i + 1], "--", 2) == 0) {
+                    frdc_emit_error_envelope(
+                        pack, "daemon.restart", "usage/missing-value", 2, 1,
+                        "Flag '--socket' requires a value.", "--socket", NULL, NULL,
+                        "Provide a socket path after --socket.", frdc_monotonic_ms() - t0_ms);
+                    return 2;
+                }
+                val = argv[++i];
+            }
+            sock_override = val;
+        } else if (strcmp(flag, "--idle-seconds") == 0 ||
+                   strcmp(flag, "--soft-rss-mb") == 0 ||
+                   strcmp(flag, "--hard-rss-mb") == 0) {
+            const char *val = inline_val;
+            if (!val) {
+                if (i + 1 >= argc || i + 1 == first_cmd_idx ||
+                    !argv[i + 1] || strncmp(argv[i + 1], "--", 2) == 0) {
+                    char msg[128];
+                    snprintf(msg, sizeof(msg), "Flag '%s' requires an integer value.", flag);
+                    frdc_emit_error_envelope(
+                        pack, "daemon.restart", "usage/missing-value", 2, 1,
+                        msg, flag, "non-negative integer", NULL,
+                        "Provide a non-negative integer value.", frdc_monotonic_ms() - t0_ms);
+                    return 2;
+                }
+                val = argv[++i];
+            }
+            int parsed_v = 0;
+            if (parse_nonneg_int_local(val, &parsed_v) != 0) {
+                char msg[160];
+                snprintf(msg, sizeof(msg), "Invalid integer value '%s' for '%s'.", val, flag);
+                frdc_emit_error_envelope(
+                    pack, "daemon.restart", "usage/invalid-type", 2, 1,
+                    msg, flag, "non-negative integer", val,
+                    "Pass a non-negative integer value.", frdc_monotonic_ms() - t0_ms);
+                return 2;
+            }
+            if (strcmp(flag, "--idle-seconds") == 0) idle_seconds = parsed_v;
+            else if (strcmp(flag, "--soft-rss-mb") == 0) soft_rss_mb = parsed_v;
+            else hard_rss_mb = parsed_v;
+        } else if (strcmp(flag, "--format") == 0) {
+            const char *val = inline_val;
+            if (!val) {
+                if (i + 1 >= argc || i + 1 == first_cmd_idx ||
+                    !argv[i + 1] || strncmp(argv[i + 1], "--", 2) == 0) {
+                    frdc_emit_error_envelope(
+                        pack, "daemon.restart", "usage/missing-value", 2, 1,
+                        "Flag '--format' requires a value.", "--format", NULL, NULL,
+                        "Provide a value after --format.", frdc_monotonic_ms() - t0_ms);
+                    return 2;
+                }
+                val = argv[++i];
+            }
+            char fl[32];
+            str_trim_lower(val, fl, sizeof(fl));
+            if (strcmp(fl, "json") != 0) {
+                return -1;
+            }
+        } else {
+            return -1;
+        }
+    }
+
+    char sock_path[FRDC_PATH_MAX];
+    if (frdc_resolve_socket_path(sock_override, sock_path, sizeof(sock_path)) != 0) {
+        frdc_emit_error_envelope(
+            pack, "daemon.restart", "env/daemon-unavailable", 6, 1,
+            "Unable to resolve daemon socket path.", NULL, NULL, NULL,
+            "Pass --socket <path> or check FRDC_SOCKET.", frdc_monotonic_ms() - t0_ms);
+        return 6;
+    }
+
+    static const uint8_t empty_obj[2] = { '{', '}' };
+    frdc_ipc_frame_t stop_reply;
+    memset(&stop_reply, 0, sizeof(stop_reply));
+    char err_buf[256];
+    err_buf[0] = '\0';
+
+    uint64_t prev_pid = 0ULL;
+    int had_prev = 0;
+    int stop_rc = frdc_ipc_exchange(
+        sock_path, NULL, 0,
+        (uint8_t)FRDIPC_MSG_SHUTDOWN, 0U, 1U,
+        empty_obj, 2U, &stop_reply, err_buf, sizeof(err_buf));
+    if (stop_rc == 0) {
+        had_prev = 1;
+        if (stop_reply.payload && stop_reply.payload_len > 0U) {
+            yyjson_doc *sdoc = yyjson_read((const char *)stop_reply.payload, (size_t)stop_reply.payload_len, 0);
+            yyjson_val *sobj = sdoc ? yyjson_doc_get_root(sdoc) : NULL;
+            yyjson_val *pv = (sobj && yyjson_is_obj(sobj)) ? yyjson_obj_get(sobj, "pid") : NULL;
+            if (pv && yyjson_is_uint(pv)) prev_pid = yyjson_get_uint(pv);
+            else if (pv && yyjson_is_sint(pv) && yyjson_get_sint(pv) > 0) prev_pid = (uint64_t)yyjson_get_sint(pv);
+            if (sdoc) yyjson_doc_free(sdoc);
+        }
+    } else if (strncmp(err_buf, "Unable to connect", 17) != 0) {
+        had_prev = 1;
+    }
+    frdc_ipc_frame_free(&stop_reply);
+
+    if (had_prev) {
+        if (frdc_daemon_wait_stopped(sock_path, prev_pid, 15000U) != 0) {
+            char msg[FRDC_PATH_MAX + 96];
+            snprintf(msg, sizeof(msg), "Timed out waiting for existing daemon at '%s' to stop.", sock_path);
+            frdc_emit_error_envelope(
+                pack, "daemon.restart", "env/daemon-unavailable", 6, 1,
+                msg, NULL, NULL, NULL,
+                "Check running processes or stop the daemon before retrying.", frdc_monotonic_ms() - t0_ms);
+            return 6;
+        }
+    } else {
+        frdc_unlink_autostart_lock(sock_path);
+    }
+
+    err_buf[0] = '\0';
+    if (frdc_daemon_force_start(sock_path, engine_path, idle_seconds, soft_rss_mb, hard_rss_mb, err_buf, sizeof(err_buf)) != 0) {
+        frdc_emit_error_envelope(
+            pack, "daemon.restart", "env/daemon-unavailable", 6, 1,
+            err_buf[0] ? err_buf : "Failed to start fresh resident daemon.",
+            NULL, NULL, NULL,
+            "Verify FRDC_ENGINE / executable permissions and retry.", frdc_monotonic_ms() - t0_ms);
+        return 6;
+    }
+
+    frdc_ipc_frame_t ping_reply;
+    memset(&ping_reply, 0, sizeof(ping_reply));
+    err_buf[0] = '\0';
+    int ping_rc = frdc_ipc_exchange(
+        sock_path, NULL, 0,
+        (uint8_t)FRDIPC_MSG_PING, 0U, 2U,
+        empty_obj, 2U, &ping_reply, err_buf, sizeof(err_buf));
+
+    yyjson_doc *pdoc = NULL;
+    yyjson_val *pobj = NULL;
+    if (ping_rc == 0 && ping_reply.msg_type == FRDIPC_MSG_PONG &&
+        ping_reply.payload && ping_reply.payload_len > 0U) {
+        pdoc = yyjson_read((const char *)ping_reply.payload, (size_t)ping_reply.payload_len, 0);
+        pobj = pdoc ? yyjson_doc_get_root(pdoc) : NULL;
+        if (pobj && !yyjson_is_obj(pobj)) pobj = NULL;
+    }
+
+    size_t cap = (pobj ? yyjson_obj_size(pobj) : 0U) + 4U;
+    daemon_kv_t *entries = (daemon_kv_t *)calloc(cap, sizeof(daemon_kv_t));
+    if (entries) {
+        size_t count = 0;
+        entries[count].key = "restarted";
+        entries[count].synth_kind = 1;
+        count++;
+        entries[count].key = "running";
+        entries[count].synth_kind = 1;
+        count++;
+        entries[count].key = "socket";
+        entries[count].synth_kind = 3;
+        count++;
+        if (prev_pid > 0ULL) {
+            entries[count].key = "previous_pid";
+            entries[count].synth_kind = 4;
+            entries[count].synth_u64 = prev_pid;
+            count++;
+        }
+
+        if (pobj) {
+            size_t idx = 0, max = 0;
+            yyjson_val *k = NULL, *v = NULL;
+            yyjson_obj_foreach(pobj, idx, max, k, v) {
+                if (!k || !yyjson_is_str(k)) continue;
+                const char *ks = yyjson_get_str(k);
+                int replaced = 0;
+                for (size_t j = 0; j < count; j++) {
+                    if (strcmp(entries[j].key, ks) == 0) {
+                        entries[j].val = v;
+                        entries[j].synth_kind = 0;
+                        replaced = 1;
                         break;
                     }
                 }
-                if (ok_opts && has_mcp) {
-                    frdc_apply_thread_env(argc, argv);
-                    int rc = frdc_mcp_proxy_main(&pack, exe_path, argc, argv,
-                                                 quiet, no_color,
-                                                 mcp_families, mcp_tools, mcp_compact);
-                    free(rem);
+                if (!replaced && count < cap) {
+                    entries[count].key = ks;
+                    entries[count].val = v;
+                    entries[count].synth_kind = 0;
+                    count++;
+                }
+            }
+        }
+
+        emit_kv_table_envelope(
+            pack, "daemon.restart", entries, count, sock_path,
+            frdc_monotonic_ms() - t0_ms);
+        free(entries);
+    }
+
+    if (pdoc) yyjson_doc_free(pdoc);
+    frdc_ipc_frame_free(&ping_reply);
+    return 0;
+}
+
+/* -------------------------------------------------------------------------
+ * L0 C99 CLI fast-path for `frdc job submit|status|wait|result|cancel|list`
+ * ------------------------------------------------------------------------- */
+
+static void emit_job_kv_envelope(
+    const frdc_pack_t *pack,
+    const char *op,
+    yyjson_val *pobj,
+    const char *result_json_str,
+    double elapsed_ms)
+{
+    size_t cap = (pobj && yyjson_is_obj(pobj)) ? (yyjson_obj_size(pobj) + 1U) : 1U;
+    daemon_kv_t *entries = (daemon_kv_t *)calloc(cap, sizeof(daemon_kv_t));
+    if (!entries) return;
+
+    size_t count = 0U;
+    if (pobj && yyjson_is_obj(pobj)) {
+        size_t idx = 0U, max = 0U;
+        yyjson_val *k = NULL, *v = NULL;
+        yyjson_obj_foreach(pobj, idx, max, k, v) {
+            if (!k || !yyjson_is_str(k)) continue;
+            if (count < cap) {
+                entries[count].key = yyjson_get_str(k);
+                entries[count].val = v;
+                entries[count].synth_kind = 0;
+                count++;
+            }
+        }
+    }
+    if (count > 1U) {
+        qsort(entries, count, sizeof(daemon_kv_t), cmp_daemon_kv);
+    }
+
+    yyjson_mut_doc *doc = yyjson_mut_doc_new(NULL);
+    if (!doc) {
+        free(entries);
+        return;
+    }
+
+    yyjson_mut_val *root = yyjson_mut_obj(doc);
+    yyjson_mut_doc_set_root(doc, root);
+    yyjson_mut_obj_add_int(doc, root, "schema_version", 2);
+    yyjson_mut_obj_add_str(doc, root, "mode", "single");
+    yyjson_mut_obj_add_str(doc, root, "status", "ok");
+    yyjson_mut_obj_add_str(doc, root, "op", op ? op : "");
+    yyjson_mut_obj_add_val(doc, root, "meta", build_envelope_meta(doc, pack, elapsed_ms));
+
+    yyjson_mut_val *tables = yyjson_mut_arr(doc);
+    if (count > 0U) {
+        yyjson_mut_val *tbl = yyjson_mut_obj(doc);
+        yyjson_mut_obj_add_str(doc, tbl, "name", "result");
+        yyjson_mut_obj_add_str(doc, tbl, "layout", "columnar");
+
+        yyjson_mut_val *schema = yyjson_mut_arr(doc);
+        yyjson_mut_val *c1 = yyjson_mut_obj(doc);
+        yyjson_mut_obj_add_str(doc, c1, "name", "key");
+        yyjson_mut_obj_add_str(doc, c1, "type", "string");
+        yyjson_mut_arr_append(schema, c1);
+        yyjson_mut_val *c2 = yyjson_mut_obj(doc);
+        yyjson_mut_obj_add_str(doc, c2, "name", "value");
+        yyjson_mut_obj_add_str(doc, c2, "type", "any");
+        yyjson_mut_arr_append(schema, c2);
+        yyjson_mut_obj_add_val(doc, tbl, "schema", schema);
+
+        yyjson_mut_obj_add_uint(doc, tbl, "nrows_total", (uint64_t)count);
+        yyjson_mut_obj_add_uint(doc, tbl, "nrows_returned", (uint64_t)count);
+        yyjson_mut_obj_add_bool(doc, tbl, "truncated", false);
+
+        yyjson_mut_val *cols = yyjson_mut_obj(doc);
+        yyjson_mut_val *kcol = yyjson_mut_arr(doc);
+        yyjson_mut_val *vcol = yyjson_mut_arr(doc);
+
+        for (size_t i = 0U; i < count; i++) {
+            yyjson_mut_arr_add_strcpy(doc, kcol, entries[i].key);
+            yyjson_val *v = entries[i].val;
+            if (!v || yyjson_is_null(v)) {
+                yyjson_mut_arr_add_null(doc, vcol);
+            } else if (yyjson_is_bool(v)) {
+                yyjson_mut_arr_add_bool(doc, vcol, yyjson_get_bool(v));
+            } else if (yyjson_is_sint(v)) {
+                yyjson_mut_arr_add_sint(doc, vcol, yyjson_get_sint(v));
+            } else if (yyjson_is_uint(v)) {
+                yyjson_mut_arr_add_uint(doc, vcol, yyjson_get_uint(v));
+            } else if (yyjson_is_real(v)) {
+                yyjson_mut_arr_add_real(doc, vcol, yyjson_get_real(v));
+            } else if (yyjson_is_str(v)) {
+                yyjson_mut_arr_add_strncpy(doc, vcol, yyjson_get_str(v), yyjson_get_len(v));
+            } else {
+                size_t slen = 0U;
+                char *s = yyjson_val_write(v, 0, &slen);
+                if (s) {
+                    yyjson_mut_arr_add_strncpy(doc, vcol, s, slen);
+                    free(s);
+                } else {
+                    yyjson_mut_arr_add_null(doc, vcol);
+                }
+            }
+        }
+
+        yyjson_mut_obj_add_val(doc, cols, "key", kcol);
+        yyjson_mut_obj_add_val(doc, cols, "value", vcol);
+        yyjson_mut_obj_add_val(doc, tbl, "columns", cols);
+        yyjson_mut_arr_append(tables, tbl);
+    }
+
+    yyjson_mut_val *reports = yyjson_mut_obj(doc);
+    if (result_json_str && result_json_str[0] != '\0') {
+        yyjson_mut_obj_add_strcpy(doc, reports, "json", result_json_str);
+    }
+
+    yyjson_mut_obj_add_val(doc, root, "tables", tables);
+    yyjson_mut_obj_add_val(doc, root, "reports", reports);
+    yyjson_mut_obj_add_val(doc, root, "artifacts", yyjson_mut_arr(doc));
+    yyjson_mut_obj_add_null(doc, root, "nodes");
+    yyjson_mut_obj_add_val(doc, root, "warnings", yyjson_mut_arr(doc));
+    yyjson_mut_obj_add_null(doc, root, "error");
+
+    write_mut_doc_stdout(doc);
+    yyjson_mut_doc_free(doc);
+    free(entries);
+}
+
+static void add_schema_col(yyjson_mut_doc *doc, yyjson_mut_val *schema, const char *name, const char *type) {
+    yyjson_mut_val *c = yyjson_mut_obj(doc);
+    yyjson_mut_obj_add_str(doc, c, "name", name);
+    yyjson_mut_obj_add_str(doc, c, "type", type);
+    yyjson_mut_arr_append(schema, c);
+}
+
+static void emit_job_table_envelope(
+    const frdc_pack_t *pack,
+    const char *op,
+    yyjson_val *jobs_arr,
+    int is_wait,
+    int include_result,
+    const char *wait_mode,
+    int timed_out,
+    double elapsed_ms)
+{
+    yyjson_mut_doc *doc = yyjson_mut_doc_new(NULL);
+    if (!doc) return;
+
+    yyjson_mut_val *root = yyjson_mut_obj(doc);
+    yyjson_mut_doc_set_root(doc, root);
+    yyjson_mut_obj_add_int(doc, root, "schema_version", 2);
+    yyjson_mut_obj_add_str(doc, root, "mode", "single");
+    yyjson_mut_obj_add_str(doc, root, "status", "ok");
+    yyjson_mut_obj_add_str(doc, root, "op", op ? op : "");
+
+    yyjson_mut_val *meta = build_envelope_meta(doc, pack, elapsed_ms);
+    if (is_wait) {
+        yyjson_mut_obj_add_str(doc, meta, "wait_mode", (wait_mode && wait_mode[0]) ? wait_mode : "all");
+        yyjson_mut_obj_add_bool(doc, meta, "timed_out", timed_out != 0);
+    }
+    yyjson_mut_obj_add_val(doc, root, "meta", meta);
+
+    size_t nrows = (jobs_arr && yyjson_is_arr(jobs_arr)) ? yyjson_arr_size(jobs_arr) : 0U;
+
+    yyjson_mut_val *tables = yyjson_mut_arr(doc);
+    yyjson_mut_val *tbl = yyjson_mut_obj(doc);
+    yyjson_mut_obj_add_str(doc, tbl, "name", "jobs");
+    yyjson_mut_obj_add_str(doc, tbl, "layout", "columnar");
+
+    yyjson_mut_val *schema = yyjson_mut_arr(doc);
+    add_schema_col(doc, schema, "job_id", "string");
+    add_schema_col(doc, schema, "state", "string");
+    add_schema_col(doc, schema, "op", "string");
+    add_schema_col(doc, schema, "agent_id", "string");
+    add_schema_col(doc, schema, "lane", "int64");
+    add_schema_col(doc, schema, "exit_code", "int64");
+    add_schema_col(doc, schema, "error_code", "string");
+    if (is_wait) {
+        add_schema_col(doc, schema, "elapsed_ms", "int64");
+        add_schema_col(doc, schema, "result_path", "string");
+        if (include_result) {
+            add_schema_col(doc, schema, "result", "string");
+        }
+    } else {
+        add_schema_col(doc, schema, "created_ms", "int64");
+        add_schema_col(doc, schema, "finished_ms", "int64");
+    }
+    yyjson_mut_obj_add_val(doc, tbl, "schema", schema);
+    yyjson_mut_obj_add_uint(doc, tbl, "nrows_total", (uint64_t)nrows);
+    yyjson_mut_obj_add_uint(doc, tbl, "nrows_returned", (uint64_t)nrows);
+    yyjson_mut_obj_add_bool(doc, tbl, "truncated", false);
+
+    yyjson_mut_val *cols = yyjson_mut_obj(doc);
+    yyjson_mut_val *c_jid = yyjson_mut_arr(doc);
+    yyjson_mut_val *c_st  = yyjson_mut_arr(doc);
+    yyjson_mut_val *c_op  = yyjson_mut_arr(doc);
+    yyjson_mut_val *c_ag  = yyjson_mut_arr(doc);
+    yyjson_mut_val *c_ln  = yyjson_mut_arr(doc);
+    yyjson_mut_val *c_ec  = yyjson_mut_arr(doc);
+    yyjson_mut_val *c_err = yyjson_mut_arr(doc);
+    yyjson_mut_val *c_a   = yyjson_mut_arr(doc);
+    yyjson_mut_val *c_b   = yyjson_mut_arr(doc);
+    yyjson_mut_val *c_res = (is_wait && include_result) ? yyjson_mut_arr(doc) : NULL;
+
+    if (jobs_arr && yyjson_is_arr(jobs_arr)) {
+        size_t idx = 0U, max = 0U;
+        yyjson_val *item = NULL;
+        yyjson_arr_foreach(jobs_arr, idx, max, item) {
+            if (!item || !yyjson_is_obj(item)) continue;
+            yyjson_val *v;
+            v = yyjson_obj_get(item, "job_id");
+            yyjson_mut_arr_add_str(doc, c_jid, (v && yyjson_is_str(v)) ? yyjson_get_str(v) : "");
+            v = yyjson_obj_get(item, "state");
+            yyjson_mut_arr_add_str(doc, c_st, (v && yyjson_is_str(v)) ? yyjson_get_str(v) : "");
+            v = yyjson_obj_get(item, "op");
+            yyjson_mut_arr_add_str(doc, c_op, (v && yyjson_is_str(v)) ? yyjson_get_str(v) : "");
+            v = yyjson_obj_get(item, "agent_id");
+            yyjson_mut_arr_add_str(doc, c_ag, (v && yyjson_is_str(v)) ? yyjson_get_str(v) : "");
+            v = yyjson_obj_get(item, "lane");
+            yyjson_mut_arr_add_sint(doc, c_ln, (v && yyjson_is_int(v)) ? yyjson_get_sint(v) : 0);
+            v = yyjson_obj_get(item, "exit_code");
+            yyjson_mut_arr_add_sint(doc, c_ec, (v && yyjson_is_int(v)) ? yyjson_get_sint(v) : 0);
+            v = yyjson_obj_get(item, "error_code");
+            yyjson_mut_arr_add_str(doc, c_err, (v && yyjson_is_str(v)) ? yyjson_get_str(v) : "");
+
+            if (is_wait) {
+                v = yyjson_obj_get(item, "elapsed_ms");
+                yyjson_mut_arr_add_uint(doc, c_a, (v && yyjson_is_uint(v)) ? yyjson_get_uint(v) : 0ULL);
+                v = yyjson_obj_get(item, "result_path");
+                yyjson_mut_arr_add_str(doc, c_b, (v && yyjson_is_str(v)) ? yyjson_get_str(v) : "");
+                if (c_res) {
+                    v = yyjson_obj_get(item, "result");
+                    if (!v || yyjson_is_null(v)) {
+                        yyjson_mut_arr_add_null(doc, c_res);
+                    } else if (yyjson_is_str(v)) {
+                        yyjson_mut_arr_add_strncpy(doc, c_res, yyjson_get_str(v), yyjson_get_len(v));
+                    } else {
+                        size_t slen = 0U;
+                        char *s = yyjson_val_write(v, 0, &slen);
+                        if (s) {
+                            yyjson_mut_arr_add_strncpy(doc, c_res, s, slen);
+                            free(s);
+                        } else {
+                            yyjson_mut_arr_add_null(doc, c_res);
+                        }
+                    }
+                }
+            } else {
+                v = yyjson_obj_get(item, "created_ms");
+                yyjson_mut_arr_add_uint(doc, c_a, (v && yyjson_is_uint(v)) ? yyjson_get_uint(v) : 0ULL);
+                v = yyjson_obj_get(item, "finished_ms");
+                yyjson_mut_arr_add_uint(doc, c_b, (v && yyjson_is_uint(v)) ? yyjson_get_uint(v) : 0ULL);
+            }
+        }
+    }
+
+    yyjson_mut_obj_add_val(doc, cols, "job_id", c_jid);
+    yyjson_mut_obj_add_val(doc, cols, "state", c_st);
+    yyjson_mut_obj_add_val(doc, cols, "op", c_op);
+    yyjson_mut_obj_add_val(doc, cols, "agent_id", c_ag);
+    yyjson_mut_obj_add_val(doc, cols, "lane", c_ln);
+    yyjson_mut_obj_add_val(doc, cols, "exit_code", c_ec);
+    yyjson_mut_obj_add_val(doc, cols, "error_code", c_err);
+    if (is_wait) {
+        yyjson_mut_obj_add_val(doc, cols, "elapsed_ms", c_a);
+        yyjson_mut_obj_add_val(doc, cols, "result_path", c_b);
+        if (c_res) yyjson_mut_obj_add_val(doc, cols, "result", c_res);
+    } else {
+        yyjson_mut_obj_add_val(doc, cols, "created_ms", c_a);
+        yyjson_mut_obj_add_val(doc, cols, "finished_ms", c_b);
+    }
+    yyjson_mut_obj_add_val(doc, tbl, "columns", cols);
+    yyjson_mut_arr_append(tables, tbl);
+
+    yyjson_mut_val *warns = yyjson_mut_arr(doc);
+    if (is_wait && timed_out) {
+        yyjson_mut_arr_add_str(doc, warns, "Wait timed out before all jobs reached a terminal state.");
+    }
+
+    yyjson_mut_obj_add_val(doc, root, "tables", tables);
+    yyjson_mut_obj_add_val(doc, root, "reports", yyjson_mut_obj(doc));
+    yyjson_mut_obj_add_val(doc, root, "artifacts", yyjson_mut_arr(doc));
+    yyjson_mut_obj_add_null(doc, root, "nodes");
+    yyjson_mut_obj_add_val(doc, root, "warnings", warns);
+    yyjson_mut_obj_add_null(doc, root, "error");
+
+    write_mut_doc_stdout(doc);
+    yyjson_mut_doc_free(doc);
+}
+
+static int parse_i64_local(const char *s, int64_t *out) {
+    if (!s || !out || s[0] == '\0') return 0;
+    char *endp = NULL;
+    errno = 0;
+    long long v = strtoll(s, &endp, 10);
+    if (errno != 0 || !endp || endp == s || *endp != '\0') return 0;
+    *out = (int64_t)v;
+    return 1;
+}
+
+static void append_csv_job_ids(yyjson_mut_doc *doc, yyjson_mut_val *arr, const char *raw, size_t *count_out) {
+    if (!raw || raw[0] == '\0') return;
+    const char *cur = raw;
+    for (;;) {
+        const char *comma = strchr(cur, ',');
+        size_t len = comma ? (size_t)(comma - cur) : strlen(cur);
+        while (len > 0U && (*cur == ' ' || *cur == '\t')) { cur++; len--; }
+        while (len > 0U && (cur[len - 1U] == ' ' || cur[len - 1U] == '\t')) len--;
+        if (len > 0U) {
+            yyjson_mut_arr_add_strncpy(doc, arr, cur, len);
+            if (count_out) (*count_out)++;
+        }
+        if (!comma) break;
+        cur = comma + 1;
+    }
+}
+
+/* L0 C99 CLI fast-path for `frdc job <action>` and `frdc job.<action>`.
+ * Returns >= 0 (process exit code) if handled locally, or -1 to fall back to engine. */
+static int handle_job_cli(
+    const frdc_pack_t *pack,
+    const char *engine_path,
+    int argc,
+    char **argv,
+    int first_cmd_idx,
+    int saw_no_daemon,
+    double t0_ms)
+{
+    if (first_cmd_idx < 1 || first_cmd_idx >= argc || !argv[first_cmd_idx]) return -1;
+
+    const char *cmd = argv[first_cmd_idx];
+    const char *action = NULL;
+    int cmd_end_idx = first_cmd_idx;
+
+    if (strncmp(cmd, "job.", 4) == 0) {
+        action = cmd + 4;
+        cmd_end_idx = first_cmd_idx;
+    } else if (strcmp(cmd, "job") == 0 && first_cmd_idx + 1 < argc && argv[first_cmd_idx + 1]) {
+        action = argv[first_cmd_idx + 1];
+        cmd_end_idx = first_cmd_idx + 1;
+    } else {
+        return -1;
+    }
+
+    if (strcmp(action, "submit") != 0 && strcmp(action, "status") != 0 &&
+        strcmp(action, "wait") != 0 && strcmp(action, "result") != 0 &&
+        strcmp(action, "cancel") != 0 && strcmp(action, "list") != 0) {
+        return -1;
+    }
+
+    char op_name[32];
+    snprintf(op_name, sizeof(op_name), "job.%s", action);
+
+    const char *sock_override = NULL;
+    const char *agent_id_arg = NULL;
+    const char *target_job_id = NULL;
+    const char *submit_op = NULL;
+    const char *submit_params = NULL;
+    const char *submit_save = NULL;
+    const char *list_status = NULL;
+    const char *cancel_reason = "cancelled";
+    int list_limit = 100;
+    int wait_mode_any = 0;
+    int wait_emit_result = 0;
+    int64_t wait_timeout_ms = 30000;
+    int has_budget_wall = 0;
+    int64_t budget_wall_ms = 0;
+    int has_budget_ram = 0;
+    int64_t budget_ram_mb = 0;
+    int submit_argv_start = -1;
+
+    yyjson_mut_doc *qdoc = yyjson_mut_doc_new(NULL);
+    if (!qdoc) return 6;
+    yyjson_mut_val *qroot = yyjson_mut_obj(qdoc);
+    yyjson_mut_doc_set_root(qdoc, qroot);
+    yyjson_mut_val *wait_ids_arr = yyjson_mut_arr(qdoc);
+    size_t wait_ids_count = 0U;
+
+    for (int i = 1; i < argc; i++) {
+        if (i >= first_cmd_idx && i <= cmd_end_idx) continue;
+        const char *tok = argv[i];
+        if (!tok) continue;
+
+        if (strcmp(action, "submit") == 0 && i > cmd_end_idx) {
+            if (strcmp(tok, "--") == 0) {
+                submit_argv_start = i + 1;
+                break;
+            }
+            if (strncmp(tok, "--", 2) != 0) {
+                submit_argv_start = i;
+                break;
+            }
+        }
+
+        if (strncmp(tok, "--", 2) != 0) {
+            if (strcmp(action, "wait") == 0) {
+                append_csv_job_ids(qdoc, wait_ids_arr, tok, &wait_ids_count);
+                continue;
+            }
+            if ((strcmp(action, "status") == 0 || strcmp(action, "result") == 0 ||
+                 strcmp(action, "cancel") == 0) && !target_job_id) {
+                target_job_id = tok;
+                continue;
+            }
+            yyjson_mut_doc_free(qdoc);
+            return -1;
+        }
+
+        char flag[64];
+        const char *inline_val = split_flag_val(tok, flag, sizeof(flag));
+
+        if (strcmp(flag, "--no-daemon") == 0) {
+            continue;
+        } else if (strcmp(flag, "--format") == 0) {
+            const char *val = inline_val ? inline_val : ((i + 1 < argc) ? argv[++i] : NULL);
+            if (!val) {
+                yyjson_mut_doc_free(qdoc);
+                frdc_emit_error_envelope(
+                    pack, op_name, "usage/missing-value", 2, 1,
+                    "Flag '--format' requires a value.", "--format", NULL, NULL,
+                    "Provide a value after --format.", frdc_monotonic_ms() - t0_ms);
+                return 2;
+            }
+            char fl[32];
+            str_trim_lower(val, fl, sizeof(fl));
+            if (strcmp(fl, "json") != 0) {
+                yyjson_mut_doc_free(qdoc);
+                return -1;
+            }
+        } else if (strcmp(flag, "--socket") == 0) {
+            const char *val = inline_val ? inline_val : ((i + 1 < argc) ? argv[++i] : NULL);
+            if (!val) {
+                yyjson_mut_doc_free(qdoc);
+                frdc_emit_error_envelope(
+                    pack, op_name, "usage/missing-value", 2, 1,
+                    "Flag '--socket' requires a value.", "--socket", NULL, NULL,
+                    "Provide a socket path after --socket.", frdc_monotonic_ms() - t0_ms);
+                return 2;
+            }
+            sock_override = val;
+        } else if (strcmp(flag, "--agent-id") == 0) {
+            const char *val = inline_val ? inline_val : ((i + 1 < argc) ? argv[++i] : NULL);
+            if (val) agent_id_arg = val;
+        } else if (strcmp(flag, "--job-id") == 0 || strcmp(flag, "--id") == 0) {
+            const char *val = inline_val ? inline_val : ((i + 1 < argc) ? argv[++i] : NULL);
+            if (!val) {
+                yyjson_mut_doc_free(qdoc);
+                frdc_emit_error_envelope(
+                    pack, op_name, "usage/missing-value", 2, 1,
+                    "Flag '--job-id' requires a value.", "--job-id", NULL, NULL,
+                    "Provide a job ID.", frdc_monotonic_ms() - t0_ms);
+                return 2;
+            }
+            if (strcmp(action, "wait") == 0) {
+                append_csv_job_ids(qdoc, wait_ids_arr, val, &wait_ids_count);
+            } else {
+                target_job_id = val;
+            }
+        } else if (strcmp(flag, "--job-ids") == 0 && strcmp(action, "wait") == 0) {
+            const char *val = inline_val ? inline_val : ((i + 1 < argc) ? argv[++i] : NULL);
+            if (val) append_csv_job_ids(qdoc, wait_ids_arr, val, &wait_ids_count);
+        } else if (strcmp(flag, "--all") == 0 && strcmp(action, "wait") == 0) {
+            wait_mode_any = 0;
+        } else if (strcmp(flag, "--any") == 0 && strcmp(action, "wait") == 0) {
+            wait_mode_any = 1;
+        } else if (strcmp(flag, "--mode") == 0 && strcmp(action, "wait") == 0) {
+            const char *val = inline_val ? inline_val : ((i + 1 < argc) ? argv[++i] : NULL);
+            if (val) {
+                char ml[16];
+                str_trim_lower(val, ml, sizeof(ml));
+                if (strcmp(ml, "any") == 0) wait_mode_any = 1;
+                else if (strcmp(ml, "all") == 0) wait_mode_any = 0;
+                else {
+                    yyjson_mut_doc_free(qdoc);
+                    frdc_emit_error_envelope(
+                        pack, op_name, "usage/invalid-choice", 2, 1,
+                        "Invalid wait mode; expected 'all' or 'any'.", "mode", "all, any", val,
+                        "Use --all, --any, --mode all, or --mode any.", frdc_monotonic_ms() - t0_ms);
+                    return 2;
+                }
+            }
+        } else if (strcmp(flag, "--timeout-ms") == 0 && strcmp(action, "wait") == 0) {
+            const char *val = inline_val ? inline_val : ((i + 1 < argc) ? argv[++i] : NULL);
+            if (!val || !parse_i64_local(val, &wait_timeout_ms) || wait_timeout_ms < 0) {
+                yyjson_mut_doc_free(qdoc);
+                frdc_emit_error_envelope(
+                    pack, op_name, "usage/invalid-type", 2, 1,
+                    "Invalid --timeout-ms value; expected integer >= 0.", "timeout_ms", "int >= 0", val,
+                    "Pass a non-negative integer in milliseconds.", frdc_monotonic_ms() - t0_ms);
+                return 2;
+            }
+        } else if (strcmp(flag, "--emit-result") == 0 && strcmp(action, "wait") == 0) {
+            if (inline_val) {
+                int bv = 1;
+                if (parse_bool_str_local(inline_val, &bv) == 0) wait_emit_result = bv;
+            } else if (i + 1 < argc && argv[i + 1]) {
+                int bv = 1;
+                if (parse_bool_str_local(argv[i + 1], &bv) == 0) {
+                    wait_emit_result = bv;
+                    i++;
+                } else {
+                    wait_emit_result = 1;
+                }
+            } else {
+                wait_emit_result = 1;
+            }
+        } else if (strcmp(flag, "--no-emit-result") == 0 && strcmp(action, "wait") == 0) {
+            wait_emit_result = 0;
+        } else if ((strcmp(flag, "--status") == 0 || strcmp(flag, "--state") == 0) &&
+                   strcmp(action, "list") == 0) {
+            const char *val = inline_val ? inline_val : ((i + 1 < argc) ? argv[++i] : NULL);
+            if (val) list_status = val;
+        } else if (strcmp(flag, "--limit") == 0 && strcmp(action, "list") == 0) {
+            const char *val = inline_val ? inline_val : ((i + 1 < argc) ? argv[++i] : NULL);
+            int64_t lv = 100;
+            if (!val || !parse_i64_local(val, &lv) || lv <= 0) {
+                yyjson_mut_doc_free(qdoc);
+                frdc_emit_error_envelope(
+                    pack, op_name, "usage/invalid-type", 2, 1,
+                    "Invalid --limit value; expected integer > 0.", "limit", "int > 0", val,
+                    "Pass a positive integer for --limit.", frdc_monotonic_ms() - t0_ms);
+                return 2;
+            }
+            list_limit = (int)lv;
+        } else if (strcmp(flag, "--reason") == 0 && strcmp(action, "cancel") == 0) {
+            const char *val = inline_val ? inline_val : ((i + 1 < argc) ? argv[++i] : NULL);
+            if (val) cancel_reason = val;
+        } else if (strcmp(flag, "--op") == 0 && strcmp(action, "submit") == 0) {
+            const char *val = inline_val ? inline_val : ((i + 1 < argc) ? argv[++i] : NULL);
+            if (val) submit_op = val;
+        } else if (strcmp(flag, "--params") == 0 && strcmp(action, "submit") == 0) {
+            const char *val = inline_val ? inline_val : ((i + 1 < argc) ? argv[++i] : NULL);
+            if (val) submit_params = val;
+        } else if (strcmp(flag, "--save") == 0 && strcmp(action, "submit") == 0) {
+            const char *val = inline_val ? inline_val : ((i + 1 < argc) ? argv[++i] : NULL);
+            if (val) submit_save = val;
+        } else if (strcmp(flag, "--budget-wall-ms") == 0 && strcmp(action, "submit") == 0) {
+            const char *val = inline_val ? inline_val : ((i + 1 < argc) ? argv[++i] : NULL);
+            if (val && parse_i64_local(val, &budget_wall_ms) && budget_wall_ms >= 0) {
+                has_budget_wall = 1;
+            }
+        } else if (strcmp(flag, "--budget-ram-mb") == 0 && strcmp(action, "submit") == 0) {
+            const char *val = inline_val ? inline_val : ((i + 1 < argc) ? argv[++i] : NULL);
+            if (val && parse_i64_local(val, &budget_ram_mb) && budget_ram_mb >= 0) {
+                has_budget_ram = 1;
+            }
+        } else {
+            yyjson_mut_doc_free(qdoc);
+            return -1;
+        }
+    }
+
+    yyjson_mut_obj_add_str(qdoc, qroot, "action", action);
+
+    if (strcmp(action, "submit") == 0) {
+        if (submit_argv_start > 0 && submit_argv_start < argc) {
+            yyjson_mut_val *sargv = yyjson_mut_arr(qdoc);
+            for (int k = submit_argv_start; k < argc; k++) {
+                yyjson_mut_arr_add_str(qdoc, sargv, argv[k] ? argv[k] : "");
+            }
+            yyjson_mut_obj_add_val(qdoc, qroot, "argv", sargv);
+        } else if (submit_op && submit_op[0] != '\0') {
+            yyjson_mut_obj_add_str(qdoc, qroot, "op", submit_op);
+            if (submit_params && submit_params[0] != '\0') {
+                yyjson_doc *pdoc = yyjson_read(submit_params, strlen(submit_params), 0);
+                yyjson_val *proot = pdoc ? yyjson_doc_get_root(pdoc) : NULL;
+                if (proot && yyjson_is_obj(proot)) {
+                    yyjson_mut_val *cp = yyjson_val_mut_copy(qdoc, proot);
+                    if (cp) yyjson_mut_obj_add_val(qdoc, qroot, "params", cp);
+                } else {
+                    yyjson_mut_obj_add_str(qdoc, qroot, "params", submit_params);
+                }
+                if (pdoc) yyjson_doc_free(pdoc);
+            }
+            if (submit_save && submit_save[0] != '\0') {
+                yyjson_mut_obj_add_str(qdoc, qroot, "save", submit_save);
+            }
+        } else {
+            yyjson_mut_doc_free(qdoc);
+            frdc_emit_error_envelope(
+                pack, op_name, "usage/missing-required", 2, 1,
+                "job submit requires a command (e.g. 'frdc job submit -- <cmd> ...' or '--op <op_id>').",
+                "op", "command argv or --op", NULL,
+                "Pass target command tokens after 'frdc job submit' or supply --op <op_id>.",
+                frdc_monotonic_ms() - t0_ms);
+            return 2;
+        }
+
+        char cwd_buf[FRDC_PATH_MAX];
+        cwd_buf[0] = '\0';
+#ifdef _WIN32
+        (void)_getcwd(cwd_buf, (int)sizeof(cwd_buf));
+#else
+        if (!getcwd(cwd_buf, sizeof(cwd_buf))) cwd_buf[0] = '\0';
+#endif
+        if (cwd_buf[0] != '\0') yyjson_mut_obj_add_strcpy(qdoc, qroot, "cwd", cwd_buf);
+        const char *droot = getenv("FRDC_DATA_ROOT");
+        if (droot && droot[0] != '\0') yyjson_mut_obj_add_str(qdoc, qroot, "data_root", droot);
+        const char *eff_ag = agent_id_arg ? agent_id_arg : getenv("FRDC_AGENT_ID");
+        if (eff_ag && eff_ag[0] != '\0') yyjson_mut_obj_add_str(qdoc, qroot, "agent_id", eff_ag);
+        if (has_budget_wall) yyjson_mut_obj_add_sint(qdoc, qroot, "budget_wall_ms", budget_wall_ms);
+        if (has_budget_ram) yyjson_mut_obj_add_sint(qdoc, qroot, "budget_ram_mb", budget_ram_mb);
+    } else if (strcmp(action, "status") == 0 || strcmp(action, "result") == 0 ||
+               strcmp(action, "cancel") == 0) {
+        if (!target_job_id || target_job_id[0] == '\0') {
+            yyjson_mut_doc_free(qdoc);
+            frdc_emit_error_envelope(
+                pack, op_name, "usage/missing-required", 2, 1,
+                "Missing required job_id.", "job_id", "job_<hex>_<seq>", NULL,
+                "Pass a job ID as positional argument or via --job-id <id>.",
+                frdc_monotonic_ms() - t0_ms);
+            return 2;
+        }
+        yyjson_mut_obj_add_str(qdoc, qroot, "job_id", target_job_id);
+        if (strcmp(action, "cancel") == 0 && cancel_reason) {
+            yyjson_mut_obj_add_str(qdoc, qroot, "reason", cancel_reason);
+        }
+    } else if (strcmp(action, "list") == 0) {
+        if (list_status && list_status[0] != '\0') {
+            yyjson_mut_obj_add_str(qdoc, qroot, "status", list_status);
+        }
+        if (agent_id_arg && agent_id_arg[0] != '\0') {
+            yyjson_mut_obj_add_str(qdoc, qroot, "agent_id", agent_id_arg);
+        }
+        yyjson_mut_obj_add_int(qdoc, qroot, "limit", list_limit);
+    } else if (strcmp(action, "wait") == 0) {
+        if (wait_ids_count == 0U) {
+            yyjson_mut_doc_free(qdoc);
+            frdc_emit_error_envelope(
+                pack, op_name, "usage/missing-required", 2, 1,
+                "job wait requires at least one job ID.", "job_ids", "job_<hex>_<seq>", NULL,
+                "Pass one or more job IDs: 'frdc job wait <id1> [<id2> ...] [--all|--any]'.",
+                frdc_monotonic_ms() - t0_ms);
+            return 2;
+        }
+        yyjson_mut_obj_add_val(qdoc, qroot, "job_ids", wait_ids_arr);
+        yyjson_mut_obj_add_str(qdoc, qroot, "mode", wait_mode_any ? "any" : "all");
+        yyjson_mut_obj_add_sint(qdoc, qroot, "timeout_ms", wait_timeout_ms);
+        yyjson_mut_obj_add_bool(qdoc, qroot, "emit_result", wait_emit_result != 0);
+    }
+
+    size_t qlen = 0U;
+    char *qjson = yyjson_mut_write(qdoc, 0, &qlen);
+    yyjson_mut_doc_free(qdoc);
+    if (!qjson || qlen > (size_t)FRDIPC_MAX_PAYLOAD) {
+        free(qjson);
+        return 6;
+    }
+
+    char sock_path[FRDC_PATH_MAX];
+    if (frdc_resolve_socket_path(sock_override, sock_path, sizeof(sock_path)) != 0) {
+        free(qjson);
+        frdc_emit_error_envelope(
+            pack, op_name, "env/overwatch-required", 6, 1,
+            "Unable to resolve Overwatch socket path.", NULL, NULL, NULL,
+            "Pass --socket <path> or check FRDC_SOCKET.", frdc_monotonic_ms() - t0_ms);
+        return 6;
+    }
+
+    frdc_ipc_frame_t reply;
+    memset(&reply, 0, sizeof(reply));
+    char err_buf[256];
+    err_buf[0] = '\0';
+    int allow_auto = (strcmp(action, "submit") == 0 && frdc_daemon_enabled(saw_no_daemon)) ? 1 : 0;
+
+    int rc = frdc_ipc_exchange(
+        sock_path,
+        allow_auto ? engine_path : NULL,
+        allow_auto,
+        FRDIPC_MSG_JOB_QUERY,
+        0U,
+        1U,
+        (const uint8_t *)qjson,
+        (uint32_t)qlen,
+        &reply,
+        err_buf,
+        sizeof(err_buf));
+    free(qjson);
+
+    if (rc != 0 ||
+        (reply.msg_type != FRDIPC_MSG_JOB_ACCEPTED &&
+         reply.msg_type != FRDIPC_MSG_JOB_STATE &&
+         reply.msg_type != FRDIPC_MSG_REJECTED) ||
+        !reply.payload || reply.payload_len == 0U) {
+        frdc_ipc_frame_free(&reply);
+        char msg[FRDC_PATH_MAX + 96];
+        snprintf(msg, sizeof(msg),
+                 "Overwatch async job broker is unavailable at '%s'.", sock_path);
+        frdc_emit_error_envelope(
+            pack, op_name, "env/overwatch-required", 6, 1,
+            msg, NULL, NULL, NULL,
+            "Start Overwatch or point --socket / FRDC_SOCKET to a live Overwatch broker.",
+            frdc_monotonic_ms() - t0_ms);
+        return 6;
+    }
+
+    yyjson_doc *rdoc = yyjson_read((const char *)reply.payload, (size_t)reply.payload_len, 0);
+    yyjson_val *rroot = rdoc ? yyjson_doc_get_root(rdoc) : NULL;
+    if (!rroot || !yyjson_is_obj(rroot)) {
+        if (rdoc) yyjson_doc_free(rdoc);
+        frdc_ipc_frame_free(&reply);
+        frdc_emit_error_envelope(
+            pack, op_name, "env/daemon-eof", 6, 1,
+            "Overwatch returned an invalid job response.", NULL, NULL, NULL, NULL,
+            frdc_monotonic_ms() - t0_ms);
+        return 6;
+    }
+
+    if (reply.msg_type == FRDIPC_MSG_REJECTED) {
+        yyjson_val *vc = yyjson_obj_get(rroot, "code");
+        yyjson_val *vm = yyjson_obj_get(rroot, "message");
+        yyjson_val *vh = yyjson_obj_get(rroot, "fix_hint");
+        yyjson_val *vr = yyjson_obj_get(rroot, "retryable");
+        yyjson_val *ve = yyjson_obj_get(rroot, "exit_code");
+        int ec = (ve && yyjson_is_int(ve) && yyjson_get_int(ve) > 0) ? yyjson_get_int(ve) : 6;
+        frdc_emit_error_envelope(
+            pack, op_name,
+            (vc && yyjson_is_str(vc)) ? yyjson_get_str(vc) : "env/queue-full",
+            ec,
+            (vr && yyjson_is_bool(vr)) ? (yyjson_get_bool(vr) ? 1 : 0) : 1,
+            (vm && yyjson_is_str(vm)) ? yyjson_get_str(vm) : "Async job request rejected.",
+            NULL, NULL, NULL,
+            (vh && yyjson_is_str(vh)) ? yyjson_get_str(vh) : NULL,
+            frdc_monotonic_ms() - t0_ms);
+        yyjson_doc_free(rdoc);
+        frdc_ipc_frame_free(&reply);
+        return ec;
+    }
+
+    yyjson_val *vok = yyjson_obj_get(rroot, "ok");
+    if (vok && yyjson_is_bool(vok) && !yyjson_get_bool(vok)) {
+        yyjson_val *vc = yyjson_obj_get(rroot, "error_code");
+        yyjson_val *vm = yyjson_obj_get(rroot, "message");
+        yyjson_val *vr = yyjson_obj_get(rroot, "retryable");
+        yyjson_val *ve = yyjson_obj_get(rroot, "exit_code");
+        int ec = (ve && yyjson_is_int(ve) && yyjson_get_int(ve) > 0) ? yyjson_get_int(ve) : 6;
+        frdc_emit_error_envelope(
+            pack, op_name,
+            (vc && yyjson_is_str(vc)) ? yyjson_get_str(vc) : "env/job-failed",
+            ec,
+            (vr && yyjson_is_bool(vr)) ? (yyjson_get_bool(vr) ? 1 : 0) : 0,
+            (vm && yyjson_is_str(vm)) ? yyjson_get_str(vm) : "Job query failed.",
+            NULL, NULL, NULL, NULL, frdc_monotonic_ms() - t0_ms);
+        yyjson_doc_free(rdoc);
+        frdc_ipc_frame_free(&reply);
+        return ec;
+    }
+
+    if (strcmp(action, "list") == 0) {
+        emit_job_table_envelope(
+            pack, op_name, yyjson_obj_get(rroot, "jobs"), 0, 0, NULL, 0,
+            frdc_monotonic_ms() - t0_ms);
+    } else if (strcmp(action, "wait") == 0) {
+        yyjson_val *vm = yyjson_obj_get(rroot, "mode");
+        yyjson_val *vt = yyjson_obj_get(rroot, "timed_out");
+        emit_job_table_envelope(
+            pack, op_name, yyjson_obj_get(rroot, "jobs"), 1, wait_emit_result,
+            (vm && yyjson_is_str(vm)) ? yyjson_get_str(vm) : (wait_mode_any ? "any" : "all"),
+            (vt && yyjson_is_bool(vt) && yyjson_get_bool(vt)) ? 1 : 0,
+            frdc_monotonic_ms() - t0_ms);
+    } else if (strcmp(action, "result") == 0) {
+        char *res_str = NULL;
+        yyjson_val *vr = yyjson_obj_get(rroot, "result");
+        if (vr && !yyjson_is_null(vr)) {
+            if (yyjson_is_str(vr)) {
+                size_t rl = yyjson_get_len(vr);
+                res_str = (char *)malloc(rl + 1U);
+                if (res_str) {
+                    memcpy(res_str, yyjson_get_str(vr), rl);
+                    res_str[rl] = '\0';
+                }
+            } else {
+                res_str = yyjson_val_write(vr, 0, NULL);
+            }
+        }
+        emit_job_kv_envelope(pack, op_name, rroot, res_str, frdc_monotonic_ms() - t0_ms);
+        free(res_str);
+    } else {
+        emit_job_kv_envelope(pack, op_name, rroot, NULL, frdc_monotonic_ms() - t0_ms);
+    }
+
+    yyjson_doc_free(rdoc);
+    frdc_ipc_frame_free(&reply);
+    return 0;
+}
+
+/* -------------------------------------------------------------------------
+ * Zero-Julia C99 fast-path for `frdc skill print` & `frdc skill install`
+ * ------------------------------------------------------------------------- */
+
+static int skill_path_join(char *out, size_t cap, const char *a, const char *b) {
+    if (!out || cap < 2U || !a || !b) return -1;
+#ifdef _WIN32
+    const char sep = '\\';
+#else
+    const char sep = '/';
+#endif
+    size_t alen = strlen(a);
+    size_t blen = strlen(b);
+    while (alen > 1U && (a[alen - 1U] == '/' || a[alen - 1U] == '\\')) {
+#ifdef _WIN32
+        if (alen == 3U && isalpha((unsigned char)a[0]) && a[1] == ':') break;
+#endif
+        alen--;
+    }
+    while (blen > 0U && (b[0] == '/' || b[0] == '\\')) {
+        b++;
+        blen--;
+    }
+    int need_sep = (alen > 0U && blen > 0U && a[alen - 1U] != '/' && a[alen - 1U] != '\\') ? 1 : 0;
+    if (alen + (size_t)need_sep + blen + 1U > cap) return -1;
+    if (alen > 0U) memcpy(out, a, alen);
+    size_t pos = alen;
+    if (need_sep) out[pos++] = sep;
+    for (size_t i = 0U; i < blen; i++) {
+#ifdef _WIN32
+        out[pos++] = (b[i] == '/') ? '\\' : b[i];
+#else
+        out[pos++] = b[i];
+#endif
+    }
+    out[pos] = '\0';
+    return 0;
+}
+
+static int skill_rel_path_safe(const char *rel) {
+    if (!rel || rel[0] == '\0') return 0;
+    if (rel[0] == '/' || rel[0] == '\\') return 0;
+    const char *p = rel;
+    while (*p != '\0') {
+        const char *seg_start = p;
+        while (*p != '\0' && *p != '/') {
+            if (*p == '\\' || *p == ':') return 0;
+            p++;
+        }
+        size_t slen = (size_t)(p - seg_start);
+        if (slen == 0U) return 0;
+        if (slen == 1U && seg_start[0] == '.') return 0;
+        if (slen == 2U && seg_start[0] == '.' && seg_start[1] == '.') return 0;
+        if (*p == '/') {
+            p++;
+            if (*p == '\0') return 0;
+        }
+    }
+    return 1;
+}
+
+static int skill_mkdir_p(const char *dir_path) {
+    if (!dir_path || dir_path[0] == '\0') return -1;
+    size_t len = strlen(dir_path);
+    if (len >= FRDC_PATH_MAX) return -1;
+    char tmp[FRDC_PATH_MAX];
+    memcpy(tmp, dir_path, len + 1U);
+
+#ifdef _WIN32
+    for (size_t i = 0U; i < len; i++) {
+        if (tmp[i] == '/') tmp[i] = '\\';
+    }
+    while (len > 1U && tmp[len - 1U] == '\\') {
+        if (len == 3U && isalpha((unsigned char)tmp[0]) && tmp[1] == ':') break;
+        tmp[--len] = '\0';
+    }
+    size_t start = 0U;
+    if (len >= 3U && isalpha((unsigned char)tmp[0]) && tmp[1] == ':' && tmp[2] == '\\') {
+        start = 3U;
+    } else if (len >= 2U && tmp[0] == '\\' && tmp[1] == '\\') {
+        start = 2U;
+        while (start < len && tmp[start] != '\\') start++;
+        if (start < len) start++;
+        while (start < len && tmp[start] != '\\') start++;
+        if (start < len) start++;
+    } else if (tmp[0] == '\\') {
+        start = 1U;
+    }
+
+    wchar_t wtmp[FRDC_PATH_MAX];
+    for (size_t i = start; i <= len; i++) {
+        if (tmp[i] == '\\' || tmp[i] == '\0') {
+            char saved = tmp[i];
+            tmp[i] = '\0';
+            if (tmp[0] != '\0') {
+                if (MultiByteToWideChar(CP_UTF8, 0, tmp, -1, wtmp, (int)FRDC_PATH_MAX) <= 0) {
+                    return -1;
+                }
+                DWORD cur_attrs = GetFileAttributesW(wtmp);
+                if (cur_attrs == INVALID_FILE_ATTRIBUTES ||
+                    (cur_attrs & FILE_ATTRIBUTE_DIRECTORY) == 0UL) {
+                    if (!CreateDirectoryW(wtmp, NULL)) {
+                        DWORD err = GetLastError();
+                        if (err != ERROR_ALREADY_EXISTS) return -1;
+                    }
+                }
+            }
+            tmp[i] = saved;
+        }
+    }
+    if (MultiByteToWideChar(CP_UTF8, 0, tmp, -1, wtmp, (int)FRDC_PATH_MAX) <= 0) return -1;
+    DWORD attrs = GetFileAttributesW(wtmp);
+    return (attrs != INVALID_FILE_ATTRIBUTES && (attrs & FILE_ATTRIBUTE_DIRECTORY) != 0UL) ? 0 : -1;
+#else
+    while (len > 1U && tmp[len - 1U] == '/') {
+        tmp[--len] = '\0';
+    }
+    for (size_t i = 1U; i <= len; i++) {
+        if (tmp[i] == '/' || tmp[i] == '\0') {
+            char saved = tmp[i];
+            tmp[i] = '\0';
+            if (tmp[0] != '\0') {
+                struct stat cur_st;
+                memset(&cur_st, 0, sizeof(cur_st));
+                if (!(stat(tmp, &cur_st) == 0 && S_ISDIR(cur_st.st_mode))) {
+                    if (mkdir(tmp, 0755) != 0 && errno != EEXIST) {
+                        return -1;
+                    }
+                }
+            }
+            tmp[i] = saved;
+        }
+    }
+    struct stat st;
+    memset(&st, 0, sizeof(st));
+    return (stat(tmp, &st) == 0 && S_ISDIR(st.st_mode)) ? 0 : -1;
+#endif
+}
+
+static int skill_write_file(const char *path, const char *data, size_t len) {
+    if (!path || path[0] == '\0') return -1;
+#ifdef _WIN32
+    wchar_t wpath[FRDC_PATH_MAX];
+    if (MultiByteToWideChar(CP_UTF8, 0, path, -1, wpath, (int)FRDC_PATH_MAX) <= 0) return -1;
+    HANDLE h = CreateFileW(
+        wpath, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+    if (h == INVALID_HANDLE_VALUE) return -1;
+    size_t sent = 0U;
+    while (sent < len) {
+        DWORD chunk = (len - sent > 65536U) ? 65536U : (DWORD)(len - sent);
+        DWORD written = 0UL;
+        if (!WriteFile(h, data + sent, chunk, &written, NULL) || written == 0UL) {
+            CloseHandle(h);
+            return -1;
+        }
+        sent += (size_t)written;
+    }
+    CloseHandle(h);
+    return 0;
+#else
+    FILE *fp = fopen(path, "wb");
+    if (!fp) return -1;
+    if (len > 0U && fwrite(data, 1U, len, fp) != len) {
+        (void)fclose(fp);
+        return -1;
+    }
+    return (fclose(fp) == 0) ? 0 : -1;
+#endif
+}
+
+#ifndef _WIN32
+static int skill_norm_posix(const char *abs_in, char *out, size_t cap) {
+    if (!abs_in || abs_in[0] != '/' || !out || cap < 2U) return -1;
+    const char *seg_ptr[512];
+    size_t seg_len[512];
+    size_t depth = 0U;
+
+    const char *p = abs_in;
+    while (*p != '\0') {
+        while (*p == '/') p++;
+        if (*p == '\0') break;
+        const char *end = p;
+        while (*end != '\0' && *end != '/') end++;
+        size_t slen = (size_t)(end - p);
+        if (slen == 1U && p[0] == '.') {
+            /* skip */
+        } else if (slen == 2U && p[0] == '.' && p[1] == '.') {
+            if (depth > 0U) depth--;
+        } else {
+            if (depth >= 512U) return -1;
+            seg_ptr[depth] = p;
+            seg_len[depth] = slen;
+            depth++;
+        }
+        p = end;
+    }
+
+    if (depth == 0U) {
+        out[0] = '/';
+        out[1] = '\0';
+        return 0;
+    }
+    size_t w = 0U;
+    for (size_t i = 0U; i < depth; i++) {
+        if (w + 1U + seg_len[i] >= cap) return -1;
+        out[w++] = '/';
+        memcpy(out + w, seg_ptr[i], seg_len[i]);
+        w += seg_len[i];
+    }
+    out[w] = '\0';
+    return 0;
+}
+
+static int skill_make_abs_norm_posix(const char *raw, char *out, size_t cap) {
+    if (!raw || raw[0] == '\0' || !out || cap < 2U) return -1;
+    char joined[FRDC_PATH_MAX];
+    if (raw[0] == '/') {
+        size_t rlen = strlen(raw);
+        if (rlen >= sizeof(joined)) return -1;
+        memcpy(joined, raw, rlen + 1U);
+    } else {
+        char cwd[FRDC_PATH_MAX];
+        if (!getcwd(cwd, sizeof(cwd))) return -1;
+        if (skill_path_join(joined, sizeof(joined), cwd, raw) != 0) return -1;
+    }
+    return skill_norm_posix(joined, out, cap);
+}
+#endif
+
+static int skill_canonicalize_path(const char *raw, char *out, size_t cap) {
+    if (!raw || raw[0] == '\0' || !out || cap < 2U) return -1;
+#ifdef _WIN32
+    wchar_t wraw[FRDC_PATH_MAX];
+    wchar_t wfull[FRDC_PATH_MAX];
+    if (MultiByteToWideChar(CP_UTF8, 0, raw, -1, wraw, (int)FRDC_PATH_MAX) <= 0) return -1;
+    DWORD flen = GetFullPathNameW(wraw, (DWORD)FRDC_PATH_MAX, wfull, NULL);
+    if (flen == 0UL || flen >= (DWORD)FRDC_PATH_MAX) return -1;
+    int ulen = WideCharToMultiByte(CP_UTF8, 0, wfull, -1, out, (int)cap, NULL, NULL);
+    if (ulen <= 0) return -1;
+    size_t olen = strlen(out);
+    while (olen > 1U && out[olen - 1U] == '\\') {
+        if (olen == 3U && isalpha((unsigned char)out[0]) && out[1] == ':') break;
+        out[--olen] = '\0';
+    }
+    return 0;
+#else
+    char norm[FRDC_PATH_MAX];
+    if (skill_make_abs_norm_posix(raw, norm, sizeof(norm)) != 0) return -1;
+    size_t cur_len = strlen(norm);
+    if (cur_len >= FRDC_PATH_MAX) return -1;
+
+    char cur[FRDC_PATH_MAX];
+    memcpy(cur, norm, cur_len + 1U);
+
+    size_t tail_off[512];
+    size_t tail_len[512];
+    size_t ntail = 0U;
+
+    for (;;) {
+        char *rp = realpath(cur, NULL);
+        if (rp) {
+            size_t rlen = strlen(rp);
+            if (rlen >= cap) {
+                free(rp);
+                return -1;
+            }
+            memcpy(out, rp, rlen + 1U);
+            free(rp);
+            size_t w = rlen;
+            for (size_t k = ntail; k > 0U; k--) {
+                size_t toff = tail_off[k - 1U];
+                size_t tlen = tail_len[k - 1U];
+                int need_slash = (w > 0U && out[w - 1U] != '/') ? 1 : 0;
+                if (w + (size_t)need_slash + tlen >= cap) return -1;
+                if (need_slash) out[w++] = '/';
+                memcpy(out + w, norm + toff, tlen);
+                w += tlen;
+                out[w] = '\0';
+            }
+            return 0;
+        }
+        if (cur_len <= 1U) break;
+        size_t slash_idx = cur_len - 1U;
+        while (slash_idx > 0U && cur[slash_idx] != '/') slash_idx--;
+        size_t seg_start = slash_idx + 1U;
+        size_t seg_l = cur_len - seg_start;
+        if (ntail >= 512U) return -1;
+        tail_off[ntail] = seg_start;
+        tail_len[ntail] = seg_l;
+        ntail++;
+        cur_len = (slash_idx == 0U) ? 1U : slash_idx;
+        cur[cur_len] = '\0';
+    }
+    return -1;
+#endif
+}
+
+static int skill_path_within_root(const char *target, const char *root) {
+    if (!target || !root || root[0] == '\0') return 0;
+    size_t tlen = strlen(target);
+    size_t rlen = strlen(root);
+    if (tlen < rlen) return 0;
+#ifdef _WIN32
+    for (size_t i = 0U; i < rlen; i++) {
+        if (tolower((unsigned char)target[i]) != tolower((unsigned char)root[i])) return 0;
+    }
+    if (tlen == rlen) return 1;
+    if (root[rlen - 1U] == '\\') return 1;
+    return (target[rlen] == '\\') ? 1 : 0;
+#else
+    if (memcmp(target, root, rlen) != 0) return 0;
+    if (tlen == rlen) return 1;
+    if (root[rlen - 1U] == '/') return 1;
+    return (target[rlen] == '/') ? 1 : 0;
+#endif
+}
+
+static int skill_resolve_target_dir(
+    const char *raw_target,
+    char *out,
+    size_t cap,
+    int *denied_out,
+    char *root_out,
+    size_t root_cap)
+{
+    if (denied_out) *denied_out = 0;
+    if (root_out && root_cap > 0U) root_out[0] = '\0';
+    if (!raw_target || raw_target[0] == '\0' || !out || cap < 2U) return -1;
+
+    const char *env_root = getenv("FRDC_DATA_ROOT");
+    char trimmed_root[FRDC_PATH_MAX];
+    trimmed_root[0] = '\0';
+    if (env_root) {
+        const char *s = env_root;
+        while (*s == ' ' || *s == '\t' || *s == '\r' || *s == '\n') s++;
+        size_t slen = strlen(s);
+        while (slen > 0U && (s[slen - 1U] == ' ' || s[slen - 1U] == '\t' ||
+                             s[slen - 1U] == '\r' || s[slen - 1U] == '\n')) {
+            slen--;
+        }
+        if (slen > 0U && slen < sizeof(trimmed_root)) {
+            memcpy(trimmed_root, s, slen);
+            trimmed_root[slen] = '\0';
+        }
+    }
+
+    if (trimmed_root[0] != '\0') {
+        char root_real[FRDC_PATH_MAX];
+        char target_real[FRDC_PATH_MAX];
+        if (skill_canonicalize_path(trimmed_root, root_real, sizeof(root_real)) != 0 ||
+            skill_canonicalize_path(raw_target, target_real, sizeof(target_real)) != 0) {
+            return -1;
+        }
+        if (!skill_path_within_root(target_real, root_real)) {
+            if (denied_out) *denied_out = 1;
+            if (root_out && root_cap > 0U) {
+                size_t rn = strlen(trimmed_root);
+                if (rn >= root_cap) rn = root_cap - 1U;
+                memcpy(root_out, trimmed_root, rn);
+                root_out[rn] = '\0';
+            }
+            return -1;
+        }
+        size_t trlen = strlen(target_real);
+        if (trlen >= cap) return -1;
+        memcpy(out, target_real, trlen + 1U);
+        return 0;
+    }
+
+#ifdef _WIN32
+    return skill_canonicalize_path(raw_target, out, cap);
+#else
+    return skill_make_abs_norm_posix(raw_target, out, cap);
+#endif
+}
+
+static const char *skill_resolve_file_alias(const char *raw) {
+    char low[128];
+    str_trim_lower(raw ? raw : "", low, sizeof(low));
+    if (strcmp(low, "skill.md") == 0 || strcmp(low, "skill") == 0) {
+        return "SKILL.md";
+    }
+    if (strcmp(low, "recipes") == 0 || strcmp(low, "references/recipes.md") == 0) {
+        return "references/recipes.md";
+    }
+    if (strcmp(low, "structural-dsl") == 0 || strcmp(low, "references/structural-dsl.md") == 0) {
+        return "references/structural-dsl.md";
+    }
+    if (strcmp(low, "error-recovery") == 0 || strcmp(low, "references/error-recovery.md") == 0) {
+        return "references/error-recovery.md";
+    }
+    if (strcmp(low, "overwatch-env") == 0 || strcmp(low, "references/overwatch-env.md") == 0) {
+        return "references/overwatch-env.md";
+    }
+    return NULL;
+}
+
+static void emit_skill_print_envelope(
+    const frdc_pack_t *pack,
+    const char *rel_file,
+    const char *content,
+    size_t content_len,
+    double elapsed_ms)
+{
+    yyjson_mut_doc *doc = yyjson_mut_doc_new(NULL);
+    if (!doc) return;
+
+    yyjson_mut_val *root = yyjson_mut_obj(doc);
+    yyjson_mut_doc_set_root(doc, root);
+    yyjson_mut_obj_add_int(doc, root, "schema_version", 2);
+    yyjson_mut_obj_add_str(doc, root, "mode", "single");
+    yyjson_mut_obj_add_str(doc, root, "status", "ok");
+    yyjson_mut_obj_add_str(doc, root, "op", "skill.print");
+    yyjson_mut_obj_add_val(doc, root, "meta", build_envelope_meta(doc, pack, elapsed_ms));
+
+    yyjson_mut_val *tables = yyjson_mut_arr(doc);
+    yyjson_mut_val *tbl = yyjson_mut_obj(doc);
+    yyjson_mut_obj_add_str(doc, tbl, "name", "result");
+    yyjson_mut_obj_add_str(doc, tbl, "layout", "columnar");
+
+    yyjson_mut_val *schema = yyjson_mut_arr(doc);
+    add_schema_col(doc, schema, "file", "string");
+    add_schema_col(doc, schema, "bytes", "int64");
+    add_schema_col(doc, schema, "content", "string");
+    yyjson_mut_obj_add_val(doc, tbl, "schema", schema);
+    yyjson_mut_obj_add_int(doc, tbl, "nrows_total", 1);
+    yyjson_mut_obj_add_int(doc, tbl, "nrows_returned", 1);
+    yyjson_mut_obj_add_bool(doc, tbl, "truncated", false);
+
+    yyjson_mut_val *cols = yyjson_mut_obj(doc);
+    yyjson_mut_val *c_file = yyjson_mut_arr(doc);
+    yyjson_mut_val *c_bytes = yyjson_mut_arr(doc);
+    yyjson_mut_val *c_content = yyjson_mut_arr(doc);
+    yyjson_mut_arr_add_str(doc, c_file, rel_file);
+    yyjson_mut_arr_add_uint(doc, c_bytes, (uint64_t)content_len);
+    yyjson_mut_arr_add_strncpy(doc, c_content, content ? content : "", content_len);
+    yyjson_mut_obj_add_val(doc, cols, "file", c_file);
+    yyjson_mut_obj_add_val(doc, cols, "bytes", c_bytes);
+    yyjson_mut_obj_add_val(doc, cols, "content", c_content);
+    yyjson_mut_obj_add_val(doc, tbl, "columns", cols);
+    yyjson_mut_arr_append(tables, tbl);
+
+    yyjson_mut_obj_add_val(doc, root, "tables", tables);
+    yyjson_mut_obj_add_val(doc, root, "reports", yyjson_mut_obj(doc));
+    yyjson_mut_obj_add_val(doc, root, "artifacts", yyjson_mut_arr(doc));
+    yyjson_mut_obj_add_null(doc, root, "nodes");
+    yyjson_mut_obj_add_val(doc, root, "warnings", yyjson_mut_arr(doc));
+    yyjson_mut_obj_add_null(doc, root, "error");
+
+    write_mut_doc_stdout(doc);
+    yyjson_mut_doc_free(doc);
+}
+
+static void emit_skill_install_envelope(
+    const frdc_pack_t *pack,
+    const char *dest,
+    const char *agent,
+    size_t files_written,
+    size_t total_bytes,
+    double elapsed_ms)
+{
+    yyjson_mut_doc *doc = yyjson_mut_doc_new(NULL);
+    if (!doc) return;
+
+    yyjson_mut_val *root = yyjson_mut_obj(doc);
+    yyjson_mut_doc_set_root(doc, root);
+    yyjson_mut_obj_add_int(doc, root, "schema_version", 2);
+    yyjson_mut_obj_add_str(doc, root, "mode", "single");
+    yyjson_mut_obj_add_str(doc, root, "status", "ok");
+    yyjson_mut_obj_add_str(doc, root, "op", "skill.install");
+    yyjson_mut_obj_add_val(doc, root, "meta", build_envelope_meta(doc, pack, elapsed_ms));
+
+    yyjson_mut_val *tables = yyjson_mut_arr(doc);
+    yyjson_mut_val *tbl = yyjson_mut_obj(doc);
+    yyjson_mut_obj_add_str(doc, tbl, "name", "result");
+    yyjson_mut_obj_add_str(doc, tbl, "layout", "columnar");
+
+    yyjson_mut_val *schema = yyjson_mut_arr(doc);
+    add_schema_col(doc, schema, "dest", "string");
+    add_schema_col(doc, schema, "agent", "string");
+    add_schema_col(doc, schema, "files_written", "int64");
+    add_schema_col(doc, schema, "total_bytes", "int64");
+    yyjson_mut_obj_add_val(doc, tbl, "schema", schema);
+    yyjson_mut_obj_add_int(doc, tbl, "nrows_total", 1);
+    yyjson_mut_obj_add_int(doc, tbl, "nrows_returned", 1);
+    yyjson_mut_obj_add_bool(doc, tbl, "truncated", false);
+
+    yyjson_mut_val *cols = yyjson_mut_obj(doc);
+    yyjson_mut_val *c_dest = yyjson_mut_arr(doc);
+    yyjson_mut_val *c_agent = yyjson_mut_arr(doc);
+    yyjson_mut_val *c_files = yyjson_mut_arr(doc);
+    yyjson_mut_val *c_bytes = yyjson_mut_arr(doc);
+    yyjson_mut_arr_add_strcpy(doc, c_dest, dest);
+    yyjson_mut_arr_add_strcpy(doc, c_agent, agent);
+    yyjson_mut_arr_add_uint(doc, c_files, (uint64_t)files_written);
+    yyjson_mut_arr_add_uint(doc, c_bytes, (uint64_t)total_bytes);
+    yyjson_mut_obj_add_val(doc, cols, "dest", c_dest);
+    yyjson_mut_obj_add_val(doc, cols, "agent", c_agent);
+    yyjson_mut_obj_add_val(doc, cols, "files_written", c_files);
+    yyjson_mut_obj_add_val(doc, cols, "total_bytes", c_bytes);
+    yyjson_mut_obj_add_val(doc, tbl, "columns", cols);
+    yyjson_mut_arr_append(tables, tbl);
+
+    yyjson_mut_obj_add_val(doc, root, "tables", tables);
+    yyjson_mut_obj_add_val(doc, root, "reports", yyjson_mut_obj(doc));
+    yyjson_mut_obj_add_val(doc, root, "artifacts", yyjson_mut_arr(doc));
+    yyjson_mut_obj_add_null(doc, root, "nodes");
+    yyjson_mut_obj_add_val(doc, root, "warnings", yyjson_mut_arr(doc));
+    yyjson_mut_obj_add_null(doc, root, "error");
+
+    write_mut_doc_stdout(doc);
+    yyjson_mut_doc_free(doc);
+}
+
+/* Fast-path `skill print` and `skill install` CLI handler.
+ * Returns >= 0 (process exit code) if handled locally, or -1 to fall back to engine. */
+static int handle_skill_cli(
+    const frdc_pack_t *pack,
+    int argc,
+    char **argv,
+    int first_cmd_idx,
+    double t0_ms)
+{
+    if (!pack || !pack->skill_bundle || !yyjson_is_obj(pack->skill_bundle)) return -1;
+    if (first_cmd_idx < 1 || first_cmd_idx >= argc || !argv[first_cmd_idx]) return -1;
+
+    const char *cmd = argv[first_cmd_idx];
+    int is_install = 0;
+    int cmd_end_idx = first_cmd_idx;
+
+    if (strcmp(cmd, "skill.print") == 0) {
+        is_install = 0;
+        cmd_end_idx = first_cmd_idx;
+    } else if (strcmp(cmd, "skill.install") == 0) {
+        is_install = 1;
+        cmd_end_idx = first_cmd_idx;
+    } else if (strcmp(cmd, "skill") == 0 &&
+               first_cmd_idx + 1 < argc &&
+               argv[first_cmd_idx + 1]) {
+        if (strcmp(argv[first_cmd_idx + 1], "print") == 0) {
+            is_install = 0;
+            cmd_end_idx = first_cmd_idx + 1;
+        } else if (strcmp(argv[first_cmd_idx + 1], "install") == 0) {
+            is_install = 1;
+            cmd_end_idx = first_cmd_idx + 1;
+        } else {
+            return -1;
+        }
+    } else {
+        return -1;
+    }
+
+    const char *op_name = is_install ? "skill.install" : "skill.print";
+    const char *schema_ref = is_install ? "frdc://schema/skill.install" : "frdc://schema/skill.print";
+    const char *file_arg = "SKILL.md";
+    const char *target_arg = NULL;
+    const char *agent_arg = "generic";
+    int force_flag = 0;
+    int format_text = 0;
+
+    for (int i = 1; i < argc; i++) {
+        if (i >= first_cmd_idx && i <= cmd_end_idx) continue;
+        const char *tok = argv[i];
+        if (!tok) continue;
+        if (strncmp(tok, "--", 2) != 0) {
+            return -1;
+        }
+
+        char flag[64];
+        const char *inline_val = split_flag_val(tok, flag, sizeof(flag));
+
+        if (strcmp(flag, "--no-daemon") == 0) {
+            if (inline_val) {
+                int bv = 0;
+                if (parse_bool_str_local(inline_val, &bv) != 0) return -1;
+            }
+            continue;
+        } else if (strcmp(flag, "--format") == 0) {
+            const char *val = inline_val;
+            if (!val) {
+                if (i + 1 >= argc || i + 1 == first_cmd_idx ||
+                    !argv[i + 1] || strncmp(argv[i + 1], "--", 2) == 0) {
+                    emit_error_envelope_ex(
+                        pack, op_name, "usage/missing-value", 2, 1,
+                        "Flag '--format' requires a value.", "--format", NULL, NULL,
+                        "Provide a value after --format.", schema_ref,
+                        NULL, NULL, 0, 0, frdc_monotonic_ms() - t0_ms);
+                    return 2;
+                }
+                val = argv[++i];
+            }
+            char fl[32];
+            str_trim_lower(val, fl, sizeof(fl));
+            if (strcmp(fl, "json") == 0) {
+                format_text = 0;
+            } else if (strcmp(fl, "text") == 0 && !is_install) {
+                format_text = 1;
+            } else {
+                return -1;
+            }
+        } else if (!is_install && strcmp(flag, "--file") == 0) {
+            const char *val = inline_val;
+            if (!val) {
+                if (i + 1 >= argc || i + 1 == first_cmd_idx ||
+                    !argv[i + 1] || strncmp(argv[i + 1], "--", 2) == 0) {
+                    emit_error_envelope_ex(
+                        pack, op_name, "usage/missing-value", 2, 1,
+                        "Flag '--file' requires a value.", "--file",
+                        "SKILL.md, recipes, structural-dsl, error-recovery, overwatch-env", NULL,
+                        "Provide a skill file name after --file.", schema_ref,
+                        NULL, NULL, 0, 0, frdc_monotonic_ms() - t0_ms);
+                    return 2;
+                }
+                val = argv[++i];
+            }
+            file_arg = val;
+        } else if (is_install && strcmp(flag, "--target") == 0) {
+            const char *val = inline_val;
+            if (!val) {
+                if (i + 1 >= argc || i + 1 == first_cmd_idx ||
+                    !argv[i + 1] || strncmp(argv[i + 1], "--", 2) == 0) {
+                    emit_error_envelope_ex(
+                        pack, op_name, "usage/missing-value", 2, 1,
+                        "Flag '--target' requires a value.", "--target", NULL, NULL,
+                        "Provide a directory path after --target.", schema_ref,
+                        NULL, NULL, 0, 0, frdc_monotonic_ms() - t0_ms);
+                    return 2;
+                }
+                val = argv[++i];
+            }
+            target_arg = val;
+        } else if (is_install && strcmp(flag, "--agent") == 0) {
+            const char *val = inline_val;
+            if (!val) {
+                if (i + 1 >= argc || i + 1 == first_cmd_idx ||
+                    !argv[i + 1] || strncmp(argv[i + 1], "--", 2) == 0) {
+                    emit_error_envelope_ex(
+                        pack, op_name, "usage/missing-value", 2, 1,
+                        "Flag '--agent' requires a value.", "--agent",
+                        "generic, claude, codex, antigravity, cursor", NULL,
+                        "Provide an agent target after --agent.", schema_ref,
+                        NULL, NULL, 0, 0, frdc_monotonic_ms() - t0_ms);
+                    return 2;
+                }
+                val = argv[++i];
+            }
+            agent_arg = val;
+        } else if (is_install && strcmp(flag, "--force") == 0) {
+            if (inline_val) {
+                int bv = 1;
+                if (parse_bool_str_local(inline_val, &bv) != 0) return -1;
+                force_flag = bv;
+            } else if (i + 1 < argc && i + 1 != first_cmd_idx && argv[i + 1]) {
+                int bv = 1;
+                if (parse_bool_str_local(argv[i + 1], &bv) == 0) {
+                    force_flag = bv;
+                    i++;
+                } else {
+                    force_flag = 1;
+                }
+            } else {
+                force_flag = 1;
+            }
+        } else if (is_install && strcmp(flag, "--no-force") == 0) {
+            if (inline_val) {
+                int bv = 1;
+                if (parse_bool_str_local(inline_val, &bv) != 0) return -1;
+                force_flag = !bv;
+            } else {
+                force_flag = 0;
+            }
+        } else {
+            return -1;
+        }
+    }
+
+    if (!is_install) {
+        const char *canon = skill_resolve_file_alias(file_arg);
+        if (!canon) {
+            char msg[320];
+            snprintf(msg, sizeof(msg), "Unknown skill file '%.200s'.", file_arg ? file_arg : "");
+            emit_error_envelope_ex(
+                pack, "skill.print", "usage/invalid-choice", 2, 1,
+                msg, "file",
+                "SKILL.md, skill, recipes, structural-dsl, error-recovery, overwatch-env",
+                file_arg,
+                "Use --file SKILL.md, recipes, structural-dsl, error-recovery, or overwatch-env.",
+                "frdc://schema/skill.print",
+                NULL, NULL, 0, 0, frdc_monotonic_ms() - t0_ms);
+            return 2;
+        }
+
+        yyjson_val *val = yyjson_obj_get(pack->skill_bundle, canon);
+        if (!val || !yyjson_is_str(val)) return -1;
+
+        const char *content = yyjson_get_str(val);
+        size_t content_len = yyjson_get_len(val);
+
+        if (format_text) {
+            if (content_len > 0U) {
+                (void)fwrite(content, 1U, content_len, stdout);
+                if (content[content_len - 1U] != '\n') {
+                    (void)fputc('\n', stdout);
+                }
+            }
+            (void)fflush(stdout);
+            return 0;
+        }
+
+        emit_skill_print_envelope(
+            pack, canon, content, content_len, frdc_monotonic_ms() - t0_ms);
+        return 0;
+    }
+
+    /* skill.install */
+    char agent_low[32];
+    str_trim_lower(agent_arg ? agent_arg : "generic", agent_low, sizeof(agent_low));
+    const char *agent_rel = NULL;
+    if (strcmp(agent_low, "generic") == 0 ||
+        strcmp(agent_low, "antigravity") == 0 ||
+        strcmp(agent_low, "codex") == 0) {
+        agent_rel = ".agents/skills/friedman-cli";
+    } else if (strcmp(agent_low, "claude") == 0) {
+        agent_rel = ".claude/skills/friedman-cli";
+    } else if (strcmp(agent_low, "cursor") == 0) {
+        agent_rel = ".cursor/skills/friedman-cli";
+    } else {
+        char msg[320];
+        snprintf(msg, sizeof(msg), "Invalid agent target '%.200s'.", agent_arg ? agent_arg : "");
+        emit_error_envelope_ex(
+            pack, "skill.install", "usage/invalid-choice", 2, 1,
+            msg, "agent", "generic, claude, codex, antigravity, cursor", agent_arg,
+            "Use --agent generic, claude, codex, antigravity, or cursor.",
+            "frdc://schema/skill.install",
+            NULL, NULL, 0, 0, frdc_monotonic_ms() - t0_ms);
+        return 2;
+    }
+
+    char target_trimmed[FRDC_PATH_MAX];
+    target_trimmed[0] = '\0';
+    if (target_arg) {
+        const char *ts = target_arg;
+        while (*ts == ' ' || *ts == '\t' || *ts == '\r' || *ts == '\n') ts++;
+        size_t tlen = strlen(ts);
+        while (tlen > 0U && (ts[tlen - 1U] == ' ' || ts[tlen - 1U] == '\t' ||
+                             ts[tlen - 1U] == '\r' || ts[tlen - 1U] == '\n')) {
+            tlen--;
+        }
+        if (tlen >= sizeof(target_trimmed)) return -1;
+        if (tlen > 0U) {
+            memcpy(target_trimmed, ts, tlen);
+            target_trimmed[tlen] = '\0';
+        }
+    }
+
+    char dest[FRDC_PATH_MAX];
+    dest[0] = '\0';
+    if (target_trimmed[0] != '\0') {
+        char resolved[FRDC_PATH_MAX];
+        char root_str[256];
+        int denied = 0;
+        if (skill_resolve_target_dir(
+                target_trimmed, resolved, sizeof(resolved),
+                &denied, root_str, sizeof(root_str)) != 0) {
+            if (denied) {
+                char msg[600];
+                char exp[320];
+                snprintf(msg, sizeof(msg),
+                         "Path '%.200s' resolves outside configured data root '%.200s'.",
+                         target_trimmed, root_str);
+                snprintf(exp, sizeof(exp), "path inside %.200s", root_str);
+                emit_error_envelope_ex(
+                    pack, "skill.install", "usage/path-denied", 2, 0,
+                    msg, "path", exp, target_trimmed,
+                    "Specify a path inside FRDC_DATA_ROOT or unset FRDC_DATA_ROOT.",
+                    "frdc://schema/skill.install",
+                    NULL, NULL, 0, 0, frdc_monotonic_ms() - t0_ms);
+                return 2;
+            }
+            return -1;
+        }
+
+        const char *slash = strrchr(resolved, '/');
+#ifdef _WIN32
+        const char *bslash = strrchr(resolved, '\\');
+        if (bslash && (!slash || bslash > slash)) slash = bslash;
+#endif
+        const char *base = slash ? (slash + 1) : resolved;
+        char cand[FRDC_PATH_MAX];
+        if (strcmp(base, "friedman-cli") == 0) {
+            size_t rlen = strlen(resolved);
+            if (rlen >= sizeof(cand)) return -1;
+            memcpy(cand, resolved, rlen + 1U);
+        } else {
+            if (skill_path_join(cand, sizeof(cand), resolved, "friedman-cli") != 0) return -1;
+        }
+        denied = 0;
+        root_str[0] = '\0';
+        if (skill_resolve_target_dir(
+                cand, dest, sizeof(dest),
+                &denied, root_str, sizeof(root_str)) != 0) {
+            if (denied) {
+                char msg[600];
+                char exp[320];
+                snprintf(msg, sizeof(msg),
+                         "Path '%.200s' resolves outside configured data root '%.200s'.",
+                         cand, root_str);
+                snprintf(exp, sizeof(exp), "path inside %.200s", root_str);
+                emit_error_envelope_ex(
+                    pack, "skill.install", "usage/path-denied", 2, 0,
+                    msg, "path", exp, cand,
+                    "Specify a path inside FRDC_DATA_ROOT or unset FRDC_DATA_ROOT.",
+                    "frdc://schema/skill.install",
+                    NULL, NULL, 0, 0, frdc_monotonic_ms() - t0_ms);
+                return 2;
+            }
+            return -1;
+        }
+    } else {
+#ifdef _WIN32
+        const char *home = getenv("USERPROFILE");
+        if (!home || home[0] == '\0') home = getenv("HOME");
+#else
+        const char *home = getenv("HOME");
+#endif
+        if (!home || home[0] == '\0') return -1;
+        if (skill_path_join(dest, sizeof(dest), home, agent_rel) != 0) return -1;
+    }
+
+    char skill_md_path[FRDC_PATH_MAX];
+    if (skill_path_join(skill_md_path, sizeof(skill_md_path), dest, "SKILL.md") != 0) return -1;
+    if (file_exists(skill_md_path) && !force_flag) {
+        char msg[512];
+        snprintf(msg, sizeof(msg),
+                 "Skill already installed at '%.380s' (SKILL.md exists).", dest);
+        emit_error_envelope_ex(
+            pack, "skill.install", "data/already-exists", 3, 1,
+            msg, "force", "true", "false",
+            "Pass --force to overwrite the existing skill installation.",
+            "frdc://schema/skill.install",
+            "add", "/params/force", 1, 1,
+            frdc_monotonic_ms() - t0_ms);
+        return 3;
+    }
+
+    if (skill_mkdir_p(dest) != 0) {
+        char msg[512];
+        snprintf(msg, sizeof(msg), "Failed to create destination directory '%.380s'.", dest);
+        emit_error_envelope_ex(
+            pack, "skill.install", "data/io-error", 3, 0,
+            msg, "target", NULL, dest,
+            "Verify directory permissions and parent path accessibility.",
+            "frdc://schema/skill.install",
+            NULL, NULL, 0, 0, frdc_monotonic_ms() - t0_ms);
+        return 3;
+    }
+
+    size_t files_written = 0U;
+    size_t total_bytes = 0U;
+    size_t idx = 0U;
+    size_t max = 0U;
+    yyjson_val *k = NULL;
+    yyjson_val *v = NULL;
+    yyjson_obj_foreach(pack->skill_bundle, idx, max, k, v) {
+        if (!k || !yyjson_is_str(k) || !v || !yyjson_is_str(v)) continue;
+        const char *rel = yyjson_get_str(k);
+        if (!skill_rel_path_safe(rel)) return -1;
+
+        char out_path[FRDC_PATH_MAX];
+        if (skill_path_join(out_path, sizeof(out_path), dest, rel) != 0) return -1;
+
+        char parent[FRDC_PATH_MAX];
+        size_t olen = strlen(out_path);
+        memcpy(parent, out_path, olen + 1U);
+        char *sep = strrchr(parent, '/');
+#ifdef _WIN32
+        char *bsep = strrchr(parent, '\\');
+        if (bsep && (!sep || bsep > sep)) sep = bsep;
+#endif
+        if (sep && sep != parent) {
+            *sep = '\0';
+            if (skill_mkdir_p(parent) != 0) {
+                char msg[512];
+                snprintf(msg, sizeof(msg),
+                         "Failed to create skill subdirectory '%.380s'.", parent);
+                emit_error_envelope_ex(
+                    pack, "skill.install", "data/io-error", 3, 0,
+                    msg, "target", NULL, parent,
+                    "Verify directory permissions for the destination path.",
+                    "frdc://schema/skill.install",
+                    NULL, NULL, 0, 0, frdc_monotonic_ms() - t0_ms);
+                return 3;
+            }
+        }
+
+        const char *fcontent = yyjson_get_str(v);
+        size_t flen = yyjson_get_len(v);
+        if (skill_write_file(out_path, fcontent, flen) != 0) {
+            char msg[512];
+            snprintf(msg, sizeof(msg), "Failed to write skill file '%.380s'.", out_path);
+            emit_error_envelope_ex(
+                pack, "skill.install", "data/io-error", 3, 0,
+                msg, "target", NULL, out_path,
+                "Verify write permissions and available disk space.",
+                "frdc://schema/skill.install",
+                NULL, NULL, 0, 0, frdc_monotonic_ms() - t0_ms);
+            return 3;
+        }
+        files_written++;
+        total_bytes += flen;
+    }
+
+    if (files_written == 0U) return -1;
+
+    emit_skill_install_envelope(
+        pack, dest, agent_low, files_written, total_bytes,
+        frdc_monotonic_ms() - t0_ms);
+    return 0;
+}
+
+/* -------------------------------------------------------------------------
+ * Top-level entry point
+ * ------------------------------------------------------------------------- */
+
+static int frdc_run_main(int argc, char **argv) {
+    double t0 = frdc_monotonic_ms();
+
+    char exe_dir[FRDC_PATH_MAX];
+    char engine_path[FRDC_PATH_MAX];
+    char pack_path[FRDC_PATH_MAX];
+    exe_dir[0] = '\0';
+    engine_path[0] = '\0';
+    pack_path[0] = '\0';
+
+    if (frdc_get_exe_dir(exe_dir, sizeof(exe_dir)) == 0) {
+        (void)frdc_resolve_engine_path(exe_dir, engine_path, sizeof(engine_path));
+    }
+
+    frdc_pack_t pack;
+    memset(&pack, 0, sizeof(pack));
+    int pack_ok = 0;
+    if (exe_dir[0] != '\0' && resolve_pack_path(exe_dir, pack_path, sizeof(pack_path)) == 0) {
+        if (frdc_pack_load(pack_path, &pack) == 0) {
+            pack_ok = 1;
+        }
+    }
+
+    /* 0. Internal Overwatch broker supervisor entry point */
+    if (argc >= 2 && argv[1] && strcmp(argv[1], "__overwatch") == 0) {
+        int rc = frdc_overwatch_main(pack_ok ? &pack : NULL, engine_path, argc, argv);
+        frdc_pack_free(&pack);
+        return rc;
+    }
+
+    /* 1. Immediate single-letter short flag rejection (excluding negative numbers and flag values) */
+    int prev_takes_val = 0;
+    int saw_no_daemon = 0;
+    int saw_no_overwatch = 0;
+    int had_no_overwatch_arg = 0;
+    int saw_version = 0;
+    int saw_help = 0;
+    int saw_warranty_or_cond = 0;
+    int format_text = 0;
+    int format_other = 0;
+    int first_cmd_idx = -1;
+
+    char **filtered_argv = NULL;
+    int eff_argc = argc;
+    char **eff_argv = argv;
+
+    for (int i = 1; i < argc; i++) {
+        const char *tok = argv[i];
+        if (!tok) continue;
+
+        if (prev_takes_val) {
+            prev_takes_val = 0;
+            continue;
+        }
+
+        if (frdc_is_short_flag(tok)) {
+            char msg[256];
+            snprintf(msg, sizeof(msg),
+                     "Single-letter short flag '%s' is unsupported. Use canonical --kebab-case long flags.",
+                     tok);
+            frdc_emit_error_envelope(
+                pack_ok ? &pack : NULL, "", "usage/short-flag-unsupported", 2, 1,
+                msg, tok, "--<kebab-case-flag>", tok,
+                "Use canonical --kebab-case long flags (run 'frdc schema' to inspect valid flags).",
+                frdc_monotonic_ms() - t0);
+            frdc_pack_free(&pack);
+            return 2;
+        }
+
+        if (strncmp(tok, "--", 2) == 0) {
+            if (strcmp(tok, "--") == 0 && first_cmd_idx >= 0 &&
+                argv[first_cmd_idx] && strcmp(argv[first_cmd_idx], "job") == 0) {
+                break;
+            }
+            char flag[64];
+            const char *inline_val = split_flag_val(tok, flag, sizeof(flag));
+            if (strcmp(flag, "--no-daemon") == 0) {
+                if (inline_val) {
+                    int bv = 1;
+                    if (parse_bool_str_local(inline_val, &bv) == 0) saw_no_daemon = bv;
+                } else {
+                    saw_no_daemon = 1;
+                }
+            } else if (strcmp(flag, "--no-overwatch") == 0) {
+                had_no_overwatch_arg = 1;
+                if (inline_val) {
+                    int bv = 1;
+                    if (parse_bool_str_local(inline_val, &bv) == 0) saw_no_overwatch = bv;
+                } else {
+                    saw_no_overwatch = 1;
+                }
+            } else if (strcmp(flag, "--version") == 0) {
+                saw_version = 1;
+            } else if (strcmp(flag, "--help") == 0) {
+                saw_help = 1;
+            } else if (strcmp(flag, "--warranty") == 0 || strcmp(flag, "--conditions") == 0) {
+                saw_warranty_or_cond = 1;
+            } else if (strcmp(flag, "--format") == 0) {
+                const char *fv = inline_val;
+                if (!fv && i + 1 < argc) {
+                    fv = argv[i + 1];
+                    prev_takes_val = 1;
+                }
+                if (fv) {
+                    char fl[32];
+                    str_trim_lower(fv, fl, sizeof(fl));
+                    if (strcmp(fl, "text") == 0) format_text = 1;
+                    else if (strcmp(fl, "json") != 0) format_other = 1;
+                }
+            } else if (!inline_val && !is_known_bool_flag(flag)) {
+                prev_takes_val = 1;
+            }
+        } else if (first_cmd_idx < 0) {
+            first_cmd_idx = i;
+        }
+    }
+
+    if (saw_no_overwatch) {
+        frdc_set_overwatch_disabled(1);
+#ifdef _WIN32
+        (void)_putenv_s("FRDC_OVERWATCH", "0");
+#else
+        (void)setenv("FRDC_OVERWATCH", "0", 1);
+#endif
+    }
+
+    /* Strip --no-overwatch tokens so downstream C99 and Julia parsers never reject them */
+    if (had_no_overwatch_arg) {
+        filtered_argv = (char **)calloc((size_t)argc + 1U, sizeof(char *));
+        if (filtered_argv) {
+            int dst = 0;
+            filtered_argv[dst++] = argv[0];
+            int f_prev_val = 0;
+            first_cmd_idx = -1;
+            for (int i = 1; i < argc; i++) {
+                const char *tok = argv[i];
+                if (!tok) continue;
+                if (f_prev_val) {
+                    f_prev_val = 0;
+                    filtered_argv[dst++] = argv[i];
+                    continue;
+                }
+                if (strncmp(tok, "--", 2) == 0) {
+                    char flag[64];
+                    const char *inline_val = split_flag_val(tok, flag, sizeof(flag));
+                    if (strcmp(flag, "--no-overwatch") == 0) {
+                        continue;
+                    }
+                    if (!inline_val && !is_known_bool_flag(flag)) {
+                        f_prev_val = 1;
+                    }
+                    filtered_argv[dst++] = argv[i];
+                } else {
+                    if (first_cmd_idx < 0) first_cmd_idx = dst;
+                    filtered_argv[dst++] = argv[i];
+                }
+            }
+            filtered_argv[dst] = NULL;
+            eff_argc = dst;
+            eff_argv = filtered_argv;
+        }
+    }
+
+    /* 2. Empty args -> agent-first JSON help */
+    if (eff_argc <= 1) {
+        if (pack_ok) {
+            emit_help_json(&pack);
+            frdc_pack_free(&pack);
+            free(filtered_argv);
+            return 0;
+        }
+        int rc = frdc_exec_engine_direct(engine_path, eff_argc, eff_argv);
+        free(filtered_argv);
+        return rc;
+    }
+
+    /* 3. Fast-path --version */
+    if (saw_version && !saw_warranty_or_cond && pack_ok && !format_other) {
+        emit_version_envelope(&pack, format_text, frdc_monotonic_ms() - t0);
+        frdc_pack_free(&pack);
+        free(filtered_argv);
+        return 0;
+    }
+
+    /* 4. Fast-path --help (top-level or <op> --help) */
+    if (saw_help && !saw_warranty_or_cond && pack_ok) {
+        if (first_cmd_idx >= 0) {
+            /* Match up to 3 contiguous non-flag tokens against registered op IDs */
+            const char *ctoks[3];
+            int ntoks = 0;
+            for (int i = first_cmd_idx; i < eff_argc && ntoks < 3; i++) {
+                if (strncmp(eff_argv[i], "--", 2) == 0) break;
+                ctoks[ntoks++] = eff_argv[i];
+            }
+            for (int k = ntoks; k >= 1; k--) {
+                char cand[256];
+                cand[0] = '\0';
+                for (int j = 0; j < k; j++) {
+                    size_t cl = strlen(cand);
+                    snprintf(cand + cl, sizeof(cand) - cl, "%s%s", (j > 0) ? "." : "", ctoks[j]);
+                }
+                if (pack_find_op(&pack, cand) != NULL) {
+                    yyjson_mut_doc *doc = yyjson_mut_doc_new(NULL);
+                    if (doc) {
+                        char ec[64], em[256], eh[256];
+                        yyjson_mut_val *res = frdc_build_schema_json(
+                            doc, &pack, FRDC_PILLAR_ALL_MASK, NULL, cand, NULL, 15,
+                            ec, sizeof(ec), em, sizeof(em), eh, sizeof(eh));
+                        if (res) {
+                            yyjson_mut_doc_set_root(doc, res);
+                            write_mut_doc_stdout(doc);
+                        }
+                        yyjson_mut_doc_free(doc);
+                    }
                     frdc_pack_free(&pack);
+                    free(filtered_argv);
+                    return 0;
+                }
+            }
+        }
+        emit_help_json(&pack);
+        frdc_pack_free(&pack);
+        free(filtered_argv);
+        return 0;
+    }
+
+    /* 5. Fast-path `schema`, `serve --mcp`, `skill print|install`, and `daemon status`/`daemon stop` */
+    if (first_cmd_idx >= 0 && !saw_warranty_or_cond && !saw_version && !saw_help) {
+        const char *cmd = eff_argv[first_cmd_idx];
+        if (pack_ok && strcmp(cmd, "schema") == 0 && !format_text && !format_other) {
+            int rc = handle_schema_cli(&pack, eff_argc, eff_argv, first_cmd_idx, t0);
+            if (rc >= 0) {
+                frdc_pack_free(&pack);
+                free(filtered_argv);
+                return rc;
+            }
+        } else if (pack_ok && strcmp(cmd, "serve") == 0) {
+            int rc = handle_serve_cli(&pack, engine_path, eff_argc, eff_argv, first_cmd_idx, saw_no_daemon, t0);
+            if (rc >= 0) {
+                frdc_pack_free(&pack);
+                free(filtered_argv);
+                return rc;
+            }
+        } else if (pack_ok && pack.skill_bundle != NULL && !format_other &&
+                   (strcmp(cmd, "skill") == 0 ||
+                    strcmp(cmd, "skill.print") == 0 ||
+                    strcmp(cmd, "skill.install") == 0)) {
+            int rc = handle_skill_cli(&pack, eff_argc, eff_argv, first_cmd_idx, t0);
+            if (rc >= 0) {
+                frdc_pack_free(&pack);
+                free(filtered_argv);
+                return rc;
+            }
+        } else if (!format_text && !format_other) {
+            if (strcmp(cmd, "daemon.status") == 0 ||
+                (strcmp(cmd, "daemon") == 0 && first_cmd_idx + 1 < eff_argc &&
+                 eff_argv[first_cmd_idx + 1] && strcmp(eff_argv[first_cmd_idx + 1], "status") == 0)) {
+                int rc = frdc_daemon_status_cli(pack_ok ? &pack : NULL, eff_argc, eff_argv, first_cmd_idx, t0);
+                if (rc >= 0) {
+                    frdc_pack_free(&pack);
+                    free(filtered_argv);
+                    return rc;
+                }
+            } else if (strcmp(cmd, "daemon.stop") == 0 ||
+                       (strcmp(cmd, "daemon") == 0 && first_cmd_idx + 1 < eff_argc &&
+                        eff_argv[first_cmd_idx + 1] && strcmp(eff_argv[first_cmd_idx + 1], "stop") == 0)) {
+                int rc = frdc_daemon_stop_cli(pack_ok ? &pack : NULL, eff_argc, eff_argv, first_cmd_idx, t0);
+                if (rc >= 0) {
+                    frdc_pack_free(&pack);
+                    free(filtered_argv);
+                    return rc;
+                }
+            } else if (strcmp(cmd, "daemon.restart") == 0 ||
+                       (strcmp(cmd, "daemon") == 0 && first_cmd_idx + 1 < eff_argc &&
+                        eff_argv[first_cmd_idx + 1] && strcmp(eff_argv[first_cmd_idx + 1], "restart") == 0)) {
+                int rc = frdc_daemon_restart_cli(
+                    pack_ok ? &pack : NULL, engine_path, eff_argc, eff_argv, first_cmd_idx, t0);
+                if (rc >= 0) {
+                    frdc_pack_free(&pack);
+                    free(filtered_argv);
+                    return rc;
+                }
+            } else if (strcmp(cmd, "job") == 0 || strncmp(cmd, "job.", 4) == 0) {
+                int rc = handle_job_cli(
+                    pack_ok ? &pack : NULL, engine_path, eff_argc, eff_argv,
+                    first_cmd_idx, saw_no_daemon, t0);
+                if (rc >= 0) {
+                    frdc_pack_free(&pack);
+                    free(filtered_argv);
                     return rc;
                 }
             }
-#endif
         }
-        break;
     }
 
-    free(rem);
-#ifdef FRDC_ENABLE_DAEMON_CLIENT
-    frdc_apply_thread_env(argc, argv);
-    {
-        int drc = frdc_daemon_try_exec(&pack, exe_path, argc, argv, cur_path, threads_val);
-        if (drc >= 0) {
-            frdc_pack_free(&pack);
-            return drc;
+    /* 6. Compute / DAG / stateful commands: route via FRDIPC daemon/overwatch (default ON)
+     *    unless --no-daemon, FRDC_DAEMON=0, or `daemon` lifecycle subcommand. */
+    int is_daemon_mgmt = 0;
+    if (first_cmd_idx >= 0) {
+        const char *cmd = eff_argv[first_cmd_idx];
+        if (strcmp(cmd, "daemon") == 0 || strncmp(cmd, "daemon.", 7) == 0) {
+            is_daemon_mgmt = 1;
         }
     }
-#endif
+
     frdc_pack_free(&pack);
-    return frdc_exec_core(exe_path, argc, argv);
+
+    if (!is_daemon_mgmt && frdc_daemon_enabled(saw_no_daemon)) {
+        int daemon_exit = 0;
+        if (frdc_daemon_exec(engine_path, eff_argc, eff_argv, &daemon_exit) == 0) {
+            free(filtered_argv);
+            return daemon_exit;
+        }
+    }
+
+    {
+        int rc = frdc_exec_engine_direct(engine_path, eff_argc, eff_argv);
+        free(filtered_argv);
+        return rc;
+    }
 }
 
-#ifdef _WIN32
-int wmain(int argc, wchar_t *wargv[]) {
-    char **argv = (char **)malloc(((size_t)argc + 1u) * sizeof(char *));
+#if defined(_WIN32) && (defined(UNICODE) || defined(_UNICODE))
+int wmain(int argc, wchar_t **wargv) {
+    char **argv = (char **)calloc((size_t)argc + 1U, sizeof(char *));
     if (!argv) return 1;
     for (int i = 0; i < argc; i++) {
-        int len = WideCharToMultiByte(CP_UTF8, 0, wargv[i], -1, NULL, 0, NULL, NULL);
-        if (len <= 0) return 1;
-        argv[i] = (char *)malloc((size_t)len);
-        if (!argv[i]) return 1;
-        if (WideCharToMultiByte(CP_UTF8, 0, wargv[i], -1, argv[i], len, NULL, NULL) <= 0) {
+        int n = WideCharToMultiByte(CP_UTF8, 0, wargv[i], -1, NULL, 0, NULL, NULL);
+        if (n <= 0) {
+            for (int j = 0; j < i; j++) free(argv[j]);
+            free(argv);
+            return 1;
+        }
+        argv[i] = (char *)malloc((size_t)n);
+        if (!argv[i] || WideCharToMultiByte(CP_UTF8, 0, wargv[i], -1, argv[i], n, NULL, NULL) <= 0) {
+            for (int j = 0; j <= i; j++) free(argv[j]);
+            free(argv);
             return 1;
         }
     }
-    argv[argc] = NULL;
-    int rc = run_thin(argc, argv);
+    int rc = frdc_run_main(argc, argv);
     for (int i = 0; i < argc; i++) free(argv[i]);
     free(argv);
     return rc;
 }
 #else
 int main(int argc, char **argv) {
-    return run_thin(argc, argv);
+    return frdc_run_main(argc, argv);
 }
 #endif

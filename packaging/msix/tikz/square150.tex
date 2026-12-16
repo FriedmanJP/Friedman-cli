@@ -1,0 +1,19 @@
+% Friedman-cli (frdc) — Windows MSIX Square150x150Logo (150 x 150, pure light tile)
+\documentclass[border=0pt]{standalone}
+\input{frdc_style}
+
+\begin{document}
+\begin{tikzpicture}[x=1cm, y=1cm]
+  % Full-bleed pure white tile matching AppxManifest BackgroundColor="#FFFFFF"
+  \fill[frdcBg] (0, 0) rectangle (15.0, 15.0);
+
+  % Minimal TikZ IRF diagram centered cleanly in the upper-middle safe zone
+  \frdcIRF{3.25}{6.45}{8.50}{5.35}{0.44cm}{0.13cm}{0.38cm}{0.20cm}{0}
+
+  % Crisp Lucida Sans OT command mark 'frdc' cleanly clear of Windows tile bottom label
+  \node[anchor=base] at (7.50, 3.05) {%
+    {\frdcSans\fontsize{78}{82}\selectfont\bfseries%
+      {\color{frdcBlue}f}{\color{frdcInk}rd}{\color{frdcSky}c}}%
+  };
+\end{tikzpicture}
+\end{document}

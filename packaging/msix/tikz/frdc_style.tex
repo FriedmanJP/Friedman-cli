@@ -1,0 +1,106 @@
+% Friedman-cli (frdc) — Shared minimal light-theme TikZ & Lucida typography preamble
+% Palette matched to MacroEconometricModels.jl/banner.png:
+%   White #FFFFFF | Deep Blue #3274B5 | Sky Blue #479FF8 | Black #000000 | Gray #929292
+
+\usepackage{fontspec}
+\usepackage{xcolor}
+\usepackage{tikz}
+\usetikzlibrary{calc}
+
+\definecolor{frdcBg}{HTML}{FFFFFF}
+\definecolor{frdcBlue}{HTML}{3274B5}
+\definecolor{frdcSky}{HTML}{479FF8}
+\definecolor{frdcInk}{HTML}{000000}
+\definecolor{frdcGray}{HTML}{929292}
+\definecolor{frdcBorder}{HTML}{D0DAE4}
+\definecolor{frdcAxis}{HTML}{B0BAC4}
+
+% Lucida OpenType font families (auto-resolves from /Library/Fonts or TeX Live lucidaot)
+\IfFileExists{/Library/Fonts/LucidaSansOT.otf}{%
+  \newcommand{\frdcFontPath}{/Library/Fonts/}%
+}{%
+  \newcommand{\frdcFontPath}{/usr/local/texlive/texmf-local/fonts/opentype/bh/lucidaot/}%
+}
+
+\newfontfamily\frdcSans[
+  Path=\frdcFontPath,
+  UprightFont=LucidaSansOT.otf,
+  BoldFont=LucidaSansOT-Demi.otf,
+  ItalicFont=LucidaSansOT-Italic.otf,
+  BoldItalicFont=LucidaSansOT-DemiItalic.otf
+]{LucidaSansOT}
+
+\newfontfamily\frdcMono[
+  Path=\frdcFontPath,
+  UprightFont=LucidaSansTypewriterOT.otf,
+  BoldFont=LucidaSansTypewriterOT-Bold.otf,
+  ItalicFont=LucidaSansTypewriterOT-Oblique.otf,
+  BoldItalicFont=LucidaSansTypewriterOT-BoldOblique.otf
+]{LucidaSansTypewriterOT}
+
+% Two-size hero wordmark matching MacroEconometricModels.jl's clean typographic hierarchy:
+%   \frdcWordmark{heroCapPt}{bodyPt}
+\newcommand{\frdcWordmark}[2]{%
+  {\frdcSans%
+    {\fontsize{#1}{#1}\selectfont\bfseries\color{frdcBlue}F}\kern-0.04em%
+    {\fontsize{#2}{#2}\selectfont\color{frdcInk}riedman}%
+    {\fontsize{#2}{#2}\selectfont\color{frdcGray}-}%
+    {\fontsize{#2}{#2}\selectfont\bfseries\color{frdcSky}cli}%
+  }%
+}
+
+% Feature tag helper matching MacroEconometricModels.jl banner:
+% Bold-oblique sky-blue lead letter(s) + oblique muted-gray tail.
+\newcommand{\ftag}[2]{{\frdcMono\bfseries\itshape\color{frdcSky}#1}{\frdcMono\itshape\color{frdcGray}#2}}
+
+% Pure TikZ damped macroeconomic impulse-response function (IRF) motif:
+%   \frdcIRF{x0}{y0}{width}{height}{curveLW}{axisLW}{peakR}{origR}{compact}
+% Normalized smooth damped IRF on t in [0, 1]:
+%   f(t) = t^1.5 * exp(-2.1*t) * (1-t)^1.8 * cos(3.5*t - 0.38)
+%   Exact peak:   t = 0.2410, f(t) = 0.038837 -> normalized = +1.000
+%   Zero-cross:   t = 0.557
+%   Exact trough: t = 0.706,  normalized = -0.190
+% Coordinates are in the ambient TikZ picture coordinate system (cm).
+\newcommand{\frdcIRF}[9]{%
+  \begin{scope}[shift={(#1,#2)}]
+    \pgfmathsetmacro{\W}{#3}%
+    \pgfmathsetmacro{\H}{#4}%
+    \pgfmathsetmacro{\yZero}{0.26*\H}%
+    \pgfmathsetmacro{\Amp}{0.61*\H}%
+    \pgfmathsetmacro{\Norm}{0.038837}%
+    % Subtle minimal axes framing [0.03*H, 0.99*H] cleanly with zero overhang
+    \ifnum#9=0
+      \draw[color=frdcAxis, line width=#6, line cap=round]
+        (0, 0.03*\H) -- (0, 0.99*\H);
+    \fi
+    \draw[color=frdcAxis, line width=#6, line cap=round]
+      (0, \yZero) -- (1.02*\W, \yZero);
+    % Whisper-light symmetric confidence ribbon in sky blue (clamped away from 0/1)
+    \fill[color=frdcSky, fill opacity=0.16]
+      (0, \yZero) --
+      plot[domain=0.002:0.998, samples=96, smooth]
+        ({\x*\W}, {\yZero + \Amp*(pow(\x,1.5)*exp(-2.1*\x)*pow(1-\x,1.8)*cos(deg(3.5*\x-0.38))/\Norm + 0.22*2.4*pow(\x,0.55)*pow(1-\x,1.35))})
+      -- (\W, \yZero) --
+      plot[domain=0.998:0.002, samples=96, smooth]
+        ({\x*\W}, {\yZero + \Amp*(pow(\x,1.5)*exp(-2.1*\x)*pow(1-\x,1.8)*cos(deg(3.5*\x-0.38))/\Norm - 0.22*2.4*pow(\x,0.55)*pow(1-\x,1.35))})
+      -- cycle;
+    % Main damped IRF trajectory in deep brand blue
+    \draw[color=frdcBlue, line width=#5, line cap=round, line join=round]
+      (0, \yZero) --
+      plot[domain=0.002:0.998, samples=120, smooth]
+        ({\x*\W}, {\yZero + \Amp*(pow(\x,1.5)*exp(-2.1*\x)*pow(1-\x,1.8)*cos(deg(3.5*\x-0.38))/\Norm)})
+      -- (\W, \yZero);
+    % Shock origin marker (full-size tiles only; omitted on compact 44/50 px icons)
+    \ifnum#9=0
+      \fill[color=frdcSky] (0, \yZero) circle (#8);
+    \fi
+    % Peak marker at exact t = 0.2410 (clean white halo cutout + sky-blue ring)
+    \pgfmathsetmacro{\tPeak}{0.2410}%
+    \pgfmathsetmacro{\yPeak}{\yZero + \Amp}%
+    \fill[color=frdcBg] (\tPeak*\W, \yPeak) circle ({1.45*#7});
+    \fill[color=frdcSky] (\tPeak*\W, \yPeak) circle (#7);
+    \ifnum#9=0
+      \fill[color=frdcBg] (\tPeak*\W, \yPeak) circle ({0.42*#7});
+    \fi
+  \end{scope}%
+}
