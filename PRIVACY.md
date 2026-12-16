@@ -12,14 +12,14 @@
 
 ## 2. Offline, Local-Only Execution
 
-`frdc` is an open-source (`GPL-3.0-only`) local command-line and Model Context Protocol (MCP) econometric runtime. It performs all statistical estimation, structural-macro simulation, reporting, and plotting entirely on your local machine and makes **no automatic outbound network connections**.
+`frdc` is an open-source (`GPL-3.0-only`) local command-line and Model Context Protocol (MCP) econometric runtime. It performs all statistical estimation, structural-macro simulation, reporting, and plotting entirely on your local machine and makes **no outbound internet connections**.
 
-## 3. Local Files, Cache, and Inter-Process Communication
+## 3. Local Files, Runtime State, and Inter-Process Communication
 
 During normal operation, `frdc` accesses only:
 
-- **User-specified files**: Input datasets, structural model files, JLD2 handles, and output tables or figures explicitly provided by you via CLI arguments or MCP tool calls (optionally confined to `FRDC_DATA_ROOT`).
-- **Local per-user runtime state**: Owner-scoped local Windows Named Pipes or POSIX Unix domain sockets for the optional resident Overwatch daemon (`frdc daemon`), plus local temporary job/spill/cache directories under your user profile (`%LOCALAPPDATA%\frdc` on Windows, `~/Library/Caches/frdc` on macOS, or `$XDG_CACHE_HOME/frdc` on Linux).
+- **User-specified files**: Input datasets, structural model files, JLD2 handles, optional `frdc skill install` documentation exports, and output tables or figures explicitly provided by you via CLI arguments or MCP tool calls (optionally confined to `FRDC_DATA_ROOT`), plus local `.frdc-spill/<agent_id>/` JLD2 spill files inside your working directory (or `FRDC_DATA_ROOT`) when an oversized response exceeds the inline output budget.
+- **Local per-user runtime state**: Owner-scoped local Windows Named Pipes or POSIX Unix domain sockets for the optional resident Overwatch daemon (`frdc daemon`, plus local loopback worker processes if you explicitly request `--parallel distributed`), along with local state, lock, and cache directories under your user profile or temporary directory (`%LOCALAPPDATA%\frdc\{cache,jobs,locks}` on Windows; `~/Library/Caches/frdc`, `$XDG_CACHE_HOME/frdc` or `~/.cache/frdc`, `$XDG_STATE_HOME/frdc/jobs` or `~/.local/state/frdc/jobs`, and `$XDG_RUNTIME_DIR/frdc-locks` / temp fallback on macOS and Linux, overridable via `FRDC_CACHE_DIR` / `FRDC_STATE_DIR`).
 
 None of these files or messages ever leave your device.
 
