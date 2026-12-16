@@ -1,0 +1,48 @@
+% Friedman-cli (frdc) — First landing banner (1760 x 600, 17.6 cm x 6.0 cm)
+\documentclass[border=0pt]{standalone}
+\input{frdc_style}
+
+\begin{document}
+\begin{tikzpicture}[x=1cm, y=1cm]
+  % Pure light-theme white canvas matching MacroEconometricModels.jl/banner.png (1760 x 600)
+  \fill[frdcBg] (0, 0) rectangle (17.6, 6.0);
+
+  % Band 1: Hero Wordmark (Lucida Sans OT, clean 2-size & 2-blue hierarchy)
+  \node[anchor=base] at (8.80, 3.12) {\frdcWordmark{58}{32}};
+
+  % Band 2: Three centered italic Lucida Sans Typewriter OT lines (inverted-pyramid cadence)
+  \node[anchor=base] at (8.80, 2.36) {\fontsize{8.5}{11}\selectfont
+    \ftag{V}{AR}\hspace{0.55em}%
+    \ftag{S}{VAR}\hspace{0.55em}%
+    \ftag{B}{VAR}\hspace{0.55em}%
+    \ftag{L}{P}\hspace{0.55em}%
+    \ftag{D}{FM}\hspace{0.55em}%
+    \ftag{V}{ECM}\hspace{0.55em}%
+    \ftag{G}{ARCH}\hspace{0.55em}%
+    \ftag{A}{RIMA}\hspace{0.55em}%
+    \ftag{Di}{D}\hspace{0.55em}%
+    \ftag{I}{O}%
+  };
+  \node[anchor=base] at (8.80, 1.98) {\fontsize{8.5}{11}\selectfont
+    \ftag{D}{SGE}\hspace{0.55em}%
+    \ftag{HA}{-DSGE}\hspace{0.55em}%
+    \ftag{S}{SJ}\hspace{0.55em}%
+    \ftag{S}{MC}\hspace{0.55em}%
+    \ftag{O}{PP}\hspace{0.55em}%
+    \ftag{N}{owcasting}%
+  };
+  \node[anchor=base] at (8.80, 1.60) {\fontsize{8.5}{11}\selectfont
+    \ftag{M}{CP}\hspace{0.55em}%
+    \ftag{D}{AG}\hspace{0.55em}%
+    \ftag{O}{verwatch}\hspace{0.55em}%
+    \ftag{S}{weep}\hspace{0.55em}%
+    \ftag{J}{LD2}%
+  };
+
+  % Band 3: Bottom crisp monospace tagline (Lucida Sans Typewriter OT)
+  \node[anchor=base] at (8.80, 0.84) {%
+    {\frdcMono\fontsize{10.2}{13}\selectfont\color{frdcInk}%
+      An agent-native CLI and MCP engine for macroeconometric research and analysis}%
+  };
+\end{tikzpicture}
+\end{document}

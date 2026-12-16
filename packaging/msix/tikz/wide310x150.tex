@@ -1,0 +1,27 @@
+% Friedman-cli (frdc) — Windows MSIX Wide310x150Logo (310 x 150, pure light wide tile)
+\documentclass[border=0pt]{standalone}
+\input{frdc_style}
+
+\begin{document}
+\begin{tikzpicture}[x=1cm, y=1cm]
+  % Full-bleed pure white wide tile
+  \fill[frdcBg] (0, 0) rectangle (31.0, 15.0);
+
+  % Minimal TikZ IRF diagram on the left (horizontally balanced lockup)
+  \frdcIRF{4.00}{4.60}{7.50}{5.80}{0.42cm}{0.13cm}{0.35cm}{0.19cm}{0}
+
+  % Subtle vertical hairline divider in muted border gray
+  \draw[frdcBorder, line width=0.09cm, line cap=round] (12.85, 4.35) -- (12.85, 10.65);
+
+  % Lucida Sans OT wordmark + crisp Lucida mono feature line on the right
+  \node[anchor=base west] at (14.15, 7.60) {\frdcWordmark{96}{54}};
+  \node[anchor=base west] at (14.30, 5.10) {%
+    {\fontsize{36}{40}\selectfont
+      \ftag{f}{rdc}\hspace{0.55em}%
+      \ftag{M}{CP}\hspace{0.55em}%
+      \ftag{D}{AG}\hspace{0.55em}%
+      \ftag{D}{SGE}%
+    }%
+  };
+\end{tikzpicture}
+\end{document}

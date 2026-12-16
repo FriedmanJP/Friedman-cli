@@ -1,3 +1,5 @@
+<img width="1760" height="600" alt="Friedman-cli" src="banner.png" />
+
 # Friedman-cli (`frdc`)
 
 [![CI](https://github.com/FriedmanJP/Friedman-cli/actions/workflows/CI.yml/badge.svg)](https://github.com/FriedmanJP/Friedman-cli/actions/workflows/CI.yml)

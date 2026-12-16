@@ -1,0 +1,26 @@
+% Friedman-cli (frdc) — Microsoft Store StoreListing300x300 (300 x 300, pure light box-art)
+\documentclass[border=0pt]{standalone}
+\input{frdc_style}
+
+\begin{document}
+\begin{tikzpicture}[x=1cm, y=1cm]
+  % Pure white Store listing canvas
+  \fill[frdcBg] (0, 0) rectangle (30.0, 30.0);
+
+  % Minimal TikZ IRF diagram in upper-middle canvas with generous whitespace
+  \frdcIRF{6.60}{14.80}{16.80}{10.40}{0.76cm}{0.21cm}{0.66cm}{0.34cm}{0}
+
+  % Lucida Sans OT primary wordmark matching banner.png
+  \node[anchor=base] at (15.00, 8.45) {\frdcWordmark{138}{78}};
+
+  % Subtle Lucida Sans Typewriter OT italic feature signature
+  \node[anchor=base] at (15.00, 4.95) {%
+    {\fontsize{44}{48}\selectfont
+      \ftag{f}{rdc}\hspace{0.55em}%
+      \ftag{M}{CP}\hspace{0.55em}%
+      \ftag{D}{AG}\hspace{0.55em}%
+      \ftag{D}{SGE}%
+    }%
+  };
+\end{tikzpicture}
+\end{document}
