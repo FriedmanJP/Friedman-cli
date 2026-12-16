@@ -76,13 +76,13 @@
     <p><strong>Friedman-cli (<code>frdc</code>) does not collect, store, transmit, share, or sell any personal data, usage analytics, diagnostics, or telemetry.</strong></p>
 
     <h2>2. Offline, Local-Only Execution</h2>
-    <p><code>frdc</code> is an open-source (<code>GPL-3.0-only</code>) local command-line and Model Context Protocol (MCP) econometric runtime. It performs all statistical estimation, structural-macro simulation, reporting, and plotting entirely on your local machine and makes <strong>no automatic outbound network connections</strong>.</p>
+    <p><code>frdc</code> is an open-source (<code>GPL-3.0-only</code>) local command-line and Model Context Protocol (MCP) econometric runtime. It performs all statistical estimation, structural-macro simulation, reporting, and plotting entirely on your local machine and makes <strong>no outbound internet connections</strong>.</p>
 
-    <h2>3. Local Files, Cache, and Inter-Process Communication</h2>
+    <h2>3. Local Files, Runtime State, and Inter-Process Communication</h2>
     <p>During normal operation, <code>frdc</code> accesses only:</p>
     <ul>
-      <li><strong>User-specified files:</strong> Input datasets, structural model files, JLD2 handles, and output tables or figures explicitly provided by you via CLI arguments or MCP tool calls (optionally confined to <code>FRDC_DATA_ROOT</code>).</li>
-      <li><strong>Local per-user runtime state:</strong> Owner-scoped local Windows Named Pipes or POSIX Unix domain sockets for the optional resident Overwatch daemon (<code>frdc daemon</code>), plus local temporary job, spill, and cache directories under your user profile (<code>%LOCALAPPDATA%\frdc</code> on Windows, <code>~/Library/Caches/frdc</code> on macOS, or <code>$XDG_CACHE_HOME/frdc</code> on Linux).</li>
+      <li><strong>User-specified files:</strong> Input datasets, structural model files, JLD2 handles, optional <code>frdc skill install</code> documentation exports, and output tables or figures explicitly provided by you via CLI arguments or MCP tool calls (optionally confined to <code>FRDC_DATA_ROOT</code>), plus local <code>.frdc-spill/&lt;agent_id&gt;/</code> JLD2 spill files inside your working directory (or <code>FRDC_DATA_ROOT</code>) when an oversized response exceeds the inline output budget.</li>
+      <li><strong>Local per-user runtime state:</strong> Owner-scoped local Windows Named Pipes or POSIX Unix domain sockets for the optional resident Overwatch daemon (<code>frdc daemon</code>, plus local loopback worker processes if you explicitly request <code>--parallel distributed</code>), along with local state, lock, and cache directories under your user profile or temporary directory (<code>%LOCALAPPDATA%\frdc\{cache,jobs,locks}</code> on Windows; <code>~/Library/Caches/frdc</code>, <code>$XDG_CACHE_HOME/frdc</code> or <code>~/.cache/frdc</code>, <code>$XDG_STATE_HOME/frdc/jobs</code> or <code>~/.local/state/frdc/jobs</code>, and <code>$XDG_RUNTIME_DIR/frdc-locks</code> / temp fallback on macOS and Linux, overridable via <code>FRDC_CACHE_DIR</code> / <code>FRDC_STATE_DIR</code>).</li>
     </ul>
     <p>None of these files or messages ever leave your device.</p>
 
