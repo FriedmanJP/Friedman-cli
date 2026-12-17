@@ -351,7 +351,7 @@ end
                 () -> Friedman.save_bundle_batch!(["k1" => ts_sample], "bad.jld2"; ctx = ctx, mode = :append),
                 () -> Friedman.save_bundle_batch!(["" => ts_sample], "bad.jld2"; ctx = ctx),
                 () -> Friedman.save_bundle_batch!(["a#b" => ts_sample], "bad.jld2"; ctx = ctx),
-                () -> Friedman.save_bundle_batch!(["a/b" => ts_sample], "bad.jld2"; ctx = ctx),
+                () -> Friedman.save_bundle_batch!(["a b" => ts_sample], "bad.jld2"; ctx = ctx),
                 () -> Friedman.save_bundle_batch!(["dup" => ts_sample, "dup" => ts_sample], "bad.jld2"; ctx = ctx),
             )
                 err = _gd_capture_err(bad_call)
@@ -479,6 +479,139 @@ end
             spill_root_real = realpath(joinpath(ws, ".frdc-spill"))
             @test startswith(realpath(evil_art.path), spill_root_real * sep)
             @test !isdir(joinpath(dir, "evil"))
+        end
+    end
+
+    @testset "5. DAG 500-Node Guardrail (BUG-A5) & Stderr/@warn Propagation (BUG-A6)" begin
+        mktempdir() do dir
+            nodes501 = Dict{String,Any}[
+                Dict{String,Any}(
+                    "id" => "n$(i)",
+                    "op" => "data.example",
+                    "params" => Dict{String,Any}("list" => true),
+                    "emit" => (i == 1),
+                ) for i in 1:501
+            ]
+            dag501 = Dict{String,Any}("schema_version" => 2, "nodes" => nodes501)
+            dag501_json = JSON3.write(dag501)
+            write(joinpath(dir, "dag501.json"), dag501_json)
+
+            ctx_lim = Friedman.ExecutionContext(;
+                cwd = dir,
+                data_root = dir,
+                env = Dict{String,String}("FRDC_WORKER_MEM_BUDGET_MB" => "32768"),
+            )
+
+            # 5a. Inline JSON, @file, and stdin 501-node DAGs rejected with exit 2 & usage/resource-limit-exceeded
+            for (args, sio) in (
+                (String["run", dag501_json], nothing),
+                (String["run", "@dag501.json"], nothing),
+                (String["run", "-"], IOBuffer(dag501_json)),
+            )
+                rc, out = Friedman.dispatch(args; ctx = ctx_lim, stdin_io = sio)
+                @test rc == 2
+                env = assert_envelope_v2(out)
+                @test env["status"] == "error"
+                @test String(env["error"]["code"]) == "usage/resource-limit-exceeded"
+                @test env["error"]["retryable"] === true
+                assert_error_self_healing(env["error"]; expected_exit = 2)
+            end
+
+            # Path confinement still runs before reading @file
+            rc_esc, out_esc = Friedman.dispatch(String["run", "@../outside.json"]; ctx = ctx_lim)
+            @test rc_esc == 2
+            @test String(assert_envelope_v2(out_esc)["error"]["code"]) == "usage/path-denied"
+
+            # Programmatic validate_dag defense-in-depth rejects > 500 nodes unless unsafe_allow_heavy
+            err_vd = _gd_capture_err(() -> Friedman.validate_dag(dag501, ctx_lim))
+            @test err_vd isa Friedman.FrdcError
+            @test err_vd.code == "usage/resource-limit-exceeded" && err_vd.exit_code == 2 && err_vd.retryable === true
+
+            # --unsafe-allow-heavy bypasses both validate_dag and CLI frdc run cleanly
+            ctx_allow = Friedman.ExecutionContext(; cwd = dir, data_root = dir, unsafe_allow_heavy = true)
+            waves501 = Friedman.validate_dag(dag501, ctx_allow)
+            @test length(waves501) == 1 && length(waves501[1]) == 501
+
+            rc_ok, out_ok = Friedman.dispatch(String["--unsafe-allow-heavy", "run", "@dag501.json"]; ctx = ctx_lim)
+            @test rc_ok == 0
+            env_ok = assert_envelope_v2(out_ok)
+            @test env_ok["status"] == "ok" && Int(env_ok["meta"]["nodes_succeeded"]) == 501
+
+            # 5b. math.lrvar --data :denmark --col LRM --prewhiten propagates MEM @warn on first flight & cache hit
+            Friedman.compute_dedup_clear!(Friedman.GLOBAL_COMPUTE_DEDUP)
+            lrvar_argv = String["math", "lrvar", "--data", ":denmark", "--col", "LRM", "--prewhiten"]
+
+            ctx_w1 = Friedman.ExecutionContext(; cwd = dir, data_root = dir, seed = UInt64(42))
+            rc_w1, out_w1 = Friedman.dispatch(lrvar_argv; ctx = ctx_w1)
+            @test rc_w1 == 0
+            env_w1 = assert_envelope_v2(out_w1)
+            @test env_w1["status"] == "ok" && env_w1["op"] == "math.lrvar"
+            err_w1 = Friedman.take_stderr_string!(ctx_w1)
+            @test !isempty(strip(err_w1)) && occursin("Warning:", err_w1)
+
+            hits_before = Int(Friedman.compute_dedup_stats(Friedman.GLOBAL_COMPUTE_DEDUP)["hits"])
+            ctx_w2 = Friedman.ExecutionContext(; cwd = dir, data_root = dir, seed = UInt64(42))
+            rc_w2, out_w2 = Friedman.dispatch(lrvar_argv; ctx = ctx_w2)
+            @test rc_w2 == 0
+            env_w2 = assert_envelope_v2(out_w2)
+            @test env_w2["status"] == "ok" && env_w2["op"] == "math.lrvar"
+            @test Int(Friedman.compute_dedup_stats(Friedman.GLOBAL_COMPUTE_DEDUP)["hits"]) > hits_before
+            err_w2 = Friedman.take_stderr_string!(ctx_w2)
+            @test err_w2 == err_w1
+
+            # 5c. Coalesced singleflight waiters all receive flight @warn on their own ctx.stderr_io
+            dedup_w = Friedman.ComputeDedupCache(; max_bytes = 8 * 1024 * 1024, ttl_seconds = 60.0)
+            wf_spec = Friedman.OpSpec(
+                "test.warn-singleflight",
+                (p::Dict{Symbol,Any}, c::Friedman.ExecutionContext) -> nothing;
+                pillar = :core,
+                summary = "Singleflight stderr propagation probe.",
+                pure_compute = true,
+            )
+            wf_bar, wf_rdy = Base.Event(), Threads.Atomic{Int}(0)
+            wf_tasks = map(1:2) do i
+                Threads.@spawn begin
+                    tc = Friedman.ExecutionContext(; request_id = "wf-$(i)", cwd = dir, data_root = dir, seed = UInt64(77))
+                    Threads.atomic_add!(wf_rdy, 1)
+                    wait(wf_bar)
+                    val = Friedman.with_compute_dedup(wf_spec, Dict{Symbol,Any}(:x => 1), tc; dedup = dedup_w) do _rc
+                        sleep(0.05)
+                        @warn "coalesced-flight-stability-warning"
+                        123
+                    end
+                    (val = val, stderr = Friedman.take_stderr_string!(tc))
+                end
+            end
+            @test _gd_wait_until(() -> wf_rdy[] >= 2)
+            notify(wf_bar)
+            wf_outs = fetch.(wf_tasks)
+            @test all(o -> o.val == 123 && occursin("coalesced-flight-stability-warning", o.stderr), wf_outs)
+
+            # 5d. DAG & Sweep propagate child node/point @warn to parent ctx.stderr_io with clean JSON stdout
+            warn_dag = Dict{String,Any}(
+                "schema_version" => 2,
+                "nodes" => Any[
+                    Dict{String,Any}("id" => "l1", "op" => "math.lrvar", "params" => Dict{String,Any}("data" => ":denmark", "col" => "LRM", "prewhiten" => true)),
+                    Dict{String,Any}("id" => "l2", "op" => "math.lrvar", "params" => Dict{String,Any}("data" => ":denmark", "col" => "LRM", "prewhiten" => true, "kernel" => "parzen")),
+                ],
+            )
+            ctx_dw = Friedman.ExecutionContext(; cwd = dir, data_root = dir, seed = UInt64(42))
+            rc_dw, out_dw = Friedman.dispatch(String["run", JSON3.write(warn_dag)]; ctx = ctx_dw)
+            @test rc_dw == 0
+            env_dw = assert_envelope_v2(out_dw)
+            @test env_dw["status"] == "ok" && Int(env_dw["meta"]["nodes_succeeded"]) == 2
+            @test occursin("Warning:", Friedman.take_stderr_string!(ctx_dw))
+
+            ctx_sw = Friedman.ExecutionContext(; cwd = dir, data_root = dir, seed = UInt64(42))
+            rc_sw, out_sw = Friedman.dispatch(String[
+                "sweep", "--op", "math.lrvar",
+                "--base-params", "{\"data\":\":denmark\",\"col\":\"LRM\",\"prewhiten\":true}",
+                "--grid", "{\"kernel\":[\"bartlett\",\"parzen\"]}",
+            ]; ctx = ctx_sw)
+            @test rc_sw == 0
+            env_sw = assert_envelope_v2(out_sw)
+            @test env_sw["status"] == "ok" && env_sw["op"] == "sweep"
+            @test occursin("Warning:", Friedman.take_stderr_string!(ctx_sw))
         end
     end
 end

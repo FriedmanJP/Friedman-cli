@@ -51,11 +51,25 @@ function _sa_unwrap_typed(res, expected_type, label::String, field::String)
         exit_code = 4, expected = label, got = string(nameof(typeof(res))))
 end
 
+function _sa_has_observe(val)::Bool
+    val === nothing && return false
+    val isa AbstractDict && return !isempty(val)
+    val isa AbstractVector && return !isempty(val)
+    return !isempty(strip(String(val)))
+end
+
 function _sa_resolve_observation(ref, fallback_vnames::Vector{String}, ctx::ExecutionContext)
-    if ref === nothing || isempty(strip(String(ref)))
+    if ref === nothing
         return Symbol[Symbol(v) for v in fallback_vnames]
+    elseif ref isa AbstractDict
+        return build_observation_from_json(_sa_json_dict(ref, "observe"))
+    elseif ref isa AbstractVector
+        parts = Symbol[Symbol(strip(string(p))) for p in ref if !isempty(strip(string(p)))]
+        isempty(parts) && _sa_err("usage/invalid-type", "Parameter '--observe' cannot be empty.", "observe")
+        return parts
     end
     s = strip(String(ref))
+    isempty(s) && return Symbol[Symbol(v) for v in fallback_vnames]
     if startswith(s, "{")
         parsed = try
             _materialize_json(JSON3.read(s))
@@ -80,6 +94,9 @@ end
 
 function _sa_resolve_priors(ref, ctx::ExecutionContext)
     ref === nothing && return nothing
+    if ref isa AbstractDict
+        return build_priors_from_json(_sa_json_dict(ref, "priors"))
+    end
     s = strip(String(ref))
     isempty(s) && return nothing
     if startswith(s, "{") || startswith(s, "[")
@@ -115,7 +132,7 @@ end
 function _sa_resolve_obs_syms(params::Dict{Symbol,Any}, vnames::Vector{String}, ctx::ExecutionContext)::Vector{Symbol}
     if params[:observables] !== nothing && !isempty(params[:observables])
         return Symbol[Symbol(strip(s)) for s in params[:observables]]
-    elseif haskey(params, :observe) && params[:observe] !== nothing && !isempty(strip(String(params[:observe])))
+    elseif haskey(params, :observe) && _sa_has_observe(params[:observe])
         resolved = _sa_resolve_observation(params[:observe], vnames, ctx)
         return resolved isa MEM.ObservationModel ? copy(resolved.obs_names) : resolved
     end
@@ -132,7 +149,7 @@ function _sa_build_estimation_problem(obj, params::Dict{Symbol,Any}, ctx::Execut
     )
     params[:data] === nothing && _sa_err("usage/missing-required", "Parameter '--data' is required unless --handle is an EstimationProblem.", "data")
     ts_data = load_timeseries_input(params[:data]; ctx = ctx, cols = params[:cols])
-    obs_arg = if params[:observe] !== nothing && !isempty(strip(String(params[:observe])))
+    obs_arg = if _sa_has_observe(params[:observe])
         _sa_resolve_observation(params[:observe], ts_data.varnames, ctx)
     elseif params[:observables] !== nothing && !isempty(params[:observables])
         Symbol[Symbol(strip(s)) for s in params[:observables]]
@@ -148,7 +165,7 @@ function _sa_build_estimation_problem(obj, params::Dict{Symbol,Any}, ctx::Execut
     pnames = if params[:param_names] !== nothing && !isempty(params[:param_names])
         Symbol[Symbol(strip(s)) for s in params[:param_names]]
     elseif pr_arg === nothing
-        free_ps = Symbol[p.name for p in econ.ir.parameters if p.derived_expr === nothing]
+        free_ps = collect_free_economy_param_names(econ)
         isempty(free_ps) ? nothing : free_ps
     else
         nothing
@@ -324,7 +341,7 @@ function _handle_structural_likelihood(params::Dict{Symbol,Any}, ctx::ExecutionC
             "Method 'whittle' requires a StickyInfoSolution handle, got $(nameof(typeof(obj))).",
             "handle"; exit_code = 4, expected = "StickyInfoSolution", got = string(nameof(typeof(obj))),
         )
-        obs_model = if params[:observe] !== nothing && !isempty(strip(String(params[:observe])))
+        obs_model = if _sa_has_observe(params[:observe])
             resolved = _sa_resolve_observation(params[:observe], vnames, ctx)
             resolved isa MEM.ObservationModel ? resolved : MEM.ObservationModel(resolved; measurement_error = params[:measurement_error])
         else
@@ -561,8 +578,8 @@ function register_structural_analysis_ops!()::Nothing
             _sa_p(:data, :handle; desc = "Observed time-series data (.csv, .tsv, .json, .jld2, :example, or \$node)."),
             _sa_p(:cols, :array_string; desc = "Optional ordered subset of data columns."),
             _sa_p(:observables, :array_string; desc = "Observed endogenous variable names."),
-            _sa_p(:observe, :handle; desc = "ObservationModel handle, JSON spec, .jl file, or comma-separated variable names."),
-            _sa_p(:priors, :handle; desc = "Optional PriorSpec/JointPrior handle, JSON spec, or .jl file for kalman-gradient."),
+            _sa_p(:observe, :handle_or_json; desc = "ObservationModel handle, JSON spec, .jl file, or comma-separated variable names."),
+            _sa_p(:priors, :handle_or_json; desc = "Optional PriorSpec/JointPrior handle, JSON spec, or .jl file for kalman-gradient."),
             _sa_p(:param_names, :array_string; desc = "Optional parameter names for kalman-gradient."),
             _sa_p(:theta, :array_float; desc = "Optional parameter vector for kalman-gradient evaluation."),
             _sa_p(:measurement_error, :array_float; desc = "Diagonal measurement-error SDs (required for tpf; optional for qkf, ckf, kalman-gradient, whittle)."),

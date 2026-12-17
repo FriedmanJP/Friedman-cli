@@ -103,7 +103,7 @@ end
 function _sw_extract_irf_metric(sol, path::String, irf_ref::Base.RefValue{Any}, max_h::Int)::Float64
     irf_obj = irf_ref[]
     if irf_obj === nothing
-        irf_obj = try MEM.irf(sol, max(max_h, 1)) catch; nothing end
+        irf_obj = try MEM.irf(sol, max(max_h + 1, 1)) catch; nothing end
         irf_ref[] = irf_obj
     end
     irf_obj === nothing && return NaN
@@ -115,16 +115,16 @@ function _sw_extract_irf_metric(sol, path::String, irf_ref::Base.RefValue{Any}, 
     segs = split(path, ".")
     if length(segs) == 2
         h = tryparse(Int, segs[2])
-        (h !== nothing && 1 <= h <= nh && nv >= 1 && ns >= 1) && return Float64(vals[h, 1, 1])
+        (h !== nothing && 0 <= h < nh && nv >= 1 && ns >= 1) && return Float64(vals[h + 1, 1, 1])
     elseif length(segs) == 3
         vi = something(tryparse(Int, segs[2]), findfirst(==(String(segs[2])), vnames), 0)
-        h = something(tryparse(Int, segs[3]), 0)
-        (1 <= vi <= nv && 1 <= h <= nh && ns >= 1) && return Float64(vals[h, vi, 1])
+        h = tryparse(Int, segs[3])
+        (1 <= vi <= nv && h !== nothing && 0 <= h < nh && ns >= 1) && return Float64(vals[h + 1, vi, 1])
     elseif length(segs) >= 4
         vi = something(tryparse(Int, segs[2]), findfirst(==(String(segs[2])), vnames), 0)
         si = something(tryparse(Int, segs[3]), findfirst(==(String(segs[3])), snames), 0)
-        h = something(tryparse(Int, segs[4]), 0)
-        (1 <= vi <= nv && 1 <= si <= ns && 1 <= h <= nh) && return Float64(vals[h, vi, si])
+        h = tryparse(Int, segs[4])
+        (1 <= vi <= nv && 1 <= si <= ns && h !== nothing && 0 <= h < nh) && return Float64(vals[h + 1, vi, si])
     end
     return NaN
 end
@@ -148,15 +148,19 @@ end
 
 function _sw_eval_struct_point(
     base_econ::MEM.Economy, preset_name::Union{Nothing,AbstractString}, compilable::Bool, free_set::Set{Symbol},
-    pnames::Vector{String}, pt::Vector{Any}, solve_order::Int, metrics::Vector{String},
+    base_p::Dict{String,Any}, pnames::Vector{String}, pt::Vector{Any}, solve_order::Int, metrics::Vector{String},
     max_irf_h::Int, prev_guess::Union{Nothing,Vector{Float64}}, ctx::ExecutionContext,
 )
     t0 = time_ns()
     check_cancelled!(ctx.cancel)
     try
+        eff_ov = copy(base_p)
+        for (pn, pv) in zip(pnames, pt)
+            eff_ov[pn] = pv
+        end
         ov_syms = Dict{Symbol,Float64}()
         all_free = compilable
-        for (pn, pv) in zip(pnames, pt)
+        for (pn, pv) in pairs(eff_ov)
             psym = Symbol(pn)
             if pv isa Real && !(pv isa Bool) && isfinite(Float64(pv))
                 ov_syms[psym] = Float64(pv)
@@ -168,7 +172,7 @@ function _sw_eval_struct_point(
         pt_econ = if all_free
             _update_economy_params_cached(base_econ, ov_syms)
         elseif preset_name !== nothing
-            e_new = build_preset(preset_name; overrides = Dict{String,Any}(pn => pv for (pn, pv) in zip(pnames, pt)))
+            e_new = build_preset(preset_name; overrides = eff_ov)
             (e_new isa MEM.Economy && isempty(e_new.ir.agents) && all(b -> b isa MEM.EquationBlock, e_new.blocks)) ?
                 MEM.Economy(e_new.name, e_new.blocks, e_new.ir, compiled_cache_get_or_compile(e_new)) : e_new
         else
@@ -207,26 +211,27 @@ end
 
 function _sw_eval_struct_scoped(
     base_econ::MEM.Economy, preset_name::Union{Nothing,AbstractString}, compilable::Bool, free_set::Set{Symbol},
-    pnames::Vector{String}, pt::Vector{Any}, solve_order::Int, metrics::Vector{String},
+    base_p::Dict{String,Any}, pnames::Vector{String}, pt::Vector{Any}, solve_order::Int, metrics::Vector{String},
     max_irf_h::Int, pg::Union{Nothing,Vector{Float64}}, pt_ctx::ExecutionContext,
 )
-    return with_execution_context(pt_ctx) do
-        with_compute_slot(() -> _sw_eval_struct_point(base_econ, preset_name, compilable, free_set, pnames, pt,
+    res = with_execution_context(pt_ctx) do
+        with_compute_slot(() -> _sw_eval_struct_point(base_econ, preset_name, compilable, free_set, base_p, pnames, pt,
             solve_order, metrics, max_irf_h, pg, pt_ctx))
     end
+    return merge(res, (stderr_text = take_stderr_string!(pt_ctx),))
 end
 
 function _sw_run_struct_chunk!(
     results::Vector{Any}, idxs::UnitRange{Int},
     base_econ::MEM.Economy, preset_name::Union{Nothing,AbstractString}, compilable::Bool, free_set::Set{Symbol},
-    pnames::Vector{String}, pts::Vector{Vector{Any}}, solve_order::Int, homotopy::Bool,
+    base_p::Dict{String,Any}, pnames::Vector{String}, pts::Vector{Vector{Any}}, solve_order::Int, homotopy::Bool,
     metrics::Vector{String}, max_irf_h::Int, done_cnt::Threads.Atomic{Int}, n_pts::Int, ctx::ExecutionContext,
 )::Nothing
     prev_guess::Union{Nothing,Vector{Float64}} = nothing
     for idx in idxs
         pt_ctx = child_context(ctx; request_id = "$(ctx.request_id):pt$(idx)", seed = hash(ctx.seed, UInt64(idx)))
         pg = homotopy ? prev_guess : nothing
-        res = _sw_eval_struct_scoped(base_econ, preset_name, compilable, free_set, pnames, pts[idx],
+        res = _sw_eval_struct_scoped(base_econ, preset_name, compilable, free_set, base_p, pnames, pts[idx],
             solve_order, metrics, max_irf_h, pg, pt_ctx)
         results[idx] = res
         homotopy && (prev_guess = res.next_guess)
@@ -254,6 +259,20 @@ function _sw_run_structural(
     params::Dict{Symbol,Any}, pnames::Vector{String}, pts::Vector{Vector{Any}},
     metrics::Vector{String}, done_cnt::Threads.Atomic{Int}, ctx::ExecutionContext,
 )::Vector{Any}
+    base_p = params[:base_params] === nothing ? Dict{String,Any}() :
+             (params[:base_params] isa AbstractDict ? Dict{String,Any}(string(k) => v for (k, v) in pairs(params[:base_params])) :
+              _sw_err("usage/invalid-type", "Parameter '--base-params' must be a JSON object.", "base_params"))
+    max_irf_h = _sw_max_irf_horizon(metrics)
+    solve_spec = get_op("structural.solve")
+    solve_spec === nothing && (solve_spec = get_op("sweep"))
+    if solve_spec !== nothing
+        for pt in pts
+            eff_ov = copy(base_p)
+            for (pn, pv) in zip(pnames, pt); eff_ov[pn] = pv; end
+            max_irf_h > 0 && !haskey(eff_ov, "horizons") && !haskey(eff_ov, "horizon") && (eff_ov["horizons"] = max_irf_h)
+            check_preflight_guardrails!(solve_spec, eff_ov, ctx)
+        end
+    end
     has_preset = params[:preset] !== nothing && !isempty(strip(String(params[:preset])))
     has_dsl = params[:dsl] !== nothing && !isempty(strip(String(params[:dsl])))
     preset_nm = has_preset ? strip(String(params[:preset])) : nothing
@@ -270,12 +289,12 @@ function _sw_run_structural(
     compilable = isempty(raw_econ.ir.agents) && all(b -> b isa MEM.EquationBlock, raw_econ.blocks)
     base_econ = compilable ? MEM.Economy(raw_econ.name, raw_econ.blocks, raw_econ.ir, compiled_cache_get_or_compile(raw_econ)) : raw_econ
     free_set = compilable ? Set{Symbol}(base_econ.compiled.partition.free_params) : Set{Symbol}()
-    max_irf_h, n_pts, nt = _sw_max_irf_horizon(metrics), length(pts), max(1, Threads.nthreads(:default))
+    n_pts, nt = length(pts), max(1, Threads.nthreads(:default))
     results = Vector{Any}(undef, n_pts)
     homotopy, solve_order = params[:homotopy]::Bool, params[:solve_order]::Int
     if (homotopy && n_pts <= 16) || nt == 1 || n_pts == 1
         _sw_run_struct_chunk!(results, 1:n_pts, base_econ, preset_nm, compilable, free_set,
-            pnames, pts, solve_order, homotopy, metrics, max_irf_h, done_cnt, n_pts, ctx)
+            base_p, pnames, pts, solve_order, homotopy, metrics, max_irf_h, done_cnt, n_pts, ctx)
         return results
     end
     n_chunks = homotopy ? min(nt, cld(n_pts, 8)) : min(nt, n_pts)
@@ -283,24 +302,57 @@ function _sw_run_structural(
     ranges = UnitRange{Int}[((c - 1) * csz + 1):min(n_pts, c * csz) for c in 1:n_chunks if (c - 1) * csz + 1 <= n_pts]
     _sw_spawn_bounded(length(ranges), nt) do ci
         _sw_run_struct_chunk!(results, ranges[ci], base_econ, preset_nm, compilable, free_set,
-            pnames, pts, solve_order, homotopy, metrics, max_irf_h, done_cnt, n_pts, ctx)
+            base_p, pnames, pts, solve_order, homotopy, metrics, max_irf_h, done_cnt, n_pts, ctx)
     end
     return results
 end
 
-function _sw_preload_arena_handles!(base_p::Dict{String,Any}, spec::OpSpec, n_pts::Int, ctx::ExecutionContext)::Vector{String}
-    loaded, htypes = String[], Dict{String,Symbol}()
+function _sw_preload_arena_handles!(
+    base_p::Dict{String,Any}, spec::OpSpec, pnames::Vector{String}, n_pts::Int, ctx::ExecutionContext,
+)::Vector{String}
+    loaded = String[]
+    swept = Set{String}(pnames)
+    pinfo = Dict{String,Tuple{Symbol,Symbol}}()
     for p in spec.params
-        sn = string(p.name); htypes[sn] = p.type; htypes[replace(sn, "_" => "-")] = p.type
+        sn = string(p.name)
+        pinfo[sn] = (p.name, p.type)
+        pinfo[replace(sn, "_" => "-")] = (p.name, p.type)
     end
     for (k, v) in collect(pairs(base_p))
-        (get(htypes, k, :any) === :handle && v isa AbstractString) || continue
+        (v isa AbstractString && !(k in swept) && !(replace(k, "-" => "_") in swept)) || continue
+        info = get(pinfo, k, nothing)
+        info === nothing && continue
+        pname, ptype = info
         s = strip(String(v))
-        (isempty(s) || startswith(s, "\$") || startswith(s, ":") || !endswith(lowercase(split(s, "#")[1]), ".jld2")) && continue
-        aid = "__sweep_" * replace(k, "-" => "_") * "_" * string(time_ns())
-        arena_put!(ctx.arena, aid, load_handle(s; ctx = ctx), n_pts + 1)
-        base_p[k] = "\$" * aid
-        push!(loaded, aid)
+        (isempty(s) || startswith(s, "\$") || startswith(s, "[") || startswith(s, "{")) && continue
+        base_file = split(s, "#")[1]
+        ext = lowercase(splitext(base_file)[2])
+        is_jld2 = (ext == ".jld2")
+        is_data_key = (pname === :data || pname === :path)
+        if ptype in (:handle, :handle_or_json) && is_jld2
+            aid = "__sweep_pre_" * string(pname) * "_" * string(length(loaded) + 1) * "_" * string(time_ns())
+            arena_put!(ctx.arena, aid, load_handle(s; ctx = ctx), 1)
+            base_p[k] = "\$" * aid
+            push!(loaded, aid)
+        elseif is_data_key && ptype in (:handle, :handle_or_json, :path, :string)
+            if spec.id == "data.load" && (
+                (lowercase(string(get(base_p, "kind", "timeseries"))) == "io" && !is_jld2 && !startswith(s, ":")) ||
+                haskey(base_p, "delimiter") || ("delimiter" in swept)
+            )
+                continue
+            end
+            if startswith(s, ":") || ext in (".jld2", ".csv", ".tsv", ".txt", ".json")
+                aid = "__sweep_pre_" * string(pname) * "_" * string(length(loaded) + 1) * "_" * string(time_ns())
+                arena_put!(ctx.arena, aid, _load_source_object(s, ctx), 1)
+                base_p[k] = "\$" * aid
+                push!(loaded, aid)
+            end
+        elseif ptype in (:handle, :handle_or_json) && startswith(s, ":")
+            aid = "__sweep_pre_" * string(pname) * "_" * string(length(loaded) + 1) * "_" * string(time_ns())
+            arena_put!(ctx.arena, aid, _load_source_object(s, ctx), 1)
+            base_p[k] = "\$" * aid
+            push!(loaded, aid)
+        end
     end
     return loaded
 end
@@ -323,23 +375,48 @@ function _sw_eval_op_point(
         cmap = Dict{String,Float64}(_extract_scalar_metrics(obj))
         mvals = Float64[_extract_metric_path(obj, mp; canon = cmap) for mp in metrics]
         (ok = true, status = "ok", metrics = mvals, canon = cmap,
-            elapsed_ms = Float64(time_ns() - t0) / 1.0e6, obj = obj, warn = nothing)
+            elapsed_ms = Float64(time_ns() - t0) / 1.0e6, obj = obj, warn = nothing,
+            stderr_text = take_stderr_string!(pt_ctx))
     catch ex
         ex isa FrdcError && ex.code == "env/cancelled" && rethrow()
         (ok = false, status = "error", metrics = fill(NaN, length(metrics)), canon = Dict{String,Float64}(),
-            elapsed_ms = Float64(time_ns() - t0) / 1.0e6, obj = nothing, warn = sprint(showerror, ex))
+            elapsed_ms = Float64(time_ns() - t0) / 1.0e6, obj = nothing, warn = sprint(showerror, ex),
+            stderr_text = (try take_stderr_string!(pt_ctx) catch; "" end))
     end
     d = Threads.atomic_add!(done_cnt, 1) + 1
     ctx.progress_cb !== nothing && try ctx.progress_cb(d, n_pts, "sweep $(d)/$(n_pts)") catch; end
     return out
 end
 
+function _sw_try_float(val)::Union{Nothing,Float64}
+    fv = _hc_try_float(val)
+    fv !== nothing && return fv
+    if val isa AbstractString
+        s = strip(String(val))
+        s == "NaN" && return NaN
+        s == "Inf" && return Inf
+        s == "-Inf" && return -Inf
+        return tryparse(Float64, s)
+    end
+    return nothing
+end
+
 function _sw_broker_shard_op(
     op_str::AbstractString, base_p::Dict{String,Any}, pnames::Vector{String}, pts::Vector{Vector{Any}},
-    metrics::Vector{String}, ctx::ExecutionContext,
+    metrics::Vector{String}, extra_warns::Vector{String}, ctx::ExecutionContext;
+    strict::Bool = false,
 )::Union{Nothing,Vector{Any}}
     eff_sock = get(ctx.env, "FRDC_SOCKET", nothing)
-    _daemon_socket_connectable(daemon_socket_path(; socket = eff_sock)) || return nothing
+    sock_path = daemon_socket_path(; socket = eff_sock)
+    if !_daemon_socket_connectable(sock_path)
+        strict && throw(FrdcError(
+            "env/overwatch-required",
+            "Broker sharding (--shard broker) requires a live Overwatch socket at '$(sock_path)'.";
+            exit_code = 6, retryable = true, field = "shard",
+            fix_hint = "Start Overwatch, set FRDC_SOCKET, or pass --shard local / --shard auto.",
+        ))
+        return nothing
+    end
     n_pts = length(pts); job_ids = Vector{String}(undef, n_pts)
     try
         for i in 1:n_pts
@@ -349,7 +426,15 @@ function _sw_broker_shard_op(
                 "seed" => Int(hash(ctx.seed, UInt64(i)) & UInt64(0x7fffffffffffffff)))
             ctx.data_root !== nothing && (sub_req["data_root"] = ctx.data_root)
             mtype, sbody = _overwatch_job_query(sub_req, ctx)
-            (mtype == MSG_JOB_ACCEPTED && get(sbody, "job_id", nothing) isa AbstractString) || return nothing
+            if !(mtype == MSG_JOB_ACCEPTED && get(sbody, "job_id", nothing) isa AbstractString)
+                strict && throw(FrdcError(
+                    "env/overwatch-required",
+                    "Broker rejected sweep job submission for point $(i) (msg_type=$(mtype)).";
+                    exit_code = 6, retryable = true, field = "shard",
+                ))
+                push!(extra_warns, "Broker rejected sweep job submission for point $(i); fell back to local execution.")
+                return nothing
+            end
             job_ids[i] = String(sbody["job_id"])
         end
         _, wbody = _overwatch_job_query(Dict{String,Any}("action" => "wait", "job_ids" => job_ids, "mode" => "all", "timeout_ms" => 120_000, "emit_result" => true), ctx)
@@ -365,26 +450,46 @@ function _sw_broker_shard_op(
                 for tbl in get(res_dict, "tables", Any[])
                     cols = tbl isa AbstractDict ? get(tbl, "columns", nothing) : nothing
                     cols isa AbstractDict || continue
+                    kcol = get(cols, "metric", get(cols, "field", get(cols, "key", nothing)))
+                    vcol = get(cols, "value", nothing)
+                    if kcol isa AbstractVector && vcol isa AbstractVector && length(kcol) == length(vcol)
+                        for (kk, vv) in zip(kcol, vcol)
+                            ks = string(kk); fv = _sw_try_float(vv)
+                            (!isempty(ks) && fv !== nothing && !haskey(cmap, ks)) && (cmap[ks] = fv)
+                        end
+                    end
                     for (ck, cv) in pairs(cols)
                         (cv isa AbstractVector && length(cv) == 1) || continue
-                        fv = _hc_try_float(cv[1]); fv !== nothing && (cmap[string(ck)] = fv)
+                        fv = _sw_try_float(cv[1]); fv !== nothing && (cmap[string(ck)] = fv)
                     end
                 end
             end
             raw_el = get(rec, "elapsed_ms", nothing)
             el_ms = raw_el isa Real ? Float64(max(0, raw_el)) : Float64(max(0, Int(get(rec, "finished_ms", 0)) - Int(get(rec, "started_ms", 0))))
+            raw_st = get(rec, "stderr", "")
             out[i] = (ok = ok, status = ok ? "ok" : "error", metrics = Float64[get(cmap, mp, NaN) for mp in metrics],
-                canon = cmap, elapsed_ms = el_ms, obj = nothing, warn = ok ? nothing : string(get(rec, "error_code", "broker_job_failed")))
+                canon = cmap, elapsed_ms = el_ms, obj = nothing, warn = ok ? nothing : string(get(rec, "error_code", "broker_job_failed")),
+                stderr_text = raw_st isa AbstractString ? String(raw_st) : "")
         end
         return out
-    catch
+    catch ex
+        ex isa FrdcError && ex.code == "env/cancelled" && rethrow()
+        if strict
+            ex isa FrdcError && rethrow()
+            throw(FrdcError(
+                "env/overwatch-required",
+                "Broker sharding failed: $(sprint(showerror, ex))";
+                exit_code = 6, retryable = true, field = "shard",
+            ))
+        end
+        push!(extra_warns, "Broker sharding failed ($(sprint(showerror, ex))); fell back to local execution.")
         return nothing
     end
 end
 
 function _sw_run_general_op(
     params::Dict{Symbol,Any}, pnames::Vector{String}, pts::Vector{Vector{Any}},
-    metrics::Vector{String}, done_cnt::Threads.Atomic{Int}, ctx::ExecutionContext,
+    metrics::Vector{String}, done_cnt::Threads.Atomic{Int}, extra_warns::Vector{String}, ctx::ExecutionContext,
 )::Vector{Any}
     op_str = String(strip(String(params[:op])))
     spec = get_op(op_str)
@@ -393,18 +498,32 @@ function _sw_run_general_op(
     base_p = params[:base_params] === nothing ? Dict{String,Any}() :
              (params[:base_params] isa AbstractDict ? Dict{String,Any}(string(k) => v for (k, v) in pairs(params[:base_params])) :
               _sw_err("usage/invalid-type", "Parameter '--base-params' must be a JSON object.", "base_params"))
-    first_raw = copy(base_p)
-    for (pn, pv) in zip(pnames, pts[1]); first_raw[pn] = pv; end
-    check_preflight_guardrails!(spec, coerce_and_validate_params(spec, first_raw), ctx)
+    for (idx, pt) in enumerate(pts)
+        raw_pt = copy(base_p)
+        for (pn, pv) in zip(pnames, pt); raw_pt[pn] = pv; end
+        pt_params = if idx == 1
+            coerce_and_validate_params(spec, raw_pt)
+        else
+            try
+                coerce_and_validate_params(spec, raw_pt)
+            catch ex
+                ex isa FrdcError && ex.code == "env/cancelled" && rethrow()
+                raw_pt
+            end
+        end
+        check_preflight_guardrails!(spec, pt_params, ctx)
+    end
 
     n_pts = length(pts)
     want_bundle = params[:save_bundle] !== nothing && !isempty(strip(String(params[:save_bundle])))
     if params[:shard] === :broker && !want_bundle
-        sharded = _sw_broker_shard_op(op_str, base_p, pnames, pts, metrics, ctx)
+        sharded = _sw_broker_shard_op(op_str, base_p, pnames, pts, metrics, extra_warns, ctx; strict = true)
         sharded !== nothing && (ctx.progress_cb !== nothing && try ctx.progress_cb(n_pts, n_pts, "sweep $(n_pts)/$(n_pts)") catch; end; return sharded)
+    elseif params[:shard] === :broker && want_bundle
+        push!(extra_warns, "Broker sharding does not support --save-bundle; executed locally.")
     end
 
-    loaded_aids = _sw_preload_arena_handles!(base_p, spec, n_pts, ctx)
+    loaded_aids = _sw_preload_arena_handles!(base_p, spec, pnames, n_pts, ctx)
     try
         nt = max(1, Threads.nthreads(:default))
         if nt == 1 || n_pts == 1
@@ -466,11 +585,20 @@ function _handle_sweep(params::Dict{Symbol,Any}, ctx::ExecutionContext)
     metrics = String[strip(m) for m in params[:metrics] if !isempty(strip(m))]
     done_cnt = Threads.Atomic{Int}(0)
     is_struct = !has_op
+    extra_warns = String[]
     results = is_struct ? _sw_run_structural(params, pnames, pts, metrics, done_cnt, ctx) :
-                          _sw_run_general_op(params, pnames, pts, metrics, done_cnt, ctx)
+                          _sw_run_general_op(params, pnames, pts, metrics, done_cnt, extra_warns, ctx)
+    for r in results
+        st = hasproperty(r, :stderr_text) ? r.stderr_text : ""
+        if !isempty(st)
+            lock(_stderr_lock_for(ctx.stderr_io)) do
+                write(ctx.stderr_io, st)
+            end
+        end
+    end
 
     tbl = _sw_build_table(pnames, pts, metrics, results, is_struct)
-    warns = String["point $(i): $(results[i].warn)" for i in eachindex(results) if results[i].warn !== nothing]
+    warns = vcat(extra_warns, String["point $(i): $(results[i].warn)" for i in eachindex(results) if results[i].warn !== nothing])
     arts = ArtifactPayload[]
     if params[:save_bundle] !== nothing && !isempty(strip(String(params[:save_bundle])))
         pairs_b = Pair{String,Any}["pt_$(lpad(i, 4, '0'))" => results[i].obj for i in eachindex(results) if results[i].obj !== nothing]

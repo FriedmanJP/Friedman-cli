@@ -134,6 +134,41 @@ function _jobs_list_table(jobs_raw; is_wait::Bool = false, include_result::Bool 
     )
 end
 
+function _job_parse_submit_params(raw, ctx::ExecutionContext)::Dict{String,Any}
+    raw isa AbstractDict && return Dict{String,Any}(string(k) => v for (k, v) in pairs(raw))
+    s = strip(String(raw))
+    json_text = if startswith(s, "@")
+        fpath = strip(s[2:end])
+        resolved = isempty(fpath) ? "" : resolve_confined_path(fpath, ctx)
+        (isempty(resolved) || !isfile(resolved)) && throw(FrdcError(
+            "data/io-error", "JSON parameter file not found: '$(fpath)'.";
+            exit_code = 3, retryable = true, field = "params", got = s,
+            fix_hint = "Pass an existing JSON file path via --params @file.json.",
+        ))
+        read(resolved, String)
+    else
+        s
+    end
+    return try
+        parsed = JSON3.read(json_text)
+        parsed isa AbstractDict || throw(FrdcError(
+            "usage/invalid-json", "job.submit --params payload must be a JSON object.";
+            exit_code = 2, retryable = true, field = "params",
+            expected = "JSON object", got = string(typeof(parsed)),
+            fix_hint = "Wrap parameters in a JSON object: {\"key\": value}.",
+        ))
+        Dict{String,Any}(string(k) => _materialize_json(v) for (k, v) in pairs(parsed))
+    catch ex
+        ex isa FrdcError && rethrow()
+        throw(FrdcError(
+            "usage/invalid-json",
+            "Failed to parse job.submit --params JSON payload: $(_sanitize_json_parse_error(ex)).";
+            exit_code = 2, retryable = true, field = "params",
+            fix_hint = "Provide a valid JSON object via --params '{...}' or --params @file.json.",
+        ))
+    end
+end
+
 function _handle_job_submit(params::Dict{Symbol,Any}, ctx::ExecutionContext)
     argv = params[:argv]
     op_id = params[:op]
@@ -160,11 +195,25 @@ function _handle_job_submit(params::Dict{Symbol,Any}, ctx::ExecutionContext)
         req["argv"] = String[String(a) for a in argv]
     else
         req["op"] = strip(String(op_id))
-        params[:params] !== nothing && (req["params"] = params[:params])
+        params[:params] !== nothing && (req["params"] = _job_parse_submit_params(params[:params], ctx))
         params[:save] !== nothing && (req["save"] = String(params[:save]))
     end
-    params[:budget_wall_ms] !== nothing && (req["budget_wall_ms"] = Int(params[:budget_wall_ms]))
-    params[:budget_ram_mb] !== nothing && (req["budget_ram_mb"] = Int(params[:budget_ram_mb]))
+    if params[:budget_wall_ms] !== nothing
+        bw = Int(params[:budget_wall_ms])
+        bw > 0 || throw(FrdcError(
+            "usage/invalid-type", "Invalid --budget-wall-ms value $(bw): expected integer > 0.";
+            exit_code = 2, retryable = true, field = "budget_wall_ms", expected = "integer > 0", got = string(bw),
+        ))
+        req["budget_wall_ms"] = bw
+    end
+    if params[:budget_ram_mb] !== nothing
+        br = Int(params[:budget_ram_mb])
+        br > 0 || throw(FrdcError(
+            "usage/invalid-type", "Invalid --budget-ram-mb value $(br): expected integer > 0.";
+            exit_code = 2, retryable = true, field = "budget_ram_mb", expected = "integer > 0", got = string(br),
+        ))
+        req["budget_ram_mb"] = br
+    end
 
     _, body = _overwatch_job_query(req, ctx; socket = params[:socket])
     return body
@@ -262,7 +311,7 @@ function register_job_ops!()::Nothing
         summary = "Submit a detached async job to Overwatch and return its job ID immediately.",
         params = [
             ParamSpec(:op; type = :string, default = nothing, description = "Canonical operation ID to execute asynchronously."),
-            ParamSpec(:params; type = :json, default = nothing, description = "JSON parameter dictionary for --op."),
+            ParamSpec(:params; type = :handle_or_json, default = nothing, description = "JSON parameter dictionary or @file.json path for --op."),
             ParamSpec(:argv; type = :array_string, default = nothing, description = "Raw CLI argv array to enqueue asynchronously."),
             ParamSpec(:save; type = :path, default = nothing, description = "Optional .jld2 persistence target for --op."),
             ParamSpec(:agent_id; type = :string, default = nothing, description = "Caller agent identifier."),

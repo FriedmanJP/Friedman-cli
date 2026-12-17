@@ -1,122 +1,32 @@
-# Friedman-cli v2.0.0 component-scoped coverage configuration.
-
 coverage:
+  precision: 2
+  round: down
+  range: "70...100"
+
+  # Coverage across all 5 test suites (unit, contracts-core, contracts-multi-reg,
+  # contracts-structural, concurrency-chaos) is uploaded as lcov.info per suite flag
+  # by the weekly Monday 03:00 JST .github/workflows/Coverage.yml workflow (with
+  # Fedora external upload retained as manual fallback; CI.yml runs coverage: false
+  # on push/PR for speed).
+  # PR status checks and bot comments are disabled; Codecov tracks release badge
+  # & dashboard coverage only.
   status:
-    project:
-      default:
-        target: auto
-        threshold: 2%
-        if_ci_failed: error
-      engine:
-        target: 90%
-        threshold: 2%
-        informational: true
-        paths:
-          - src/engine/
-      storage-io:
-        target: 90%
-        threshold: 2%
-        informational: true
-        paths:
-          - src/storage/
-          - src/io/
-      output-plotting:
-        target: 90%
-        threshold: 2%
-        informational: true
-        paths:
-          - src/output/
-          - src/plotting/
-      structural:
-        target: 85%
-        threshold: 2%
-        informational: true
-        paths:
-          - src/structural/
-      pillars:
-        target: 80%
-        threshold: 2%
-        informational: true
-        paths:
-          - src/pillars/
-      cli-registry:
-        target: 90%
-        threshold: 2%
-        informational: true
-        paths:
-          - src/cli/
-          - src/registry/
-          - src/Friedman.jl
-    patch:
-      default:
-        target: 70%
-        threshold: 2%
-      engine:
-        target: 85%
-        informational: true
-        paths:
-          - src/engine/
-      storage-io:
-        target: 85%
-        informational: true
-        paths:
-          - src/storage/
-          - src/io/
-      output-plotting:
-        target: 85%
-        informational: true
-        paths:
-          - src/output/
-          - src/plotting/
-      structural:
-        target: 80%
-        informational: true
-        paths:
-          - src/structural/
-      pillars:
-        target: 80%
-        informational: true
-        paths:
-          - src/pillars/
-      cli-registry:
-        target: 85%
-        informational: true
-        paths:
-          - src/cli/
-          - src/registry/
-          - src/Friedman.jl
+    project: false
+    patch: false
 
-flags:
-  engine:
-    carryforward: false
-    paths:
-      - src/engine/
-  storage-io:
-    carryforward: false
-    paths:
-      - src/storage/
-      - src/io/
-  output-plotting:
-    carryforward: false
-    paths:
-      - src/output/
-      - src/plotting/
-  structural:
-    carryforward: false
-    paths:
-      - src/structural/
-  pillars:
-    carryforward: false
-    paths:
-      - src/pillars/
-  cli-registry:
-    carryforward: false
-    paths:
-      - src/cli/
-      - src/registry/
-      - src/Friedman.jl
+flag_management:
+  default_rules:
+    carryforward: true
+  individual_flags:
+    - name: unit
+      carryforward: true
+    - name: contracts-core
+      carryforward: true
+    - name: contracts-multi-reg
+      carryforward: true
+    - name: contracts-structural
+      carryforward: true
+    - name: concurrency-chaos
+      carryforward: true
 
-comment:
-  layout: "condensed_header, condensed_files, condensed_footer, flags"
-  behavior: default
-  require_changes: false
+comment: false

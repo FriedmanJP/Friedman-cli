@@ -341,4 +341,85 @@ const _MEM = MacroEconometricModels
             @test pd.varnames == ["y", "x"]
         end
     end
+
+    @testset "Panel/CrossSection col slicing, numeric time sort, cohort guard, calendar guard & JSON float coercion" begin
+        mktempdir() do dir
+            ctx = Friedman.ExecutionContext(; cwd = dir, data_root = dir)
+
+            # PanelData --cols slicing (both :example handle and in-memory PanelData)
+            pd_full = Friedman.load_panel_input(":grunfeld"; ctx = ctx)
+            pd_sub = Friedman.load_panel_input(":grunfeld"; ctx = ctx, cols = ["invest", "capital"])
+            @test pd_sub isa _MEM.PanelData
+            @test pd_sub.varnames == ["invest", "capital"]
+            @test pd_sub.n_vars == 2 && size(pd_sub.data) == (pd_full.T_obs, 2)
+            @test pd_sub.group_id == pd_full.group_id && pd_sub.time_id == pd_full.time_id
+            @test pd_sub.n_groups == pd_full.n_groups && pd_sub.balanced == pd_full.balanced
+            pd_mem = Friedman.load_panel_input(pd_full; ctx = ctx, cols = ["value"])
+            @test pd_mem.varnames == ["value"] && size(pd_mem.data, 2) == 1
+            err_pcol = try Friedman.load_panel_input(":grunfeld"; ctx = ctx, cols = ["nonexistent"]); nothing catch e; e end
+            @test err_pcol isa Friedman.FrdcError && err_pcol.code == "data/missing-column" && err_pcol.exit_code == 3
+
+            # CrossSectionData --cols slicing on in-memory container
+            cs_full = _MEM.CrossSectionData(Float64[1 2 3; 4 5 6]; varnames = ["a", "b", "c"])
+            cs_sub = Friedman.load_crosssection_input(cs_full; ctx = ctx, cols = ["c", "a"])
+            @test cs_sub.varnames == ["c", "a"] && cs_sub.data == Float64[3 1; 6 4]
+            err_cscol = try Friedman.load_crosssection_input(cs_full; ctx = ctx, cols = ["nope"]); nothing catch e; e end
+            @test err_cscol isa Friedman.FrdcError && err_cscol.code == "data/missing-column" && err_cscol.exit_code == 3
+
+            # Panel float time_col sorts numerically (1.0 < 2.0 < 10.0, NOT "1.0" < "10.0" < "2.0")
+            flt_csv = joinpath(dir, "panel_float_time.csv")
+            write(flt_csv, "id,time,y\n1,10.0,100.0\n1,1.0,10.0\n1,2.0,20.0\n2,10.0,200.0\n2,2.0,40.0\n2,1.0,30.0\n")
+            pd_flt = Friedman.load_panel_input(flt_csv; ctx = ctx)
+            @test pd_flt.time_id == [1, 2, 3, 1, 2, 3]
+            @test pd_flt.time_labels == ["1.0", "2.0", "10.0", "1.0", "2.0", "10.0"]
+            @test vec(pd_flt.data) == [10.0, 20.0, 100.0, 30.0, 40.0, 200.0]
+
+            # Panel cohort_col rejects missing, string, and non-integer float values
+            for (fname, content) in (
+                ("coh_miss.csv", "id,time,coh,y\n1,1,2,1.0\n1,2,NA,2.0\n"),
+                ("coh_str.csv", "id,time,coh,y\n1,1,2,1.0\n1,2,never,2.0\n"),
+                ("coh_flt.csv", "id,time,coh,y\n1,1,2.5,1.0\n1,2,0.0,2.0\n"),
+            )
+                fpath = joinpath(dir, fname)
+                write(fpath, content)
+                err_coh = try Friedman.load_panel_input(fpath; ctx = ctx, cohort_col = "coh"); nothing catch e; e end
+                @test err_coh isa Friedman.FrdcError && err_coh.code == "data/validation" && err_coh.exit_code == 3 && err_coh.field == "cohort_col"
+            end
+
+            # Numeric calendar/index header guard (auto-excluded unless explicitly requested or sole column)
+            cal_csv = joinpath(dir, "cal_numeric.csv")
+            write(cal_csv, "year,date,gdp,cpi\n1990,19900101,10.0,1.0\n1991,19910101,11.0,1.1\n1992,19920101,12.0,1.2\n")
+            @test Friedman.load_timeseries_input(cal_csv; ctx = ctx).varnames == ["gdp", "cpi"]
+            @test Friedman.load_matrix_input(cal_csv; ctx = ctx)[2] == ["gdp", "cpi"]
+            @test Friedman.load_vector_input(cal_csv; ctx = ctx) == (Float64[10.0, 11.0, 12.0], "gdp")
+            @test Friedman.load_crosssection_input(cal_csv; ctx = ctx).varnames == ["gdp", "cpi"]
+            # Explicit --cols / --col honors calendar column name
+            @test Friedman.load_timeseries_input(cal_csv; ctx = ctx, cols = ["year", "gdp"]).varnames == ["year", "gdp"]
+            @test Friedman.load_matrix_input(cal_csv; ctx = ctx, cols = ["year"])[2] == ["year"]
+            @test Friedman.load_vector_input(cal_csv; ctx = ctx, col = "year") == (Float64[1990.0, 1991.0, 1992.0], "year")
+            @test Friedman.load_crosssection_input(cal_csv; ctx = ctx, cols = ["year", "cpi"]).varnames == ["year", "cpi"]
+            # Sole calendar column is preserved rather than failing with no-numeric-columns
+            yr_only = joinpath(dir, "year_only.csv")
+            write(yr_only, "year\n1990\n1991\n1992\n")
+            @test Friedman.load_matrix_input(yr_only; ctx = ctx)[2] == ["year"]
+            @test Friedman.load_vector_input(yr_only; ctx = ctx)[2] == "year"
+
+            # _coerce_json_float strict typing: rejects Bool, non-numeric strings, and nothing
+            @test Friedman._coerce_json_float(1.5) === 1.5
+            @test Friedman._coerce_json_float(3) === 3.0
+            @test Friedman._coerce_json_float("2.25") === 2.25
+            @test isnan(Friedman._coerce_json_float("NaN"))
+            @test Friedman._coerce_json_float("Inf") === Inf
+            @test Friedman._coerce_json_float("+Inf") === Inf
+            @test Friedman._coerce_json_float("-Inf") === -Inf
+            for bad_val in (true, false, "oops", "", nothing)
+                err_cf = try Friedman._coerce_json_float(bad_val); nothing catch e; e end
+                @test err_cf isa Friedman.FrdcError && err_cf.code == "usage/invalid-type" && err_cf.exit_code == 2
+            end
+            err_jv = try Friedman.load_vector_input("[true, 1.0]"; ctx = ctx); nothing catch e; e end
+            @test err_jv isa Friedman.FrdcError && err_jv.code == "usage/invalid-type" && err_jv.exit_code == 2
+            err_js = try Friedman.load_vector_input("[\"oops\", 1.0]"; ctx = ctx); nothing catch e; e end
+            @test err_js isa Friedman.FrdcError && err_js.code == "usage/invalid-type" && err_js.exit_code == 2
+        end
+    end
 end

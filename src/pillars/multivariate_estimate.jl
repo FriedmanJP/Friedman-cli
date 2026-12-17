@@ -148,7 +148,17 @@ end
 
 # --- Handlers ---
 
+function _mve_check_conf_level(params::Dict{Symbol,Any})::Nothing
+    cl = get(params, :conf_level, nothing)
+    if cl !== nothing && (!isfinite(cl) || !(0.0 < cl < 1.0))
+        _mve_err("usage/out-of-range", "Parameter '--conf-level' must lie strictly in (0, 1) (got $(cl)).", "conf_level";
+            exit_code = 2, expected = "0 < conf_level < 1", got = string(cl))
+    end
+    return nothing
+end
+
 function _handle_est_var(params::Dict{Symbol,Any}, ctx::ExecutionContext)
+    _mve_check_conf_level(params)
     return MEM.estimate_var(_mve_ts(params, ctx), params[:lags]; check_stability = params[:check_stability])
 end
 
@@ -188,6 +198,7 @@ function _handle_est_vecm(params::Dict{Symbol,Any}, ctx::ExecutionContext)
 end
 
 function _handle_est_pvar(params::Dict{Symbol,Any}, ctx::ExecutionContext)
+    _mve_check_conf_level(params)
     return MEM.estimate_pvar(
         _mve_panel(params, ctx), params[:lags];
         dependent_vars = params[:dependent_vars], predet_vars = params[:predet_vars],
@@ -200,6 +211,7 @@ function _handle_est_pvar(params::Dict{Symbol,Any}, ctx::ExecutionContext)
 end
 
 function _handle_est_pvar_feols(params::Dict{Symbol,Any}, ctx::ExecutionContext)
+    _mve_check_conf_level(params)
     return MEM.estimate_pvar_feols(
         _mve_panel(params, ctx), params[:lags];
         dependent_vars = params[:dependent_vars], predet_vars = params[:predet_vars], exog_vars = params[:exog_vars],
@@ -291,7 +303,7 @@ end
 
 function _handle_est_lp(params::Dict{Symbol,Any}, ctx::ExecutionContext)
     ts = _mve_ts(params, ctx)
-    ctrl = params[:control_vars] === nothing ? collect(1:size(ts.data, 2)) : params[:control_vars]
+    ctrl = params[:control_vars] === nothing ? collect(1:size(ts.data, 2)) : _mve_col_indices(params[:control_vars], ts.varnames, "control_vars")
     return MEM.estimate_lp(
         ts, _mve_col_index(params[:shock], ts.varnames, "shock"), params[:horizons];
         lags = params[:lags], response_vars = _mve_col_indices(params[:response_vars], ts.varnames, "response_vars"),
@@ -368,7 +380,7 @@ end
 function _handle_est_lp_gmm(params::Dict{Symbol,Any}, ctx::ExecutionContext)
     ts = _mve_ts(params, ctx)
     shk = _mve_col_index(params[:shock], ts.varnames, "shock")
-    rvar = params[:response_var] === nothing ? shk : params[:response_var]
+    rvar = params[:response_var] === nothing ? shk : _mve_col_index(params[:response_var], ts.varnames, "response_var")
     return MEM.estimate_lp_gmm(
         ts, shk, params[:horizons];
         response_var = rvar, lags = params[:lags], weighting = params[:weighting],
@@ -399,10 +411,11 @@ SV-SVAR, and Local Projection estimation operations under `:multivariate`.
 """
 function register_multivariate_estimate_ops!()::Nothing
     _mve_reg!("estimate.multivariate.var", _handle_est_var,
-        "Estimate a frequentist reduced-form VAR(p) model by OLS.",
+        "Estimate a frequentist reduced-form VAR(p) model by OLS. Uses ML residual covariance Sigma = U'U / T (1/T) for coefficient SEs and Cholesky IRFs; equation diagnostics also report finite-sample S.E. of eq. (dfk) using RSS / (T - k).",
         vcat(_mve_data_params(), ParamSpec[
             _mve_p(:lags, :int; default = 2, desc = "VAR lag order p >= 1."),
             _mve_p(:check_stability, :bool; default = true, desc = "Check companion matrix stability.", uk = :check_stability),
+            _mve_p(:conf_level, :float; default = 0.95, desc = "Confidence level in (0, 1) for reported intervals."),
         ]),
         :estimate_var, [:check_stability], ["var", "ols", "multivariate", "estimate"])
 
@@ -478,6 +491,7 @@ function register_multivariate_estimate_ops!()::Nothing
             _mve_p(:pca_instruments, :bool; default = false, desc = "Compress instruments via PCA.", uk = :pca_instruments),
             _mve_p(:pca_max_components, :int; default = 0, desc = "Max PCA instrument components.", uk = :pca_max_components),
             _mve_p(:max_iter, :int; default = 100, desc = "Max iterations for m-step GMM.", uk = :max_iter),
+            _mve_p(:conf_level, :float; default = 0.95, desc = "Confidence level in (0, 1) for reported intervals."),
         ]),
         :estimate_pvar, [:dependent_vars, :predet_vars, :exog_vars, :transformation, :steps, :system_instruments,
             :system_constant, :min_lag_endo, :max_lag_endo, :collapse, :pca_instruments, :pca_max_components, :max_iter],
@@ -490,6 +504,7 @@ function register_multivariate_estimate_ops!()::Nothing
             _mve_p(:dependent_vars, :array_string; desc = "Endogenous variable names.", uk = :dependent_vars),
             _mve_p(:predet_vars, :array_string; default = String[], desc = "Predetermined variable names.", uk = :predet_vars),
             _mve_p(:exog_vars, :array_string; default = String[], desc = "Exogenous variable names.", uk = :exog_vars),
+            _mve_p(:conf_level, :float; default = 0.95, desc = "Confidence level in (0, 1) for reported intervals."),
         ]),
         :estimate_pvar_feols, [:dependent_vars, :predet_vars, :exog_vars], ["pvar", "feols", "panel", "multivariate", "estimate"])
 
@@ -576,7 +591,7 @@ function register_multivariate_estimate_ops!()::Nothing
             _mve_p(:shock, :string; default = "1", desc = "Shock variable index (1-based) or column name."),
             _mve_p(:horizons, :int; default = 12, desc = "Maximum horizon H >= 1."),
             _mve_p(:conf_level, :float; default = 0.95, desc = "Confidence level in (0, 1).", uk = :conf_level),
-            _mve_p(:control_vars, :array_int; desc = "Optional 1-based control variable indices for lagged controls (default all).", uk = :control_vars),
+            _mve_p(:control_vars, :array_string; desc = "Optional control variable names or 1-based indices for lagged controls (default all).", uk = :control_vars),
         ], _mve_lp_tail_params()),
         :estimate_lp, [:lags, :response_vars, :control_vars, :cov_type, :bandwidth, :conf_level], ["lp", "local-projection", "jorda", "multivariate", "estimate"])
 
@@ -663,7 +678,7 @@ function register_multivariate_estimate_ops!()::Nothing
         "Estimate horizon-by-horizon Local Projections by GMM.",
         vcat(_mve_data_params(), ParamSpec[
             _mve_p(:shock, :string; default = "1", desc = "Shock variable index or name."),
-            _mve_p(:response_var, :int; desc = "Optional 1-based response variable index (default: shock variable).", uk = :response_var),
+            _mve_p(:response_var, :string; desc = "Optional response variable column name or 1-based index (default: shock variable).", uk = :response_var),
             _mve_p(:horizons, :int; default = 12, desc = "Maximum horizon H >= 1."),
             _mve_p(:lags, :int; default = 4, desc = "Control lags.", uk = :lags),
             _mve_p(:weighting, :symbol; default = :two_step, choices = ["identity", "optimal", "two_step", "iterated"], desc = "GMM weighting.", uk = :weighting),

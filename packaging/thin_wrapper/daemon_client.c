@@ -482,6 +482,25 @@ static int win_ends_with_cmd(const char *path) {
               tolower((unsigned char)ext[3]) == 't')));
 }
 
+static const wchar_t *win_resolve_stable_cwd(wchar_t *buf, DWORD cap) {
+    if (!buf || cap < 4UL) return NULL;
+    DWORD n = GetEnvironmentVariableW(L"LOCALAPPDATA", buf, cap);
+    if (n > 0UL && n < cap) {
+        DWORD attr = GetFileAttributesW(buf);
+        if (attr != INVALID_FILE_ATTRIBUTES && (attr & FILE_ATTRIBUTE_DIRECTORY) != 0UL) {
+            return buf;
+        }
+    }
+    UINT wn = GetWindowsDirectoryW(buf, (UINT)cap);
+    if (wn > 0U && wn < (UINT)cap) {
+        DWORD attr = GetFileAttributesW(buf);
+        if (attr != INVALID_FILE_ATTRIBUTES && (attr & FILE_ATTRIBUTE_DIRECTORY) != 0UL) {
+            return buf;
+        }
+    }
+    return NULL;
+}
+
 static HANDLE win_connect_or_start_impl(
     const char *sock_path,
     const char *engine_path,
@@ -580,13 +599,15 @@ static HANDLE win_connect_or_start_impl(
         if (wcmd && win_utf8_to_wide(cmd_utf8, wcmd, (int)(FRDC_PATH_MAX * 3)) == 0) {
             STARTUPINFOW si;
             PROCESS_INFORMATION pi;
+            wchar_t stable_cwd[FRDC_PATH_MAX];
+            const wchar_t *child_cwd = win_resolve_stable_cwd(stable_cwd, (DWORD)FRDC_PATH_MAX);
             memset(&si, 0, sizeof(si));
             memset(&pi, 0, sizeof(pi));
             si.cb = sizeof(si);
             if (CreateProcessW(
                     NULL, wcmd, NULL, NULL, FALSE,
                     DETACHED_PROCESS | CREATE_NO_WINDOW,
-                    NULL, NULL, &si, &pi)) {
+                    NULL, child_cwd, &si, &pi)) {
                 CloseHandle(pi.hThread);
                 child_proc = pi.hProcess;
             }
@@ -949,6 +970,7 @@ static int posix_connect_or_start_impl(
     pid_t mid = fork();
     if (mid == 0) {
         (void)setsid();
+        if (chdir("/") != 0) {}
         if (lock_fd >= 0) close(lock_fd);
         pid_t grand = fork();
         if (grand < 0) {
@@ -1563,7 +1585,7 @@ static void ipc_emit_job_accepted_envelope(const frdc_ipc_frame_t *reply) {
         yyjson_mut_obj_add_strcpy(doc, root, "op", op_s);
 
         yyjson_mut_val *meta = yyjson_mut_obj(doc);
-        yyjson_mut_obj_add_str(doc, meta, "cli_version", "2.0.0");
+        yyjson_mut_obj_add_str(doc, meta, "cli_version", "2.0.1");
         yyjson_mut_obj_add_str(doc, meta, "detail", "full");
         yyjson_mut_obj_add_real(doc, meta, "elapsed_ms", 0.0);
         yyjson_mut_obj_add_str(doc, meta, "julia_version", "1.13");
@@ -1645,7 +1667,8 @@ static int ipc_argv_needs_stdin(int argc, char **argv) {
         if (!a) continue;
         if (strcmp(a, "-") == 0 ||
             (strncmp(a, "--spec=-", 8) == 0 && a[8] == '\0') ||
-            (strncmp(a, "--params=-", 10) == 0 && a[10] == '\0')) {
+            (strncmp(a, "--params=-", 10) == 0 && a[10] == '\0') ||
+            (strncmp(a, "--file=-", 8) == 0 && a[8] == '\0')) {
             return 1;
         }
     }
@@ -1746,7 +1769,7 @@ int frdc_daemon_exec(
         } else if (strcmp(fbuf, "--budget-ram-mb") == 0) {
             const char *v = val ? val : ((i + 1 < argc) ? argv[++i] : NULL);
             if (v && ipc_parse_nonneg_i64(v, &budget_ram_val)) has_budget_ram = 1;
-        } else if (strcmp(fbuf, "--agent-id") == 0) {
+        } else if (strcmp(fbuf, "--agent-id") == 0 || strcmp(fbuf, "--caller-agent-id") == 0) {
             const char *v = val ? val : ((i + 1 < argc) ? argv[++i] : NULL);
             if (v && v[0] != '\0') agent_id_arg = v;
         }
@@ -1775,6 +1798,30 @@ int frdc_daemon_exec(
     if (data_root && data_root[0] != '\0') {
         yyjson_mut_obj_add_str(doc, root, "data_root", data_root);
     }
+
+    yyjson_mut_val *env_obj = yyjson_mut_obj(doc);
+    if (sock_path[0] != '\0') {
+        yyjson_mut_obj_add_str(doc, env_obj, "FRDC_SOCKET", sock_path);
+    }
+    if (data_root && data_root[0] != '\0') {
+        yyjson_mut_obj_add_str(doc, env_obj, "FRDC_DATA_ROOT", data_root);
+    }
+    static const char *const fwd_env_keys[] = {
+        "HOME",
+        "USERPROFILE",
+        "FRDC_WORKER_MEM_BUDGET_MB",
+        "FRDC_MAX_OUTPUT_BYTES",
+        "FRDC_CACHE_PACK",
+        "FRDC_AGENT_ID",
+    };
+    for (size_t ei = 0U; ei < sizeof(fwd_env_keys) / sizeof(fwd_env_keys[0]); ei++) {
+        const char *ek = fwd_env_keys[ei];
+        const char *ev = getenv(ek);
+        if (ev && ev[0] != '\0') {
+            yyjson_mut_obj_add_str(doc, env_obj, ek, ev);
+        }
+    }
+    yyjson_mut_obj_add_val(doc, root, "env", env_obj);
 
     const char *eff_agent = agent_id_arg ? agent_id_arg : getenv("FRDC_AGENT_ID");
     if (eff_agent && eff_agent[0] != '\0') {

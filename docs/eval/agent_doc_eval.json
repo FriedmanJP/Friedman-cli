@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "description": "D5a closed-book deterministic econometric agent evaluation suite: 19 tasks covering all 11 domain pillars, control orchestration, offline skill & MCP resources, and RFC 6902 error self-heal.",
+  "description": "Closed-book deterministic econometric agent evaluation suite: 23 tasks covering all 11 domain pillars, control orchestration, offline skill & MCP resources, security confinement, and verbatim RFC 6902 self-heal.",
   "tasks": [
     {
       "id": "T01_schema_discovery",
@@ -125,6 +125,18 @@
         },
         {
           "args": ["--horizons", "0,1,4", "irf", "--handle", "var_denmark.jld2", "--horizons", "8", "--method", "cholesky"],
+          "expect_exit": 0,
+          "output_kind": "envelope",
+          "assert": {
+            "status": "ok",
+            "mode": "single",
+            "op": "irf",
+            "min_tables": 1,
+            "table1_col_values_subset": { "horizon": [0, 1, 4] }
+          }
+        },
+        {
+          "args": ["irf", "--handle", "var_denmark.jld2", "--horizons", "8", "--method", "cholesky", "--slice-horizons", "0,1,4"],
           "expect_exit": 0,
           "output_kind": "envelope",
           "assert": {
@@ -472,7 +484,7 @@
     {
       "id": "T18_error_self_heal_contract",
       "pillar": "control",
-      "prompt": "Pass invalid --method cs to estimate.regression.did and verify exit 2, usage/invalid-choice, retryable=true, expected listing callaway_santanna, and RFC 6902 suggested_patch.",
+      "prompt": "Pass invalid --method cs to estimate.regression.did (exit 2, usage/invalid-choice + RFC 6902 patch) and invalid --lags -1 to estimate.multivariate.var (exit 2, usage/out-of-range).",
       "steps": [
         {
           "args": ["estimate.regression.did", "--data", ":mpdta", "--outcome", "lemp", "--treatment", "first_treat", "--method", "cs"],
@@ -489,6 +501,22 @@
               "field": "method",
               "expected_contains": "callaway_santanna",
               "has_suggested_patch": true
+            }
+          }
+        },
+        {
+          "args": ["estimate.multivariate.var", "--data", ":denmark", "--lags", "-1"],
+          "expect_exit": 2,
+          "output_kind": "envelope",
+          "assert": {
+            "status": "error",
+            "mode": "single",
+            "op": "estimate.multivariate.var",
+            "error": {
+              "code": "usage/out-of-range",
+              "exit_code": 2,
+              "retryable": true,
+              "field": "lags"
             }
           }
         }
@@ -578,6 +606,186 @@
           "output_kind": "mcp_ndjson",
           "assert": {
             "mcp_resources_probe": true
+          }
+        }
+      ]
+    },
+    {
+      "id": "T20_params_confinement_and_woodford_params",
+      "pillar": "core",
+      "prompt": "Verify --params @/etc/passwd is rejected under FRDC_DATA_ROOT confinement (usage/path-denied, exit 2) and handle.show --view parameters works on woodford_2003.",
+      "steps": [
+        {
+          "args": ["data.example", "--params", "@/etc/passwd"],
+          "expect_exit": 2,
+          "output_kind": "envelope",
+          "assert": {
+            "status": "error",
+            "mode": "single",
+            "op": "data.example",
+            "raw_not_contains": ["root:"],
+            "error": {
+              "code": "usage/path-denied",
+              "exit_code": 2
+            }
+          }
+        },
+        {
+          "args": ["--save", "wf_params_eval.jld2", "structural.preset", "--name", "woodford_2003"],
+          "expect_exit": 0,
+          "output_kind": "envelope",
+          "assert": {
+            "status": "ok",
+            "mode": "single",
+            "op": "structural.preset",
+            "files_exist": ["wf_params_eval.jld2"]
+          }
+        },
+        {
+          "args": ["handle.show", "--handle", "wf_params_eval.jld2", "--view", "parameters"],
+          "expect_exit": 0,
+          "output_kind": "envelope",
+          "assert": {
+            "status": "ok",
+            "mode": "single",
+            "op": "handle.show",
+            "min_tables": 1,
+            "table1_name": "parameters",
+            "table1_min_rows": 1
+          }
+        }
+      ]
+    },
+    {
+      "id": "T21_rfc6902_verbatim_self_heal_hmc",
+      "pillar": "structural",
+      "prompt": "Stage an EstimationProblem using inline JSON observe/priors (:handle_or_json), trigger hmc n_warmup trap, apply canonical /params/... RFC 6902 suggested_patch verbatim, and verify retry succeeds.",
+      "steps": [
+        {
+          "args": ["--save", "eval_ez.jld2", "structural.preset", "--name", "caldara_ez_rbc"],
+          "expect_exit": 0,
+          "output_kind": "envelope",
+          "assert": {
+            "status": "ok",
+            "op": "structural.preset",
+            "files_exist": ["eval_ez.jld2"]
+          }
+        },
+        {
+          "args": ["--save", "eval_ez_sol1.jld2", "structural.solve", "--handle", "eval_ez.jld2", "--solver", "klein", "--order", "1"],
+          "expect_exit": 0,
+          "output_kind": "envelope",
+          "assert": {
+            "status": "ok",
+            "op": "structural.solve",
+            "files_exist": ["eval_ez_sol1.jld2"]
+          }
+        },
+        {
+          "args": ["--save", "eval_ez_sim.jld2", "structural.simulate", "--handle", "eval_ez_sol1.jld2", "--periods", "35", "--burn", "10"],
+          "expect_exit": 0,
+          "output_kind": "envelope",
+          "assert": {
+            "status": "ok",
+            "op": "structural.simulate",
+            "files_exist": ["eval_ez_sim.jld2"]
+          }
+        },
+        {
+          "args": [
+            "--save", "eval_ez_prob.jld2",
+            "structural.estimate",
+            "--params",
+            "{\"economy\":\"eval_ez.jld2\",\"data\":\"eval_ez_sim.jld2\",\"cols\":[\"C\"],\"observe\":{\"observables\":[\"C\"],\"measurement_error\":[0.005]},\"priors\":{\"rho_z\":{\"dist\":\"BetaMS\",\"mean\":0.9,\"std\":0.05},\"sigma_z\":{\"dist\":\"InvGamma1MS\",\"mean\":0.01,\"std\":0.01}},\"param_names\":[\"rho_z\",\"sigma_z\"],\"theta0\":[0.95,0.01],\"problem_only\":true}"
+          ],
+          "expect_exit": 0,
+          "output_kind": "envelope",
+          "assert": {
+            "status": "ok",
+            "op": "structural.estimate",
+            "files_exist": ["eval_ez_prob.jld2"]
+          }
+        },
+        {
+          "args": [
+            "structural.estimate",
+            "--params",
+            "{\"economy\":\"eval_ez_prob.jld2\",\"estimator\":\"hmc\",\"estimator_opts\":{\"n_draws\":6,\"n_warmup\":4,\"n_leapfrog\":3}}"
+          ],
+          "expect_exit": 2,
+          "output_kind": "envelope",
+          "assert": {
+            "status": "error",
+            "mode": "single",
+            "op": "structural.estimate",
+            "error": {
+              "code": "usage/invalid-estimator-option",
+              "exit_code": 2,
+              "retryable": true,
+              "field": "estimator_opts.n_warmup",
+              "expected_contains": "burnin",
+              "has_suggested_patch": true
+            },
+            "apply_patch_and_retry": true
+          }
+        }
+      ]
+    },
+    {
+      "id": "T22_dag_501_nodes_and_daemon_status",
+      "pillar": "control",
+      "prompt": "Verify 501-node DAG is rejected with usage/resource-limit-exceeded (exit 2) and daemon.status returns structured tables with zero Dict( serialization.",
+      "steps": [
+        {
+          "args": ["run", "--spec", "__DAG_501__"],
+          "expect_exit": 2,
+          "output_kind": "envelope",
+          "assert": {
+            "status": "error",
+            "mode": "single",
+            "op": "run",
+            "error": {
+              "code": "usage/resource-limit-exceeded",
+              "exit_code": 2
+            }
+          }
+        },
+        {
+          "args": ["daemon.status", "--socket", "__EVAL_DEAD_SOCK__"],
+          "expect_exit": 0,
+          "output_kind": "envelope",
+          "assert": {
+            "status": "ok",
+            "mode": "single",
+            "op": "daemon.status",
+            "min_tables": 1,
+            "table1_name": "summary",
+            "raw_not_contains": ["Dict(", "Vector{Any}("]
+          }
+        }
+      ]
+    },
+    {
+      "id": "T23_skill_structural_dsl_economy_flag",
+      "pillar": "control",
+      "prompt": "Verify embedded structural-dsl and recipes skill references reflect synced CLI contracts (--economy prob.jld2, \"type\" rule/loss specs, :mp_shocks dropna before LP, frdc_discover MCP names).",
+      "steps": [
+        {
+          "args": ["--format", "text", "skill", "print", "--file", "structural-dsl"],
+          "expect_exit": 0,
+          "output_kind": "raw_text",
+          "assert": {
+            "text_contains": ["--economy prob.jld2", "\"type\":\"taylor\"", "\"type\":\"quadratic\""],
+            "text_not_contains": ["--handle prob.jld2", "\"kind\":\"taylor\"", "\"kind\":\"quadratic\""]
+          }
+        },
+        {
+          "args": ["--format", "text", "skill", "print", "--file", "recipes"],
+          "expect_exit": 0,
+          "output_kind": "raw_text",
+          "assert": {
+            "text_contains": ["data dropna --handle :mp_shocks", "frdc_discover"],
+            "text_not_contains": ["estimate multivariate lp --data :mp_shocks"]
           }
         }
       ]

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Release latency benchmark harness for Friedman-cli (frdc) v2.0.0.
+"""Release latency benchmark harness for Friedman-cli (frdc) v2.0.1.
 
 Measures four agent-critical latency budgets against a built standalone `frdc`
 binary (zero external Python dependencies):
@@ -35,7 +35,7 @@ _STDERR_LIMIT = 4000
 _MCP_BENCH_STDIN = (
     '{"jsonrpc":"2.0","id":1,"method":"initialize",'
     '"params":{"protocolVersion":"2024-11-05",'
-    '"clientInfo":{"name":"bench","version":"2.0.0"},"capabilities":{}}}\n'
+    '"clientInfo":{"name":"bench","version":"2.0.1"},"capabilities":{}}}\n'
     '{"jsonrpc":"2.0","method":"notifications/initialized"}\n'
     '{"jsonrpc":"2.0","id":2,"method":"tools/list"}\n'
 )
@@ -169,7 +169,7 @@ def _run_warm_daemon_case(bin_path: str, runs: int, base_env: Dict[str, str]) ->
 
 
 def main() -> int:
-    ap = argparse.ArgumentParser(description="Friedman-cli v2.0.0 release latency benchmark harness")
+    ap = argparse.ArgumentParser(description="Friedman-cli v2.0.1 release latency benchmark harness")
     ap.add_argument("--bin", default=_default_bin_path(), help="Path to built frdc binary")
     ap.add_argument("--runs", type=int, default=5, help="Timed runs per case (default: 5)")
     ap.add_argument("--budget-version-ms", type=float, default=30.0)
@@ -264,7 +264,7 @@ def main() -> int:
     summary_path = os.environ.get("GITHUB_STEP_SUMMARY")
     if summary_path:
         with open(summary_path, "a", encoding="utf-8") as fh:
-            fh.write("## Friedman-cli v2.0.0 Latency Benchmarks\n\n" + table + "\n\n")
+            fh.write("## Friedman-cli v2.0.1 Latency Benchmarks\n\n" + table + "\n\n")
 
     if args.json_out:
         out_path = Path(args.json_out)

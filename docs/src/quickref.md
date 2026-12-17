@@ -1,6 +1,6 @@
 # [Agent Quickref](@id frdc_quickref)
 
-Single-page operational cheat sheet for LLM agents invoking `frdc` v2.0.0 (`MacroEconometricModels.jl` `=2.1.3`). For full normative rules, see [Agent Contract](@ref frdc_agent_contract); for full catalogs, see [Presets, Blocks & Datasets](@ref frdc_ref_presets_datasets) and [Error Codes & Environment Variables](@ref frdc_ref_errors_env).
+Single-page operational cheat sheet for LLM agents invoking `frdc` v2.0.1 (`MacroEconometricModels.jl` `=2.1.3`). For full normative rules, see [Agent Contract](@ref frdc_agent_contract); for full catalogs, see [Presets, Blocks & Datasets](@ref frdc_ref_presets_datasets) and [Error Codes & Environment Variables](@ref frdc_ref_errors_env).
 
 ## Invocation Grammar
 
@@ -10,20 +10,20 @@ frdc [leading-global-flags] <op-path> [op-flags | --params '{...}'|@file|-] [tra
 
 - **Operation path**: `1`–`3` space-separated tokens (`estimate multivariate var`) or dot-ID (`estimate.multivariate.var`).
 - **Long-only `--kebab-case`**: Zero single-letter short flags (`-f`, `-v`, `-h` -> exit `2`, `usage/short-flag-unsupported`). Negative numbers (`-1`, `-.25`) are parsed as values.
-- **Shadowing rule**: Trailing flags after `<op-path>` bind to the operation; **place colliding global flags BEFORE `<op-path>`** (notably `--horizons` on 27 ops, `--format` on `report.refs`, `--agent-id` on `job.submit`/`job.list`).
+- **Shadowing & collision-free aliases**: Trailing flags after `<op-path>` bind to the operation; **place colliding global flags BEFORE `<op-path>`** (`--horizons` on 27 ops, `--format` on `report.refs`, `--agent-id` on `job.submit`/`job.list`, `--view` on 4 ops, `--conditions` on `forecast.conditional`), or use the **7 collision-free global aliases** anywhere (leading or trailing): `--out-format`, `--slice-horizons`, `--slice-shocks`, `--slice-vars`, `--slice-view`, `--slice-max-rows`, `--caller-agent-id`.
 - **Positional shorthands (6 ops ONLY)**: `run <spec>`, `schema [<pillar>|<op>]`, `job status <id>`, `job result <id>`, `job cancel <id>`, `job wait <id1> [<id2>...]`. All other positionals fail (`usage/unexpected-positional`).
 - **Boolean & array flags**: Booleans accept `--flag`, `--flag=true|false`, `--no-<flag>`. Arrays accept CSV (`a,b`), repeated flags, or ranges (`0:4:20`). Passing the same key in both `--params` and a CLI flag throws `usage/conflicting-options`.
-- **Offline Skill & MCP Resources (`< 2 ms` C99)**: Run `frdc skill install [--agent generic|claude|codex|antigravity|cursor] [--target <dir>] [--force]` (or `frdc --format text skill print`) with zero repo checkout; `frdc serve --mcp` delivers `InitializeResult.instructions` plus zero-Julia `resources/read` for `frdc://docs/{quickref,footguns,recipes,skill}` and `frdc://schema/{op_id}`.
+- **Offline Skill & MCP Resources (`< 10 ms` C99 CLI / `< 1 ms` MCP)**: Run `frdc skill install [--agent generic|claude|codex|antigravity|cursor] [--target <dir>] [--force]` (or `frdc --format text skill print`) with zero repo checkout; `frdc serve --mcp` delivers `InitializeResult.instructions` plus zero-Julia `resources/read` for `frdc://docs/{quickref,footguns,recipes,skill}` and `frdc://schema/{op_id}`.
 
 ## Global & Meta Flags
 
 | Category | Flags & Defaults |
 |:---|:---|
-| **Output & Slicing** | `--format json\|ndjson\|csv\|text\|latex\|html` (`json`); `--table-layout columnar\|rows` (`columnar`); `--detail full\|summary` (`full`, head 5 + tail 5); `--view <name>`; `--select <cols>`; `--horizons <list\|a:s:b>`; `--shocks <list>`; `--vars <list>`; `--max-rows <n>`; `--precision exact\|0..16` (`exact`); `--max-output-bytes <B>` (CLI unlimited, MCP `65536`, `0` disables) |
+| **Output & Slicing** | `--format`/`--out-format json\|ndjson\|csv\|text\|latex\|html` (`json`); `--table-layout columnar\|rows` (`columnar`); `--detail full\|summary` (`full`, head 5 + tail 5); `--view`/`--slice-view <name>`; `--select <cols>`; `--horizons`/`--slice-horizons <list\|a:s:b>`; `--shocks`/`--slice-shocks <list>`; `--vars`/`--slice-vars <list>`; `--max-rows`/`--slice-max-rows <n>`; `--precision exact\|0..16` (`exact`); `--max-output-bytes <B>` (CLI unlimited, MCP `65536`, `0` disables). Frequentist JSON & text CIs default uniformly to `95%` (`--conf-level` overrides); VAR/LP IRF reports normalize to 0-based `h=0..H-1`. |
 | **Storage, Plot & Seed** | `--save <file.jld2\|ws.jld2#key>`; `--save-plot <out.svg\|png\|pdf\|html>`; `--plot-theme default\|dark` (`default`); `--seed <u64>` (`42`); `--params '{...}'\|@file\|-`; `--log-level debug\|info\|warn\|error` (`warn`, stderr only) |
-| **Async, Agent & Budget** | `--agent-id <id>` (`default`); `--async` (detached job); `--async-fallback` + `--wait-ms <ms>` (sync-to-async promotion); `--budget-wall-ms <ms>`; `--budget-ram-mb <MiB>` |
+| **Async, Agent & Budget** | `--agent-id`/`--caller-agent-id <id>` (`default`); `--async` (detached job); `--async-fallback` + `--wait-ms <ms>` (sync-to-async promotion); `--budget-wall-ms <ms>`; `--budget-ram-mb <MiB>` |
 | **Runtime & Safety** | `--no-daemon`; `--no-overwatch` *(C99 binary ONLY; sets `FRDC_OVERWATCH=0`)*; `--unsafe-allow-heavy` (bypass memory/distributed guardrails) |
-| **Meta (0-Julia C99)** | `--version`, `--help`, `--warranty`, `--conditions` |
+| **Meta** | `--version`, `--help` *(0-Julia C99)*; `--warranty`, `--conditions` *(invoke Julia; `--conditions` shadowed by `forecast.conditional`)* |
 
 ## Handle & Dataset URI Rules
 
@@ -54,7 +54,7 @@ frdc structural preset --name woodford_2003 --save wf.jld2
 frdc structural solve --handle wf.jld2 --save wf_sol.jld2
 
 # 5. Single-shot zero-copy DAG (VAR -> parallel IRF + Forecast)
-frdc run '{"schema_version":2,"seed":42,"nodes":[{"id":"fit","op":"estimate.multivariate.var","params":{"data":":denmark","cols":["LRM","LRY","IBO","IDE"],"lags":2},"persist":"ws.jld2#var2","emit":false},{"id":"irf","op":"irf","params":{"handle":"$fit","horizons":12,"method":"cholesky"},"plot":"irf.svg","emit":{"horizons":[0,1,4,8,12]}},{"id":"fc","op":"forecast.run","params":{"handle":"$fit","horizons":8},"report":"latex"}]}'
+frdc run '{"schema_version":2,"seed":42,"nodes":[{"id":"fit","op":"estimate.multivariate.var","params":{"data":":denmark","cols":["LRM","LRY","IBO","IDE"],"lags":2},"persist":"ws.jld2#var2","emit":false},{"id":"irf","op":"irf","params":{"handle":"$fit","horizons":20,"method":"cholesky"},"plot":"irf.svg","emit":{"horizons":[0,1,4,8,12]}},{"id":"fc","op":"forecast.run","params":{"handle":"$fit","horizons":8},"report":"latex"}]}'
 ```
 
 ## Exit Codes (`0..6` + `130`)
@@ -67,16 +67,16 @@ frdc run '{"schema_version":2,"seed":42,"nodes":[{"id":"fit","op":"estimate.mult
 | `3` | `data/*` | Missing file, non-`.jld2`, bundle mismatch, non-serializable type, `DataValidationError`, `SerializationError` |
 | `4` | `spec/*` | Specification error, dimension mismatch, wrong handle type (`SpecificationError`) |
 | `5` | `model/*` | Numerical/econometric failure (`ConvergenceError`, `IdentificationError`, `SingularSystemError`, `DSGESolveError`, `StochasticSingularityError`) |
-| `6` | `env/*` | Missing optional dep, IPC/Overwatch unavailable, queue/quota/RSS/OOM/budget rejection, cancelled, unsupported distributed ext |
-| `130` | — | Interrupted by `SIGINT` or cancelled async job |
+| `6` | `env/*` | Missing optional dep, IPC/Overwatch unavailable, queue/quota/RSS/OOM/budget rejection, `env/cancelled`, unsupported distributed ext |
+| `130` | — | C99 `SIGINT`/signal termination (Envelope v2 `env/cancelled` uses exit `6`) |
 
 ## Top-16 Footguns (Ultra-Dense Summary)
 
 Full code-grounded explanations and RFC 6902 recovery playbooks live in [Footguns & Automated Recovery](@ref frdc_footguns_recovery).
 
-1. **Global flag shadowing**: Put colliding global flags (`--horizons`, `--format`, `--agent-id`) BEFORE `<op-path>`.
+1. **Global flag shadowing**: Put colliding global flags (`--horizons`, `--format`, `--agent-id`, `--conditions`) BEFORE `<op-path>`, or use collision-free aliases (`--out-format`, `--slice-*`, `--caller-agent-id`) anywhere. Cross-section/panel regressions require explicit `--depvar`.
 2. **`:array_string` rejects JSON ints**: Pass `{"policy_shocks": ["1"]}`, never `[1]`.
-3. **Unicode vs ASCII param names**: Presets use ASCII (`rho`, `beta`); custom DSL may use Unicode (`ρ`); check `handle.show --view parameters`.
+3. **Unicode vs ASCII param names**: Presets use ASCII (`rho`, `beta`); custom DSL may use Unicode (`ρ`); `handle.show --view parameters` works across all block-based presets and Mode A/B economies.
 4. **JSON vs `.jl` DSL syntax**: `E_expect(...)` is JSON-only (use `𝔼[...]` in `.jl` DSL); call the 8 SAM blocks bare at top level, never under `Presets.*`.
 5. **`:example` colon rule**: Use `:denmark` in `--data`/`--handle`; bare `denmark` ONLY in `data.example --dataset`.
 6. **Single `.jld2` vs bundle `#key`**: Never mix single-object files and `#key` bundles in the same file.
@@ -87,6 +87,6 @@ Full code-grounded explanations and RFC 6902 recovery playbooks live in [Footgun
 11. **Skip `--scout` at your own cost**: Always pilot Bayesian estimation with `--scout` before full SMC/MCMC.
 12. **`--parallel distributed` 32 GiB RAM gate**: Keep default `--parallel auto` on `< 32 GiB` hosts unless setting `FRDC_WORKER_MEM_BUDGET_MB` or `--unsafe-allow-heavy`.
 13. **Avoid sequential CLI chains**: Use `frdc run` DAG for pipelines and `frdc sweep` for grids; note `--save-bundle` disables `--shard broker`.
-14. **`FRDC_DATA_ROOT` & 64 KiB MCP spill**: Keep all paths inside `FRDC_DATA_ROOT`; read `artifacts[kind="spill"].path` or narrow MCP responses.
+14. **`FRDC_DATA_ROOT` & 64 KiB MCP spill**: Keep all paths (including `--params @file`) inside `FRDC_DATA_ROOT`; spill `.jld2` archives (including table-only fallback spills) are readable via `handle.show`/`data.export`, or narrow MCP responses.
 15. **Never guess op IDs or short flags**: Verify via `frdc schema --search` (e.g. `estimate.regression.reg`, `forecast.run`, `test.pesaran-cips`); Overwatch is required for `job.*`.
 16. **Silent `sweep` exit-0 trap**: `frdc sweep` exits `0` even if 100% of grid points error—always check `tables[1].columns.status` and `warnings[]`.

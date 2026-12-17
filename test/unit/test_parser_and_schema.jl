@@ -161,6 +161,128 @@ using Friedman
         end
     end
 
+    @testset "--params @file FRDC_DATA_ROOT confinement, ctx.cwd resolution & error scrubbing" begin
+        mktempdir() do base_dir
+            safe_root = joinpath(base_dir, "safe_root")
+            work_sub = joinpath(safe_root, "nested_cwd")
+            outside_dir = joinpath(base_dir, "outside")
+            mkpath(work_sub)
+            mkpath(outside_dir)
+
+            outside_secret = joinpath(outside_dir, "secret.txt")
+            write(outside_secret, "SUPER_SECRET_CANARY_LINE:x:0:0:root\n")
+            escape_file = joinpath(base_dir, "escape.json")
+            write(escape_file, "SUPER_SECRET_CANARY_LINE_REL\n")
+            valid_file = joinpath(work_sub, "valid.json")
+            write(valid_file, """{"dataset":"denmark"}""")
+            bad_file = joinpath(work_sub, "bad.json")
+            write(bad_file, """{"SECRET_LINE_NEVER_LEAK": broken_token}""")
+            bad_esc_file = joinpath(work_sub, "bad_esc.json")
+            write(bad_esc_file, "{\"k\":\"\\qSECRET_LINE_NEVER_LEAK\"}")
+
+            ctx = Friedman.ExecutionContext(; cwd = work_sub, data_root = safe_root)
+            ctx_root = Friedman.ExecutionContext(; cwd = safe_root, data_root = safe_root)
+
+            # 1. Outside absolute file blocked before read with zero canary disclosure
+            ec_abs, out_abs = Friedman.dispatch(["data", "example", "--params", "@" * outside_secret]; ctx = ctx)
+            @test ec_abs == 2
+            env_abs = JSON3.read(out_abs)
+            @test Int(env_abs["schema_version"]) == 2
+            @test env_abs["status"] == "error"
+            @test env_abs["error"]["code"] == "usage/path-denied"
+            @test Int(env_abs["error"]["exit_code"]) == 2
+            @test !occursin("SUPER_SECRET_CANARY_LINE", out_abs)
+
+            if !Sys.iswindows() && isfile("/etc/passwd")
+                ec_pw, out_pw = Friedman.dispatch(["data", "example", "--params", "@/etc/passwd"]; ctx = ctx)
+                @test ec_pw == 2
+                env_pw = JSON3.read(out_pw)
+                @test Int(env_pw["schema_version"]) == 2
+                @test env_pw["status"] == "error"
+                @test env_pw["error"]["code"] == "usage/path-denied"
+                @test !occursin("root:", out_pw)
+            end
+
+            # 2. Relative traversal escapes blocked
+            ec_rel, out_rel = Friedman.dispatch(["data", "example", "--params", "@../escape.json"]; ctx = ctx_root)
+            @test ec_rel == 2
+            @test JSON3.read(out_rel)["error"]["code"] == "usage/path-denied"
+            @test !occursin("SUPER_SECRET_CANARY_LINE_REL", out_rel)
+
+            ec_rel2, out_rel2 = Friedman.dispatch(["data", "example", "--params", "@../../escape.json"]; ctx = ctx)
+            @test ec_rel2 == 2
+            @test JSON3.read(out_rel2)["error"]["code"] == "usage/path-denied"
+            @test !occursin("SUPER_SECRET_CANARY_LINE_REL", out_rel2)
+
+            # 3. Symlink-to-outside blocked with zero content disclosure
+            link_path = joinpath(work_sub, "link.json")
+            sym_ok = try
+                symlink(outside_secret, link_path)
+                true
+            catch
+                false
+            end
+            if sym_ok
+                ec_sym, out_sym = Friedman.dispatch(["data", "example", "--params", "@link.json"]; ctx = ctx)
+                @test ec_sym == 2
+                @test JSON3.read(out_sym)["error"]["code"] == "usage/path-denied"
+                @test !occursin("SUPER_SECRET_CANARY_LINE", out_sym)
+            end
+
+            # 4. Direct parse_cli_args enforces ctx.data_root and ENV["FRDC_DATA_ROOT"]
+            err_ctx = try
+                Friedman.parse_cli_args(["data", "example", "--params", "@" * outside_secret]; ctx = ctx)
+                nothing
+            catch e
+                e
+            end
+            @test err_ctx isa Friedman.FrdcError && err_ctx.code == "usage/path-denied" && err_ctx.exit_code == 2
+
+            withenv("FRDC_DATA_ROOT" => safe_root) do
+                err_env = try
+                    Friedman.parse_cli_args(["data", "example", "--params", "@" * outside_secret])
+                    nothing
+                catch e
+                    e
+                end
+                @test err_env isa Friedman.FrdcError && err_env.code == "usage/path-denied" && err_env.exit_code == 2
+            end
+
+            # 5. Relative @valid.json resolves against ctx.cwd (not worker pwd()) inside FRDC_DATA_ROOT
+            parsed_rel = Friedman.parse_cli_args(["data", "example", "--params", "@valid.json"]; ctx = ctx)
+            @test parsed_rel.raw_params["dataset"] == "denmark"
+            ec_ok, out_ok = Friedman.dispatch(["data", "example", "--params", "@valid.json"]; ctx = ctx)
+            @test ec_ok == 0
+            env_ok = JSON3.read(out_ok)
+            @test env_ok["status"] == "ok"
+            @test env_ok["op"] == "data.example"
+            @test Int(env_ok["tables"][1]["nrows_total"]) == 55
+
+            # 6. Malformed confined @bad.json returns usage/invalid-json without leaking raw file lines
+            for bad_arg in ("@bad.json", "@bad_esc.json")
+                ec_bad, out_bad = Friedman.dispatch(["data", "example", "--params", bad_arg]; ctx = ctx)
+                @test ec_bad == 2
+                env_bad = JSON3.read(out_bad)
+                @test Int(env_bad["schema_version"]) == 2
+                @test env_bad["status"] == "error"
+                @test env_bad["error"]["code"] == "usage/invalid-json"
+                @test Int(env_bad["error"]["exit_code"]) == 2
+                @test !occursin("SECRET_LINE_NEVER_LEAK", String(env_bad["error"]["message"]))
+                @test !occursin("SECRET_LINE_NEVER_LEAK", out_bad)
+            end
+
+            # 7. CLI conflict detection still fires on deferred @file resolution in dispatch
+            ec_conf, out_conf = Friedman.dispatch(
+                ["data", "example", "--dataset", "denmark", "--params", "@valid.json"];
+                ctx = ctx,
+            )
+            @test ec_conf == 2
+            env_conf = JSON3.read(out_conf)
+            @test env_conf["error"]["code"] == "usage/conflicting-options"
+            @test env_conf["error"]["suggested_patch"] !== nothing
+        end
+    end
+
     @testset "coerce_and_validate_params self-healing diagnostics" begin
         spec = Friedman.get_op("report")
         @test spec !== nothing
@@ -336,5 +458,282 @@ using Friedman
         @test env_schema isa Friedman.Envelope
         @test env_schema.status == "ok"
         @test env_schema.op == "schema"
+    end
+
+    @testset "RFC 6901/6902 suggested_patch hardening and schema_ref parity" begin
+        @test Friedman.json_pointer_escape("plain") == "plain"
+        @test Friedman.json_pointer_escape("a/b~c") == "a~1b~0c"
+
+        # Comma-separated pillar typos preserve valid tokens and use custom pointer_path
+        err_pm = try
+            Friedman.parse_pillar_mask("data,strctural"; pointer_path = "/params/pillars")
+            nothing
+        catch e
+            e
+        end
+        @test err_pm isa Friedman.FrdcError && err_pm.code == "usage/invalid-pillar"
+        @test err_pm.suggested_patch == Dict{String,Any}[
+            Dict{String,Any}("op" => "replace", "path" => "/params/pillars", "value" => "data,structural"),
+        ]
+
+        ctx = Friedman.ExecutionContext()
+        ec_p, out_p = Friedman.dispatch(["schema", "--pillars", "data,strctural"]; ctx = ctx)
+        @test ec_p == 2
+        ep_json = JSON3.read(out_p)
+        @test ep_json["error"]["suggested_patch"][1]["path"] == "/params/pillars"
+        @test ep_json["error"]["suggested_patch"][1]["value"] == "data,structural"
+
+        # Valueless unknown CLI flag must NOT propose adding `true` to a non-:bool param
+        irf_spec = Friedman.get_op("irf")
+        parsed_handl = Friedman.parse_cli_args(["irf", "--handl"])
+        err_handl = try
+            Friedman.coerce_and_validate_params(irf_spec, parsed_handl.raw_params)
+            nothing
+        catch e
+            e
+        end
+        @test err_handl isa Friedman.FrdcError && err_handl.code == "usage/unknown-param"
+        @test err_handl.schema_ref == "frdc://schema/irf"
+        @test occursin("handle", err_handl.fix_hint)
+        @test err_handl.suggested_patch == Dict{String,Any}[
+            Dict{String,Any}("op" => "remove", "path" => "/params/handl"),
+        ]
+
+        # Valueless unknown CLI flag DOES propose adding `true` when candidate is :bool
+        ex_spec = Friedman.get_op("data.example")
+        err_lst = try
+            Friedman.coerce_and_validate_params(ex_spec, Dict{String,Any}("lst" => true))
+            nothing
+        catch e
+            e
+        end
+        @test err_lst isa Friedman.FrdcError && length(err_lst.suggested_patch) == 2
+        @test err_lst.suggested_patch[2] == Dict{String,Any}("op" => "add", "path" => "/params/list", "value" => true)
+
+        # Valued unknown param coerces value to candidate type and rejects incompatible types
+        err_horz = try
+            Friedman.coerce_and_validate_params(irf_spec, Dict{String,Any}("handle" => "m.jld2", "horzons" => "20"))
+            nothing
+        catch e
+            e
+        end
+        @test err_horz isa Friedman.FrdcError && length(err_horz.suggested_patch) == 2
+        @test err_horz.suggested_patch[2] == Dict{String,Any}("op" => "add", "path" => "/params/horizons", "value" => 20)
+
+        err_out = try
+            Friedman.coerce_and_validate_params(ex_spec, Dict{String,Any}("out" => "x.csv"))
+            nothing
+        catch e
+            e
+        end
+        @test err_out isa Friedman.FrdcError && err_out.suggested_patch == Dict{String,Any}[
+            Dict{String,Any}("op" => "remove", "path" => "/params/out"),
+        ]
+
+        # Skip "add" when candidate param is already present in raw
+        err_dup = try
+            Friedman.coerce_and_validate_params(irf_spec, Dict{String,Any}("handle" => "m.jld2", "horizons" => 12, "horzons" => "20"))
+            nothing
+        catch e
+            e
+        end
+        @test err_dup isa Friedman.FrdcError && err_dup.suggested_patch == Dict{String,Any}[
+            Dict{String,Any}("op" => "remove", "path" => "/params/horzons"),
+        ]
+
+        # RFC 6901 escaping on keys containing '/' and '~'
+        err_esc = try
+            Friedman.coerce_and_validate_params(ex_spec, Dict{String,Any}("bad/key~1" => "x"))
+            nothing
+        catch e
+            e
+        end
+        @test err_esc isa Friedman.FrdcError
+        @test err_esc.suggested_patch[1]["path"] == "/params/bad~1key~01"
+
+        # Array choice validation targets 0-based offending element index
+        arr_spec = Friedman.OpSpec(
+            "test.arr-choice-demo",
+            (p, c) -> nothing;
+            pillar = :core,
+            summary = "Synthetic array choice op.",
+            params = [Friedman.ParamSpec(:tests; type = :array_string, choices = ["adf", "kpss", "pp"])],
+        )
+        err_arr = try
+            Friedman.coerce_and_validate_params(arr_spec, Dict{String,Any}("tests" => ["adf", "bogus"]))
+            nothing
+        catch e
+            e
+        end
+        @test err_arr isa Friedman.FrdcError && err_arr.code == "usage/invalid-choice"
+        @test err_arr.schema_ref == "frdc://schema/test.arr-choice-demo"
+        @test err_arr.suggested_patch[1]["path"] == "/params/tests/1"
+
+        # Unknown command attaches replace /op suggested_patch when clear top suggestion exists
+        err_cmd = try
+            Friedman.parse_cli_args(["estimate", "regression", "ols"])
+            nothing
+        catch e
+            e
+        end
+        @test err_cmd isa Friedman.FrdcError && err_cmd.code == "usage/unknown-command"
+        @test err_cmd.suggested_patch == Dict{String,Any}[
+            Dict{String,Any}("op" => "replace", "path" => "/op", "value" => "estimate.regression.reg"),
+        ]
+    end
+
+    @testset "Draft 2020-12 numeric bounds validation and schema emission" begin
+        irf_spec = Friedman.get_op("irf")
+        irf_js = Friedman.op_json_schema(irf_spec)
+        @test irf_js["properties"]["horizons"]["minimum"] === 1
+        @test irf_js["properties"]["conf_level"]["exclusiveMinimum"] == 0.0
+        @test irf_js["properties"]["conf_level"]["exclusiveMaximum"] == 1.0
+
+        err_h0 = try
+            Friedman.coerce_and_validate_params(irf_spec, Dict{String,Any}("handle" => "m.jld2", "horizons" => 0))
+            nothing
+        catch e
+            e
+        end
+        @test err_h0 isa Friedman.FrdcError && err_h0.code == "usage/out-of-range" && err_h0.exit_code == 2
+        @test err_h0.field == "horizons" && err_h0.schema_ref == "frdc://schema/irf"
+
+        err_cl = try
+            Friedman.coerce_and_validate_params(irf_spec, Dict{String,Any}("handle" => "m.jld2", "conf_level" => 1.5))
+            nothing
+        catch e
+            e
+        end
+        @test err_cl isa Friedman.FrdcError && err_cl.code == "usage/out-of-range" && err_cl.field == "conf_level"
+
+        var_spec = Friedman.get_op("estimate.multivariate.var")
+        err_vlag = try
+            Friedman.coerce_and_validate_params(var_spec, Dict{String,Any}("data" => ":denmark", "lags" => 0))
+            nothing
+        catch e
+            e
+        end
+        @test err_vlag isa Friedman.FrdcError && err_vlag.code == "usage/out-of-range"
+
+        # 0-valid parameters remain accepted (test.* lags, elastic-net alpha in [0, 1])
+        sadf_c = Friedman.coerce_and_validate_params(Friedman.get_op("test.sadf"), Dict{String,Any}("data" => ":nile", "lags" => 0))
+        @test sadf_c[:lags] === 0
+        enet_spec = Friedman.get_op("estimate.regression.elastic-net")
+        enet_0 = Friedman.coerce_and_validate_params(enet_spec, Dict{String,Any}("data" => ":stackloss", "depvar" => "stack_loss", "alpha" => 0.0))
+        enet_1 = Friedman.coerce_and_validate_params(enet_spec, Dict{String,Any}("data" => ":stackloss", "depvar" => "stack_loss", "alpha" => 1.0))
+        @test enet_0[:alpha] == 0.0 && enet_1[:alpha] == 1.0
+    end
+
+    @testset "Collision-free global aliases, GlobalOpts.seen, and serve --no-mcp" begin
+        # Trailing aliases bypass op-param shadowing (--horizons, --format, --view, --agent-id)
+        p_tr = Friedman.parse_cli_args([
+            "irf", "--handle", "m.jld2", "--horizons", "20",
+            "--slice-horizons", "0,1,4", "--slice-shocks", "s1", "--slice-vars", "y1",
+            "--slice-view", "mean", "--slice-max-rows", "5",
+            "--out-format", "text", "--caller-agent-id", "bot1",
+        ])
+        @test p_tr.raw_params["horizons"] == "20"
+        @test p_tr.globals.horizons == [0, 1, 4]
+        @test p_tr.globals.shocks == ["s1"]
+        @test p_tr.globals.vars == ["y1"]
+        @test p_tr.globals.view == "mean"
+        @test p_tr.globals.max_rows === 5
+        @test p_tr.globals.format === :text
+        @test p_tr.globals.agent_id == "bot1"
+        @test :format in p_tr.globals.seen && :horizons in p_tr.globals.seen
+
+        # Leading aliases also accepted
+        p_ld = Friedman.parse_cli_args(["--out-format", "csv", "--slice-horizons", "0:2", "--caller-agent-id", "bot2", "data", "example", "--list"])
+        @test p_ld.globals.format === :csv && p_ld.globals.horizons == [0, 1, 2] && p_ld.globals.agent_id == "bot2"
+
+        # Simultaneous legacy flag + alias rejected with usage/conflicting-options
+        for bad_pair in (
+            ["--format", "text", "data", "example", "--list", "--out-format", "json"],
+            ["--horizons", "0,1", "data", "example", "--list", "--slice-horizons", "4"],
+        )
+            err_c = try
+                Friedman.parse_cli_args(bad_pair)
+                nothing
+            catch e
+                e
+            end
+            @test err_c isa Friedman.FrdcError && err_c.code == "usage/conflicting-options" && err_c.exit_code == 2
+        end
+
+        # Explicit default-resetting flags override non-default base_ctx via GlobalOpts.seen
+        base_ctx = Friedman.ExecutionContext(;
+            seed = UInt64(99), format = :text, table_layout = :rows, detail = :summary, wire_precision = 4,
+        )
+        p_reset = Friedman.parse_cli_args([
+            "--seed", "42", "--format", "json", "--table-layout", "columnar",
+            "--detail", "full", "--precision", "exact", "data", "example", "--list",
+        ])
+        eff = Friedman._build_effective_ctx(base_ctx, p_reset.globals)
+        @test eff.seed == UInt64(42)
+        @test eff.format === :json
+        @test eff.table_layout === :columnar
+        @test eff.detail === :full
+        @test eff.wire_precision === nothing
+
+        # serve --no-mcp returns Envelope v2 JSON status instead of blocking on MCP stdin
+        ec_srv, out_srv = Friedman.dispatch(["serve", "--no-mcp", "--pillars", "core"]; ctx = Friedman.ExecutionContext())
+        @test ec_srv == 0
+        js_srv = JSON3.read(out_srv)
+        @test js_srv["status"] == "ok" && js_srv["op"] == "serve"
+    end
+
+    @testset "Canonical econometric discovery search rankings and op_search_keywords" begin
+        @test occursin("ols", Friedman.op_search_keywords(Friedman.get_op("estimate.regression.reg")))
+        @test occursin("smets", Friedman.op_search_keywords(Friedman.get_op("structural.preset")))
+        canonical_cases = (
+            ("ols", "estimate.regression.reg"),
+            ("ordinary least squares", "estimate.regression.reg"),
+            ("linear regression", "estimate.regression.reg"),
+            ("weighted least squares", "estimate.regression.reg"),
+            ("wls", "estimate.regression.reg"),
+            ("2sls", "estimate.regression.iv"),
+            ("two stage least squares", "estimate.regression.iv"),
+            ("instrumental variables", "estimate.regression.iv"),
+            ("fixed effects", "estimate.regression.panel-reg"),
+            ("random effects", "estimate.regression.panel-reg"),
+            ("panel regression", "estimate.regression.panel-reg"),
+            ("arellano bond", "estimate.regression.panel-iv"),
+            ("difference in differences", "estimate.regression.did"),
+            ("callaway santanna", "estimate.regression.did"),
+            ("event study", "estimate.regression.did-event-study"),
+            ("local projections", "estimate.multivariate.lp"),
+            ("jorda", "estimate.multivariate.lp"),
+            ("vector autoregression", "estimate.multivariate.var"),
+            ("bayesian var", "estimate.multivariate.bvar"),
+            ("minnesota prior", "estimate.multivariate.bvar"),
+            ("error correction", "estimate.multivariate.vecm"),
+            ("cointegration", "test.johansen"),
+            ("forecasts", "forecast.run"),
+            ("phillips perron", "test.pp"),
+            ("stationarity", "test.kpss"),
+            ("unit root", "test.adf"),
+            ("structural break", "test.bai-perron"),
+            ("granger causality", "test.granger"),
+            ("serial correlation", "test.breusch-godfrey"),
+            ("heteroskedasticity", "test.white"),
+            ("baxter king", "filter.baxter-king"),
+            ("principal components", "estimate.multivariate.factors"),
+            ("dynamic factor model", "estimate.multivariate.dynamic-factors"),
+            ("markov switching", "estimate.timeseries.ms"),
+            ("stochastic volatility", "estimate.timeseries.sv"),
+            ("smets wouters", "structural.preset"),
+            ("aiyagari", "structural.preset"),
+            ("hank", "structural.preset"),
+            ("krusell smith", "structural.preset"),
+            ("rbc", "structural.preset"),
+            ("new keynesian", "structural.preset"),
+            ("sovereign default", "structural.sovereign-moments"),
+            ("input output", "io.leontief"),
+            ("leontief inverse", "io.leontief"),
+        )
+        for (q, expected_op) in canonical_cases
+            res = Friedman.search_ops(q; limit = 5)
+            @test !isempty(res) && res[1]["op"] == expected_op
+        end
     end
 end

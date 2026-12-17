@@ -180,10 +180,26 @@ function map_exception(ex; op::Union{Nothing,AbstractString} = nothing)::FrdcErr
         iters = hasproperty(ex, :iters) ? getproperty(ex, :iters) : nothing
         resid = hasproperty(ex, :residual) ? getproperty(ex, :residual) : nothing
         tol = hasproperty(ex, :tol) ? getproperty(ex, :tol) : nothing
-        patch = if max_it isa Integer && max_it > 0
-            [Dict{String,Any}("op" => "replace", "path" => "/max_iter", "value" => Int(max_it) * 2)]
+        next_iter = (max_it isa Integer && max_it > 1000) ? Int(max_it) * 2 : 2000
+        op_str = op === nothing ? "" : strip(String(op))
+        patch = if op_str in ("structural.solve",)
+            Dict{String,Any}[Dict{String,Any}("op" => "add", "path" => "/params/solver_opts/max_iter", "value" => next_iter)]
+        elseif !isempty(op_str)
+            spec = get_op(op_str)
+            if spec !== nothing && any(p -> p.name == :max_iter, spec.params)
+                Dict{String,Any}[Dict{String,Any}("op" => "add", "path" => "/params/max_iter", "value" => next_iter)]
+            else
+                nothing
+            end
         else
             nothing
+        end
+        hint = if op_str in ("structural.solve",)
+            "Increase solver_opts.max_iter, relax tolerance, or adjust starting values."
+        elseif patch !== nothing
+            "Increase --max-iter, relax tolerance, or adjust starting values."
+        else
+            "Adjust model specification, lag order, sample size, or estimation options to achieve convergence."
         end
         exp_s = tol !== nothing ? "residual <= $(tol)" : nothing
         got_s = (resid !== nothing && iters !== nothing) ? "residual=$(resid) at iter=$(iters)" : nothing
@@ -195,7 +211,7 @@ function map_exception(ex; op::Union{Nothing,AbstractString} = nothing)::FrdcErr
             mems_exception = "ConvergenceError",
             expected = exp_s,
             got = got_s,
-            fix_hint = "Increase --max-iter, relax tolerance, or adjust starting values.",
+            fix_hint = hint,
             suggested_patch = patch,
             schema_ref = sref,
         )
@@ -278,6 +294,17 @@ function map_exception(ex; op::Union{Nothing,AbstractString} = nothing)::FrdcErr
             exit_code = 4,
             retryable = true,
             fix_hint = "Review model specification, lag order, sample size, and input parameter values.",
+            schema_ref = sref,
+        )
+    elseif ex isa LinearAlgebra.SingularException ||
+           ex isa LinearAlgebra.PosDefException ||
+           ex isa LinearAlgebra.LAPACKException
+        return FrdcError(
+            "model/singular",
+            _extract_exc_message(ex);
+            exit_code = 5,
+            retryable = false,
+            fix_hint = "Matrix is singular, non-positive-definite, or ill-conditioned; remove collinear variables, reduce lag order, or regularize.",
             schema_ref = sref,
         )
     elseif ex isa DomainError

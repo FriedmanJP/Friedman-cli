@@ -1,10 +1,10 @@
 #!/bin/bash
 set -euo pipefail
 
-# Friedman-cli (frdc) v2.0.0 standalone installer for Linux (x86_64 and ARM64)
+# Friedman-cli (frdc) v2.0.1 standalone installer for Linux (x86_64 and ARM64)
 # Usage:
 #   curl -fsSL https://raw.githubusercontent.com/FriedmanJP/Friedman-cli/master/install.sh | bash
-#   curl -fsSL https://raw.githubusercontent.com/FriedmanJP/Friedman-cli/master/install.sh | bash -s -- --version 2.0.0
+#   curl -fsSL https://raw.githubusercontent.com/FriedmanJP/Friedman-cli/master/install.sh | bash -s -- --version 2.0.1
 
 REPO="FriedmanJP/Friedman-cli"
 INSTALL_DIR="$HOME/.frdc"
@@ -92,7 +92,7 @@ if [ -z "$VERSION" ]; then
     RELEASE_JSON=$(curl -fsSL "https://api.github.com/repos/${REPO}/releases/latest" 2>/dev/null) || {
         echo "Error: Failed to fetch latest release from GitHub API." >&2
         echo "You may be rate-limited. Specify a version explicitly:" >&2
-        echo "  curl -fsSL https://raw.githubusercontent.com/${REPO}/master/install.sh | bash -s -- --version 2.0.0" >&2
+        echo "  curl -fsSL https://raw.githubusercontent.com/${REPO}/master/install.sh | bash -s -- --version 2.0.1" >&2
         exit 1
     }
     VERSION=$(echo "$RELEASE_JSON" | grep '"tag_name"' | head -1 | sed 's/.*"tag_name": *"v\{0,1\}\([^"]*\)".*/\1/')

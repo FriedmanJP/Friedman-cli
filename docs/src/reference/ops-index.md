@@ -1,6 +1,6 @@
 # [Operation Index (403 Operations)](@id frdc_ref_ops_index)
 
-Auto-generated from live `Friedman` v2.0.0 / `MacroEconometricModels.jl` v2.1.3 (403 ops across 11 domain pillars + `control`; MCP tools: 18 `all` / 6 `minimal`). Run `frdc schema --op <id>` for full Draft 2020-12 JSON Schema and `--kebab-case` flags. Cost: `F`=fast, `S`=standard, `H`=heavy. Flags: `H`=`accepts_handle`, `O`=`produces_handle`, `P`=`supports_plot`, `C`=`pure_compute`.
+Auto-generated from live `Friedman` v2.0.1 / `MacroEconometricModels.jl` v2.1.3 (403 ops across 11 domain pillars + `control`; MCP tools: 18 `all` / 6 `minimal`). Run `frdc schema --op <id>` for full Draft 2020-12 JSON Schema and `--kebab-case` flags. Cost: `F`=fast, `S`=standard, `H`=heavy. Flags: `H`=`accepts_handle`, `O`=`produces_handle`, `P`=`supports_plot`, `C`=`pure_compute`.
 
 ## core
 
@@ -157,7 +157,7 @@ Bit `0x0010` | 83 ops | `frdc schema --pillar multivariate` | [MEMs multivariate
 |`estimate.multivariate.svarma`|S|HOPC|Estimate a non-Gaussian structural VARMA(p, q) model|
 |`estimate.multivariate.tv-gdfm`|S|HOPC|Estimate a locally stationary Time-Varying Generalized Dynamic Factor Model|
 |`estimate.multivariate.tvpvar`|H|HOPC|Estimate a Primiceri time-varying parameter VAR with stochastic volatility|
-|`estimate.multivariate.var`|S|HOPC|Estimate a frequentist reduced-form VAR(p) model by OLS|
+|`estimate.multivariate.var`|S|HOPC|Estimate a frequentist reduced-form VAR(p) model by OLS. Uses ML residual covarianc...|
 |`estimate.multivariate.vecm`|S|HOPC|Estimate a Vector Error Correction Model (VECM) by Johansen ML or Engle-Granger|
 |`fevd`|S|HOPC|Compute standard or Pesaran-Shin generalized forecast error variance decomposition...|
 |`forecast.combine`|S|HOC|Combine competing forecast paths via Equal, Bates-Granger, or Granger-Ramanathan we...|
@@ -403,7 +403,7 @@ Bit `0x0080` | 34 ops | `frdc schema --pillar structural` | [MEMs structural](ht
 |`structural.policy.opp`|S|HOPC|Compute Barnichon-Mesters Optimal Policy Perturbations (unconstrained, ZLB-constrai...|
 |`structural.posterior-summary`|S|HPC|Inspect Bayesian DSGE posterior summaries, MCMC diagnostics, prior-posterior tables...|
 |`structural.predictive`|S|HPC|Run prior predictive simulation, posterior predictive path fans, or Gelman-Meng-Ste...|
-|`structural.preset`|F|OC|Instantiate any of the 40 MEM.Presets models/blocks or 8 modular DMP/SAM blocks, or...|
+|`structural.preset`|F|OC|Instantiate any of the 48 structural presets and blocks (33 full models + 15 compos...|
 |`structural.priors`|S|OC|Build a structural PriorSpec or JointPrior from @priors .jl DSL or declarative JSON|
 |`structural.simulate`|S|HOPC|Simulate stochastic time series from a solved structural model with deterministic R...|
 |`structural.smoother`|S|HOPC|Run the Durbin-Koopman Rauch-Tung-Striebel Kalman state and shock smoother on a lin...|

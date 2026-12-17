@@ -4,8 +4,8 @@
 # This file is part of Friedman-cli.
 # Licensed under GPL-3.0-only. See LICENSE for details.
 
-_tp_err(code::String, msg::String; field::Union{Nothing,String} = nothing, got = nothing) =
-    throw(FrdcError(code, msg; field = field, got = got === nothing ? nothing : string(got)))
+_tp_err(code::String, msg::String; field::Union{Nothing,String} = nothing, got = nothing, retryable::Bool = false, fix_hint::Union{Nothing,String} = nothing) =
+    throw(FrdcError(code, msg; field = field, got = got === nothing ? nothing : string(got), retryable = retryable, fix_hint = fix_hint))
 
 _tp_p(name::Symbol, ptype::Symbol; req::Bool = false, def = nothing, ch = nothing, desc::String = "", ukw::Union{Nothing,Symbol} = nothing) =
     ParamSpec(name; type = ptype, required = req, default = def, choices = ch, description = desc, upstream_kwarg = ukw)
@@ -50,11 +50,19 @@ end
 
 function _tp_panel_col_matrix(pd::MEM.PanelData, col)::Matrix{Float64}
     cidx = col === nothing ? 1 : _tp_find_col(String[String(v) for v in pd.varnames], String(col), "col")
-    ug = sort(unique(pd.group_id))
-    series = [Float64[pd.data[i, cidx] for i in eachindex(pd.group_id) if pd.group_id[i] == g] for g in ug]
-    X = fill(NaN, maximum(length(v) for v in series), length(ug))
-    for (j, v) in enumerate(series); X[1:length(v), j] = v; end
-    return X[vec(.!any(isnan.(X); dims = 2)), :]
+    ug = sort!(unique(pd.group_id))
+    ut = sort!(unique(pd.time_id))
+    isempty(ug) && _tp_err("data/validation", "Panel dataset contains no panel units; cannot construct aligned panel matrix.")
+    g_map = Dict{Int,Int}(g => j for (j, g) in enumerate(ug))
+    t_map = Dict{Int,Int}(t => r for (r, t) in enumerate(ut))
+    X = fill(NaN, length(ut), length(ug))
+    for i in eachindex(pd.group_id)
+        v = Float64(pd.data[i, cidx])
+        isfinite(v) && (X[t_map[pd.time_id[i]], g_map[pd.group_id[i]]] = v)
+    end
+    keep = Int[r for r in 1:size(X, 1) if all(isfinite, @view X[r, :])]
+    length(keep) < 3 && _tp_err("data/validation", "Panel units share fewer than 3 overlapping time periods; cannot construct aligned panel matrix.")
+    return X[keep, :]
 end
 
 function _tp_load_panel_ur(params::Dict{Symbol,Any}, ctx::ExecutionContext)
@@ -85,14 +93,35 @@ function _tp_load_val_grp(params::Dict{Symbol,Any}, ctx::ExecutionContext)
     src = _load_source_object(params[:data], ctx)
     if src isa MEM.CrossSectionData || src isa MEM.PanelData || src isa MEM.TimeSeriesData
         vn = String[String(v) for v in src.varnames]
+        length(vn) >= 2 || _tp_err("data/insufficient-columns", "Grouped test requires >= 2 columns."; field = "data")
         vi = params[:value_col] === nothing ? 1 : _tp_find_col(vn, params[:value_col], "value_col")
         gi = params[:group_col] === nothing ? (vi == 1 ? 2 : 1) : _tp_find_col(vn, params[:group_col], "group_col")
-        return (Float64.(src.data[:, vi]), Float64.(src.data[:, gi]))
+        yv = Float64.(src.data[:, vi])
+        gv = Float64.(src.data[:, gi])
+        hint_na = "Clean missing/non-finite rows via data.dropna before running grouped tests."
+        all(isfinite, yv) || _tp_err("data/validation", "Value column '$(vn[vi])' contains missing or non-finite values."; field = "value_col", fix_hint = hint_na)
+        all(isfinite, gv) || _tp_err("data/validation", "Group column '$(vn[gi])' contains missing or non-finite values."; field = "group_col", fix_hint = hint_na)
+        return (yv, gv)
     elseif src isa NamedTuple
         av = String[String(k) for k in keys(src)]
+        length(av) >= 2 || _tp_err("data/insufficient-columns", "Grouped test requires >= 2 columns."; field = "data")
         vi = params[:value_col] === nothing ? 1 : _tp_find_col(av, params[:value_col], "value_col")
         gi = params[:group_col] === nothing ? (vi == 1 ? 2 : 1) : _tp_find_col(av, params[:group_col], "group_col")
-        return (Float64[Float64(x) for x in getfield(src, Symbol(av[vi]))], collect(getfield(src, Symbol(av[gi]))))
+        raw_v, raw_g = getfield(src, Symbol(av[vi])), getfield(src, Symbol(av[gi]))
+        hint_na = "Clean missing rows via data.dropna before running grouped tests."
+        yv = Vector{Float64}(undef, length(raw_v))
+        for (i, x) in enumerate(raw_v)
+            (x === missing || x === nothing) && _tp_err("data/validation", "Value column '$(av[vi])' contains missing values."; field = "value_col", fix_hint = hint_na)
+            (!(x isa Real) || x isa Bool) && _tp_err("data/validation", "Value column '$(av[vi])' contains non-numeric value $(repr(x))."; field = "value_col", got = x)
+            fv = Float64(x)
+            isfinite(fv) || _tp_err("data/validation", "Value column '$(av[vi])' contains non-finite values."; field = "value_col")
+            yv[i] = fv
+        end
+        for x in raw_g
+            (x === missing || x === nothing) && _tp_err("data/validation", "Group column '$(av[gi])' contains missing values."; field = "group_col", fix_hint = hint_na)
+            (x isa AbstractFloat && !isfinite(x)) && _tp_err("data/validation", "Group column '$(av[gi])' contains non-finite values."; field = "group_col")
+        end
+        return (yv, [x for x in raw_g])
     end
     _tp_err("data/wrong-kind", "Unsupported input $(nameof(typeof(src))) for grouped test."; field = "data")
 end
@@ -138,9 +167,12 @@ function _tp_make_reg_diag(fn::Function; mode::Symbol = :plain)
         end
         p[:handle] !== nothing && return fn(load_handle(p[:handle]; ctx = c); kw...)
         p[:data] === nothing && _tp_err("usage/missing-required", "Specify either --handle (RegModel) or --data."; field = "handle")
+        p[:resid_col] === nothing && _tp_err("usage/missing-required",
+            "Specify --resid-col when running residual diagnostic tests on raw --data (or pass an estimated regression --handle).";
+            field = "resid_col", retryable = true)
         mat, names = load_matrix_input(p[:data]; ctx = c)
         size(mat, 2) >= 2 || _tp_err("data/insufficient-columns", "Diagnostic requires residual and regressor columns."; field = "data")
-        ri = p[:resid_col] === nothing ? 1 : _tp_find_col(names, p[:resid_col], "resid_col")
+        ri = _tp_find_col(names, p[:resid_col], "resid_col")
         xi = (p[:indepvars] === nothing || isempty(p[:indepvars])) ? Int[j for j in 1:size(mat, 2) if j != ri] : Int[_tp_find_col(names, s, "indepvars") for s in p[:indepvars]]
         return fn(Vector{Float64}(mat[:, ri]), Matrix{Float64}(mat[:, xi]); kw...)
     end
@@ -203,8 +235,23 @@ end
 function _h_tp_granger(p::Dict{Symbol,Any}, c::ExecutionContext)
     obj = load_handle(p[:handle]; ctx = c)
     cv = p[:cause]
-    isempty(cv) && _tp_err("usage/missing-required", "Specify >= 1 cause variable index via --cause."; field = "cause")
-    return MEM.test_granger(obj, length(cv) == 1 ? cv[1] : cv, p[:effect])
+    isempty(cv) && throw(FrdcError("usage/missing-required", "Specify >= 1 cause variable name or index via --cause.";
+        exit_code = 2, retryable = true, field = "cause"))
+    vnames = if hasproperty(obj, :varnames)
+        String[String(v) for v in getproperty(obj, :varnames)]
+    elseif hasmethod(MEM.nvars, Tuple{typeof(obj)})
+        String["y$(i)" for i in 1:MEM.nvars(obj)]
+    else
+        throw(FrdcError("data/wrong-kind", "Handle $(nameof(typeof(obj))) does not expose variables for Granger testing (expected VARModel or VECMModel).";
+            exit_code = 3, field = "handle"))
+    end
+    cidxs = Int[_tp_find_col(vnames, String(s), "cause") for s in cv]
+    eidx = _tp_find_col(vnames, String(p[:effect]), "effect")
+    if obj isa MEM.VECMModel && length(cidxs) > 1
+        throw(FrdcError("usage/invalid-type", "VECM Granger test accepts a single --cause variable (got $(length(cidxs))).";
+            exit_code = 2, retryable = true, field = "cause"))
+    end
+    return MEM.test_granger(obj, length(cidxs) == 1 ? cidxs[1] : cidxs, eidx)
 end
 
 function _h_tp_sargan(p::Dict{Symbol,Any}, c::ExecutionContext)
@@ -246,7 +293,7 @@ function _h_tp_hansen_lin(p::Dict{Symbol,Any}, c::ExecutionContext)
     mat, names = load_matrix_input(p[:data]; ctx = c)
     n, nc = size(mat)
     nc >= 3 || _tp_err("data/insufficient-columns", "Hansen linearity test needs y, X, and threshold variable."; field = "data")
-    yi = p[:depvar] === nothing ? 1 : _tp_find_col(names, p[:depvar], "depvar")
+    yi = _tp_find_col(names, p[:depvar], "depvar")
     qi = p[:threshold_var] === nothing ? nc : _tp_find_col(names, p[:threshold_var], "threshold_var")
     xi = (p[:indepvars] === nothing || isempty(p[:indepvars])) ? Int[j for j in 1:nc if j != yi && j != qi] : Int[_tp_find_col(names, s, "indepvars") for s in p[:indepvars]]
     Xc = Matrix{Float64}(mat[:, xi])
@@ -266,12 +313,24 @@ function _tp_make_fc_pair(fn::Function, has_loss::Bool)
         mat, names = load_matrix_input(p[:data]; ctx = c)
         kw = Pair{Symbol,Any}[:h => p[:horizon], :kernel => p[:kernel], :alternative => p[:alternative]]
         has_loss && push!(kw, :loss => p[:loss], :hln => p[:hln])
-        if p[:actual] !== nothing && p[:fc1] !== nothing && p[:fc2] !== nothing
+        has_any_fc3 = (p[:actual] !== nothing) || (p[:fc1] !== nothing) || (p[:fc2] !== nothing)
+        has_all_fc3 = (p[:actual] !== nothing) && (p[:fc1] !== nothing) && (p[:fc2] !== nothing)
+        if has_any_fc3 && !has_all_fc3
+            miss = String[k for k in ("actual", "fc1", "fc2") if p[Symbol(k)] === nothing]
+            _tp_err("usage/missing-required", "Specify all three of --actual, --fc1, and --fc2 (missing: $(join(miss, ", "))).";
+                field = miss[1], retryable = true)
+        end
+        if has_all_fc3
             return fn(Vector{Float64}(mat[:, _tp_find_col(names, p[:actual], "actual")]),
                       Vector{Float64}(mat[:, _tp_find_col(names, p[:fc1], "fc1")]),
                       Vector{Float64}(mat[:, _tp_find_col(names, p[:fc2], "fc2")]); kw...)
         end
         size(mat, 2) >= 2 || _tp_err("data/insufficient-columns", "Forecast comparison requires >= 2 columns."; field = "data")
+        if size(mat, 2) >= 3 && (p[:col1] === nothing || p[:col2] === nothing)
+            _tp_err("usage/missing-required",
+                "Dataset has $(size(mat, 2)) columns; specify both --col1 and --col2 (forecast errors) or all three of --actual, --fc1, and --fc2.";
+                field = p[:col1] === nothing ? "col1" : "col2", retryable = true)
+        end
         i1 = p[:col1] === nothing ? 1 : _tp_find_col(names, p[:col1], "col1")
         i2 = p[:col2] === nothing ? (i1 == 1 ? 2 : 1) : _tp_find_col(names, p[:col2], "col2")
         return fn(Vector{Float64}(mat[:, i1]), Vector{Float64}(mat[:, i2]); kw...)
@@ -301,13 +360,26 @@ function _h_tp_weak_exog(p::Dict{Symbol,Any}, c::ExecutionContext)
     return MEM.test_weak_exogeneity(load_handle(p[:handle]; ctx = c), vars_arg)
 end
 
+function _tp_zero_int(v, idx::Int, arity::Int)::Int
+    !(v isa Bool) && v isa Integer && return Int(v)
+    v isa AbstractFloat && isfinite(v) && isinteger(v) && return Int(v)
+    throw(FrdcError("usage/invalid-type", "Invalid --zeros entry #$(idx): expected $(arity)-element integer array, got $(repr(v)).";
+        exit_code = 2, retryable = true, field = "zeros", got = string(v)))
+end
+
 function _tp_build_svar_hyp(kind::Symbol, n::Int, p::Dict{Symbol,Any})
     if kind == :recursiveness
         return p[:ordering] === nothing ? MEM.recursiveness_hypothesis(n) : MEM.recursiveness_hypothesis(n; ordering = p[:ordering])
     elseif kind == :impact_zero || kind == :long_run
         raw = p[:zeros]
         (raw isa AbstractVector && !isempty(raw)) || _tp_err("usage/missing-required", "Specify --zeros JSON array of [i,j] pairs."; field = "zeros")
-        z = Tuple{Int,Int}[(Int(q[1]), Int(q[2])) for q in raw]
+        z = Tuple{Int,Int}[]
+        for (idx, q) in enumerate(raw)
+            (q isa AbstractVector && length(q) == 2) || throw(FrdcError("usage/invalid-type",
+                "Invalid --zeros entry #$(idx): expected 2-element [i, j] pair, got $(repr(q)).";
+                exit_code = 2, retryable = true, field = "zeros", got = string(q)))
+            push!(z, (_tp_zero_int(q[1], idx, 2), _tp_zero_int(q[2], idx, 2)))
+        end
         return kind == :impact_zero ? MEM.impact_zero_hypothesis(n, z) : MEM.long_run_hypothesis(n, z)
     elseif kind == :impact_linear
         R = _tp_json_mat(p[:restrictions], "restrictions")
@@ -315,7 +387,14 @@ function _tp_build_svar_hyp(kind::Symbol, n::Int, p::Dict{Symbol,Any})
     elseif kind == :horizon_irf
         raw = p[:zeros]
         (raw isa AbstractVector && !isempty(raw)) || _tp_err("usage/missing-required", "Specify --zeros JSON array of [i,j,h] triples."; field = "zeros")
-        return MEM.horizon_irf_hypothesis(n, Tuple{Int,Int,Int}[(Int(q[1]), Int(q[2]), Int(q[3])) for q in raw])
+        z = Tuple{Int,Int,Int}[]
+        for (idx, q) in enumerate(raw)
+            (q isa AbstractVector && length(q) == 3) || throw(FrdcError("usage/invalid-type",
+                "Invalid --zeros entry #$(idx): expected 3-element [i, j, h] triple, got $(repr(q)).";
+                exit_code = 2, retryable = true, field = "zeros", got = string(q)))
+            push!(z, (_tp_zero_int(q[1], idx, 3), _tp_zero_int(q[2], idx, 3), _tp_zero_int(q[3], idx, 3)))
+        end
+        return MEM.horizon_irf_hypothesis(n, z)
     end
     _tp_err("usage/invalid-choice", "Unsupported hypothesis ':$(kind)'."; field = "hypothesis", got = string(kind))
 end
@@ -513,8 +592,10 @@ function register_teststat_panel_diag_ops!()::Nothing
     # Parameterized handle diagnostics (11 ops)
     _tp_reg!("test.arellano-bond-ar", :test_arellano_bond_ar, _h_tp_ab_ar, vcat(h1_p(), [_tp_p(:order, :int; def = 2, desc = "AR order (1 or 2).", ukw = :order)]),
         "Arellano-Bond AR(1)/AR(2) test on dynamic panel residuals.", ["test", "panel", "arellano-bond"]; acc = true)
-    _tp_reg!("test.granger", :test_granger, _h_tp_granger, vcat(h1_p(), ParamSpec[_tp_p(:cause, :array_int; req = true, desc = "Cause index(es)."), _tp_p(:effect, :int; req = true, desc = "Effect index.")]),
-        "Pairwise or block Granger non-causality test (VAR/VECM).", ["test", "var", "vecm", "granger"]; acc = true)
+    _tp_reg!("test.granger", :test_granger, _h_tp_granger, vcat(h1_p(), ParamSpec[
+        _tp_p(:cause, :array_string; req = true, desc = "Cause variable name(s) or 1-based index(es)."),
+        _tp_p(:effect, :string; req = true, desc = "Effect variable name or 1-based index."),
+    ]), "Pairwise or block Granger non-causality test (VAR/VECM).", ["test", "var", "vecm", "granger"]; acc = true)
     _tp_reg!("test.reset", :test_reset, _h_tp_reset, vcat(h1_p(), [_tp_p(:powers, :array_int; def = [2, 3, 4], desc = "Fitted powers >= 2.", ukw = :powers)]),
         "Ramsey RESET functional-form misspecification test.", ["test", "regression", "reset"]; acc = true)
     _tp_reg!("test.sargan", :test_sargan, _h_tp_sargan, vcat(h1_p(), ParamSpec[
@@ -588,7 +669,7 @@ function register_teststat_panel_diag_ops!()::Nothing
 
     # Nonlinearity & forecast evaluation (6 ops)
     _tp_reg!("test.hansen-linearity", :test_hansen_linearity, _h_tp_hansen_lin, ParamSpec[
-        _tp_p(:data, :path; req = true, desc = "Dataset with y, X, threshold."), _tp_p(:depvar, :string; desc = "Response column."),
+        _tp_p(:data, :path; req = true, desc = "Dataset with y, X, threshold."), _tp_p(:depvar, :string; req = true, desc = "Response variable column name or 1-based index."),
         _tp_p(:indepvars, :array_string; desc = "Regressors."), _tp_p(:threshold_var, :string; desc = "Threshold column."), _tp_p(:intercept, :bool; def = true, desc = "Include intercept."),
         _tp_p(:trim, :float; def = 0.15, desc = "Trimming fraction.", ukw = :trim), _tp_p(:n_boot, :int; def = 1000, desc = "Bootstrap reps.", ukw = :n_boot),
     ], "Hansen sup-LM bootstrap threshold linearity test.", ["test", "nonlinear", "threshold"]; extra_ukw = [:rng])

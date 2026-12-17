@@ -6,16 +6,16 @@
 
 const MCP_BOOTSTRAP_INSTRUCTIONS::String = """
 Friedman-cli (frdc) over MacroEconometricModels.jl.
-DISCOVERY: Progressive lookup via frdc_discover (or frdc schema) -> search -> op schema. Read guides via MCP resources frdc://docs/{quickref,footguns,recipes,skill} and live op contracts via frdc://schema/{op_id}.
-HANDLES & DATA: Pure JLD2 v2 only: m.jld2 (single; rejects #key), ws.jld2#key (bundle; requires #key; handle.keys), \$step_id (DAG arena). Built-in datasets need ':' in --data/--handle (:denmark, :mpdta, :wiot); bare name ONLY in data.example --dataset. Keep paths inside FRDC_DATA_ROOT.
+DISCOVERY: frdc_discover (or frdc schema) -> search -> op schema. Read guides via frdc://docs/{quickref,footguns,recipes,skill} and schemas via frdc://schema/{op_id}.
+HANDLES: JLD2 v2: m.jld2 (no #key), ws.jld2#key (needs #key), \$step_id (DAG). Built-ins need ':' in --data/--handle (:denmark, :mpdta, :wiot); bare ONLY in data.example --dataset. Confine all paths (incl. --params @file) to FRDC_DATA_ROOT.
 TOP FOOTGUNS:
-1. Shadowing: place colliding global flags (--horizons, --format, --agent-id, --view) BEFORE <op> on CLI.
+1. Shadowing & IRF: put colliding globals BEFORE <op> or use --out-format/--slice-*/--caller-agent-id; VAR irf --horizons H indexes 0..H-1 (JSON & text). Regressions require --depvar; frequentist CIs default to 95%.
 2. array_string rejects JSON ints: pass ["1"], never [1].
-3. Silent sweep exit 0: always check tables[1].columns.status and warnings[].
-4. Heavy Bayesian: run structural.estimate --scout first; keep --parallel auto on <32 GiB hosts.
-5. MCP 64 KiB auto-spill: narrow via select/max_rows/horizons, set max_output_bytes=0, or read artifacts[kind="spill"].path.
-6. Never --save CompiledEconomy/LeontiefModel/GhoshModel/PlotOutput; pair --view with --select on multi-table outputs.
-SELF-HEAL: On Envelope v2 status="error" with error.retryable=true, apply RFC 6902 error.suggested_patch or read frdc://schema/{op_id} and retry (max 2x)."""
+3. Silent sweep exit 0: check tables[1].columns.status and warnings[].
+4. Bayesian: run structural.estimate --scout first (--economy prob.jld2; priors/observe accept handles/JSON); keep --parallel auto on <32 GiB.
+5. MCP 64 KiB spill: narrow via select/max_rows/slice_*, set max_output_bytes=0, or inspect spill .jld2 via handle.show.
+6. Never --save CompiledEconomy/LeontiefModel/GhoshModel/PlotOutput; pair --view with --select (handle.show --view parameters works on all presets/economies).
+SELF-HEAL: On retryable=true, apply /params/... RFC 6902 suggested_patch or read frdc://schema/{op_id} and retry (max 2x)."""
 
 const DOC_RESOURCE_SPECS = (
     ("frdc://docs/quickref", "Agent Quick Reference", "CLI grammar, global flags, JLD2 handles, golden recipes, exit codes, and Top-16 footguns.", "docs/src/quickref.md"),

@@ -199,32 +199,20 @@ end
 function _handle_est_qfm(params::Dict{Symbol,Any}, ctx::ExecutionContext)
     ts = _mvf_ts(params, ctx)
     r_val = _mvf_parse_int_or_auto(params[:factors], "factors")
-    if params[:taus] !== nothing
-        return MEM.estimate_qfm(
-            ts, r_val, params[:taus];
-            standardize = params[:standardize], robust_scale = params[:robust_scale], init = params[:init],
-            n_starts = params[:n_starts], max_iter = params[:max_iter], tol = params[:tol],
-            method = params[:method], kernel = params[:kernel], cov_type = params[:cov_type],
-            n_boot = params[:n_boot], rng = ctx.rng,
-        )
-    elseif r_val isa Symbol
+    kw = Pair{Symbol,Any}[
+        :standardize => params[:standardize], :robust_scale => params[:robust_scale], :init => params[:init],
+        :n_starts => params[:n_starts], :max_iter => params[:max_iter], :tol => params[:tol],
+        :method => params[:method], :kernel => params[:kernel], :cov_type => params[:cov_type],
+        :n_boot => params[:n_boot], :rng => ctx.rng,
+    ]
+    if r_val isa Symbol
         rmax = params[:max_factors] === nothing ? min(10, max(1, min(size(ts.data)...) - 1)) : params[:max_factors]
-        return MEM.estimate_qfm(
-            ts, r_val, params[:tau];
-            r_max = rmax, criterion = params[:criterion],
-            standardize = params[:standardize], robust_scale = params[:robust_scale], init = params[:init],
-            n_starts = params[:n_starts], max_iter = params[:max_iter], tol = params[:tol],
-            method = params[:method], kernel = params[:kernel], cov_type = params[:cov_type],
-            n_boot = params[:n_boot], rng = ctx.rng,
-        )
+        push!(kw, :r_max => rmax, :criterion => params[:criterion])
     end
-    return MEM.estimate_qfm(
-        ts, r_val, params[:tau];
-        standardize = params[:standardize], robust_scale = params[:robust_scale], init = params[:init],
-        n_starts = params[:n_starts], max_iter = params[:max_iter], tol = params[:tol],
-        method = params[:method], kernel = params[:kernel], cov_type = params[:cov_type],
-        n_boot = params[:n_boot], rng = ctx.rng,
-    )
+    if params[:taus] !== nothing
+        return MEM.estimate_qfm(ts, r_val, params[:taus]; kw...)
+    end
+    return MEM.estimate_qfm(ts, r_val, params[:tau]; kw...)
 end
 
 function _handle_est_panel_qfm(params::Dict{Symbol,Any}, ctx::ExecutionContext)

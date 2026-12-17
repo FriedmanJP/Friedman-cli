@@ -59,10 +59,40 @@ function _tu_extract_dates(path::String, ctx::ExecutionContext)::Union{Nothing,V
 end
 
 function _tu_load_vec_dates(params::Dict{Symbol,Any}, ctx::ExecutionContext; want_dates::Bool = false)
-    y, _ = load_vector_input(params[:data]; ctx = ctx, col = params[:col])
-    dts = want_dates ? _tu_extract_dates(params[:data], ctx) : nothing
-    return (y, dts)
+    data_ref = params[:data]
+    col_sel = params[:col]
+    warns = String[]
+    local y::Vector{Float64}
+    if col_sel !== nothing
+        y, _ = load_vector_input(data_ref; ctx = ctx, col = col_sel)
+    else
+        s = strip(String(data_ref))
+        is_1d_json = false
+        if startswith(s, "[")
+            parsed = try
+                JSON3.read(s)
+            catch
+                nothing
+            end
+            if parsed isa AbstractVector && (isempty(parsed) || !(parsed[1] isa AbstractVector))
+                is_1d_json = true
+            end
+        end
+        if is_1d_json
+            y, _ = load_vector_input(data_ref; ctx = ctx, col = nothing)
+        else
+            mat, names = load_matrix_input(data_ref; ctx = ctx)
+            y = vec(mat[:, 1])
+            if size(mat, 2) > 1
+                push!(warns, "--col omitted on $(size(mat, 2))-column dataset; auto-selected column 1 '$(names[1])' (available: $(join(names, ", "))). Pass --col to select a specific column.")
+            end
+        end
+    end
+    dts = want_dates ? _tu_extract_dates(data_ref, ctx) : nothing
+    return (y, dts, warns)
 end
+
+_tu_wrap_result(res, warns::Vector{String}) = isempty(warns) ? res : HandlerResult(res; warnings = warns)
 
 function _tu_find_col(names::Vector{String}, sel::AbstractString, field::String)::Int
     idx = findfirst(==(sel), names)
@@ -76,7 +106,7 @@ function _tu_extract_yX_reg(params::Dict{Symbol,Any}, ctx::ExecutionContext; wan
     mat, names = load_matrix_input(params[:data]; ctx = ctx)
     n, ncols = size(mat)
     ncols >= 2 || _tu_err("data/insufficient-columns", "Input requires >= 2 numeric columns (got $(ncols))."; field = "data")
-    yi = params[:depvar] === nothing ? 1 : _tu_find_col(names, params[:depvar], "depvar")
+    yi = _tu_find_col(names, params[:depvar], "depvar")
     x_idx = (params[:indepvars] === nothing || isempty(params[:indepvars])) ?
         Int[j for j in 1:ncols if j != yi] :
         Int[_tu_find_col(names, c, "indepvars") for c in params[:indepvars]]
@@ -90,7 +120,7 @@ end
 function _tu_extract_coint_yX(params::Dict{Symbol,Any}, ctx::ExecutionContext)
     mat, names = load_matrix_input(params[:data]; ctx = ctx, cols = params[:cols])
     size(mat, 2) >= 2 || _tu_err("data/insufficient-columns", "Cointegration test requires >= 2 columns."; field = "data")
-    yi = params[:depvar] === nothing ? 1 : _tu_find_col(names, params[:depvar], "depvar")
+    yi = _tu_find_col(names, params[:depvar], "depvar")
     x_idx = (params[:indepvars] === nothing || isempty(params[:indepvars])) ?
         Int[j for j in 1:size(mat, 2) if j != yi] :
         Int[_tu_find_col(names, c, "indepvars") for c in params[:indepvars]]
@@ -106,7 +136,7 @@ end
 
 function _tu_make_adf_like(fn::Function; has_trim::Bool = false, has_outlier::Bool = false, has_breaks::Bool = false, has_fmax::Bool = false, want_dates::Bool = false)
     return function (params::Dict{Symbol,Any}, ctx::ExecutionContext)
-        y, dts = _tu_load_vec_dates(params, ctx; want_dates = want_dates)
+        y, dts, warns = _tu_load_vec_dates(params, ctx; want_dates = want_dates)
         kw = Pair{Symbol,Any}[:trend => params[:trend], :lags => _tu_parse_int_or_sym(params[:lags], (:aic, :bic, :hqic), "lags")]
         params[:max_lags] !== nothing && push!(kw, :max_lags => params[:max_lags])
         has_trim && push!(kw, :trim => params[:trim])
@@ -114,68 +144,68 @@ function _tu_make_adf_like(fn::Function; has_trim::Bool = false, has_outlier::Bo
         has_breaks && push!(kw, :breaks => params[:breaks])
         has_fmax && push!(kw, :fmax => params[:fmax])
         want_dates && dts !== nothing && push!(kw, :dates => dts)
-        return fn(y; kw...)
+        return _tu_wrap_result(fn(y; kw...), warns)
     end
 end
 
 function _tu_make_bw_unitroot(fn::Function)
     return function (params::Dict{Symbol,Any}, ctx::ExecutionContext)
-        y, _ = _tu_load_vec_dates(params, ctx)
-        return fn(y; trend = params[:trend], bandwidth = _tu_parse_int_or_sym(params[:bandwidth], (:auto,), "bandwidth"))
+        y, _, warns = _tu_load_vec_dates(params, ctx)
+        return _tu_wrap_result(fn(y; trend = params[:trend], bandwidth = _tu_parse_int_or_sym(params[:bandwidth], (:auto,), "bandwidth")), warns)
     end
 end
 
 function _tu_make_trend_only(fn::Function)
     return function (params::Dict{Symbol,Any}, ctx::ExecutionContext)
-        y, _ = _tu_load_vec_dates(params, ctx)
-        return fn(y; trend = params[:trend])
+        y, _, warns = _tu_load_vec_dates(params, ctx)
+        return _tu_wrap_result(fn(y; trend = params[:trend]), warns)
     end
 end
 
 function _tu_make_bubble(fn::Function)
     return function (params::Dict{Symbol,Any}, ctx::ExecutionContext)
-        y, dts = _tu_load_vec_dates(params, ctx; want_dates = true)
+        y, dts, warns = _tu_load_vec_dates(params, ctx; want_dates = true)
         kw = Pair{Symbol,Any}[
             :r0 => _tu_parse_float_or_sym(params[:r0], (:auto,), "r0"),
             :lags => params[:lags], :n_sim => params[:n_sim], :cv => params[:cv], :rng => ctx.rng,
         ]
         dts !== nothing && push!(kw, :dates => dts)
-        return fn(y; kw...)
+        return _tu_wrap_result(fn(y; kw...), warns)
     end
 end
 
 function _handle_fourier_kpss(params::Dict{Symbol,Any}, ctx::ExecutionContext)
-    y, _ = _tu_load_vec_dates(params, ctx)
+    y, _, warns = _tu_load_vec_dates(params, ctx)
     kw = Pair{Symbol,Any}[:trend => params[:trend], :fmax => params[:fmax]]
     params[:bandwidth] !== nothing && push!(kw, :bandwidth => params[:bandwidth])
-    return MEM.test_fourier_kpss(y; kw...)
+    return _tu_wrap_result(MEM.test_fourier_kpss(y; kw...), warns)
 end
 
 function _handle_hegy(params::Dict{Symbol,Any}, ctx::ExecutionContext)
-    y, _ = _tu_load_vec_dates(params, ctx)
-    return MEM.test_hegy(y; frequency = params[:frequency], trend = params[:trend],
-        lags = _tu_parse_int_or_sym(params[:lags], (:auto, :aic, :bic), "lags"))
+    y, _, warns = _tu_load_vec_dates(params, ctx)
+    return _tu_wrap_result(MEM.test_hegy(y; frequency = params[:frequency], trend = params[:trend],
+        lags = _tu_parse_int_or_sym(params[:lags], (:auto, :aic, :bic), "lags")), warns)
 end
 
 function _handle_gph(params::Dict{Symbol,Any}, ctx::ExecutionContext)
-    y, _ = _tu_load_vec_dates(params, ctx)
-    return MEM.test_gph(y; m = _tu_parse_int_or_sym(params[:n_freq], (:default,), "n_freq"), trim = params[:trim])
+    y, _, warns = _tu_load_vec_dates(params, ctx)
+    return _tu_wrap_result(MEM.test_gph(y; m = _tu_parse_int_or_sym(params[:n_freq], (:default,), "n_freq"), trim = params[:trim]), warns)
 end
 
 function _handle_local_whittle(params::Dict{Symbol,Any}, ctx::ExecutionContext)
-    y, _ = _tu_load_vec_dates(params, ctx)
-    return MEM.test_local_whittle(y; m = _tu_parse_int_or_sym(params[:n_freq], (:default,), "n_freq"), max_iter = params[:max_iter])
+    y, _, warns = _tu_load_vec_dates(params, ctx)
+    return _tu_wrap_result(MEM.test_local_whittle(y; m = _tu_parse_int_or_sym(params[:n_freq], (:default,), "n_freq"), max_iter = params[:max_iter]), warns)
 end
 
 function _handle_variance_ratio(params::Dict{Symbol,Any}, ctx::ExecutionContext)
-    y, _ = _tu_load_vec_dates(params, ctx)
-    return MEM.test_variance_ratio(y; q = params[:periods], method = params[:method],
-        n_boot = params[:n_boot], robust = params[:robust], boot_weights = params[:boot_weights], rng = ctx.rng)
+    y, _, warns = _tu_load_vec_dates(params, ctx)
+    return _tu_wrap_result(MEM.test_variance_ratio(y; q = params[:periods], method = params[:method],
+        n_boot = params[:n_boot], robust = params[:robust], boot_weights = params[:boot_weights], rng = ctx.rng), warns)
 end
 
 function _handle_unit_root_summary(params::Dict{Symbol,Any}, ctx::ExecutionContext)
-    y, _ = _tu_load_vec_dates(params, ctx)
-    return MEM.unit_root_summary(y; tests = Symbol[Symbol(t) for t in params[:tests]], trend = params[:trend])
+    y, _, warns = _tu_load_vec_dates(params, ctx)
+    return _tu_wrap_result(MEM.unit_root_summary(y; tests = Symbol[Symbol(t) for t in params[:tests]], trend = params[:trend]), warns)
 end
 
 _handle_stationarity_summary(params::Dict{Symbol,Any}, ctx::ExecutionContext) =
@@ -379,7 +409,7 @@ function register_teststat_unitroot_coint_ops!()::Nothing
     _tu_reg!("test.engle-granger", :test_engle_granger, _handle_engle_granger, ParamSpec[
         _tu_p(:data, :path; req = true, desc = "Multivariate time-series dataset."),
         _tu_p(:cols, :array_string; desc = "Optional subset of columns."),
-        _tu_p(:depvar, :string; desc = "Dependent variable column (default: column 1)."),
+        _tu_p(:depvar, :string; req = true, desc = "Dependent variable column name or 1-based index."),
         _tu_p(:indepvars, :array_string; desc = "Cointegrating regressor columns (default: remaining columns)."),
         _tu_p(:trend, :symbol; def = :constant, ch = ["none", "constant", "trend"], desc = "Deterministic specification.", ukw = :trend),
         _tu_p(:lags, :string; def = "aic", desc = "Residual ADF lags (integer or 'aic', 'bic', 'hqic').", ukw = :lags),
@@ -389,7 +419,7 @@ function register_teststat_unitroot_coint_ops!()::Nothing
     _tu_reg!("test.phillips-ouliaris", :test_phillips_ouliaris, _handle_phillips_ouliaris, ParamSpec[
         _tu_p(:data, :path; req = true, desc = "Multivariate time-series dataset."),
         _tu_p(:cols, :array_string; desc = "Optional subset of columns."),
-        _tu_p(:depvar, :string; desc = "Dependent variable column (default: column 1)."),
+        _tu_p(:depvar, :string; req = true, desc = "Dependent variable column name or 1-based index."),
         _tu_p(:indepvars, :array_string; desc = "Cointegrating regressor columns (default: remaining columns)."),
         _tu_p(:trend, :symbol; def = :constant, ch = ["none", "constant", "trend"], desc = "Deterministic specification.", ukw = :trend),
         _tu_p(:kernel, :symbol; def = :bartlett, desc = "HAC kernel for residual long-run variance.", ukw = :kernel),
@@ -415,7 +445,7 @@ function register_teststat_unitroot_coint_ops!()::Nothing
 
     _tu_reg!("test.andrews", :test_andrews, _handle_andrews, ParamSpec[
         _tu_p(:data, :path; req = true, desc = "Regression time-series dataset."),
-        _tu_p(:depvar, :string; desc = "Dependent variable column (default: column 1)."),
+        _tu_p(:depvar, :string; req = true, desc = "Dependent variable column name or 1-based index."),
         _tu_p(:indepvars, :array_string; desc = "Regressor columns (default: remaining columns)."),
         _tu_p(:intercept, :bool; def = true, desc = "Include intercept column."),
         _tu_p(:test, :symbol; def = :supwald, ch = ["supwald", "suplr", "suplm", "expwald", "explr", "explm", "meanwald", "meanlr", "meanlm"], desc = "Andrews/Andrews-Ploberger statistic.", ukw = :test),
@@ -424,7 +454,7 @@ function register_teststat_unitroot_coint_ops!()::Nothing
 
     _tu_reg!("test.bai-perron", :test_bai_perron, _handle_bai_perron, ParamSpec[
         _tu_p(:data, :path; req = true, desc = "Regression time-series dataset."),
-        _tu_p(:depvar, :string; desc = "Dependent variable column (default: column 1)."),
+        _tu_p(:depvar, :string; req = true, desc = "Dependent variable column name or 1-based index."),
         _tu_p(:indepvars, :array_string; desc = "Regressor columns (default: remaining columns)."),
         _tu_p(:intercept, :bool; def = true, desc = "Include intercept column."),
         _tu_p(:max_breaks, :int; def = 5, desc = "Maximum number of structural breaks.", ukw = :max_breaks),

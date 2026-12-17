@@ -4,8 +4,35 @@
 # This file is part of Friedman-cli.
 # Licensed under GPL-3.0-only. See LICENSE for details.
 
-_rc_err(code::String, msg::String; field::Union{Nothing,String} = nothing, got = nothing) =
-    throw(FrdcError(code, msg; field = field, got = got === nothing ? nothing : string(got)))
+const _RC_CALENDAR_COLS = ("date", "dates", "year", "quarter", "month", "time", "period")
+
+_rc_err(code::String, msg::String; field::Union{Nothing,String} = nothing, got = nothing, exit_code::Int = exit_code_for(code), retryable::Bool = exit_code == 2) =
+    throw(FrdcError(code, msg; exit_code = exit_code, retryable = retryable, field = field, got = got === nothing ? nothing : string(got)))
+
+function _rc_strict_int(v, field::String)::Int
+    if v isa Real && !(v isa Bool) && isfinite(v) && isinteger(v)
+        return Int(v)
+    end
+    throw(FrdcError("data/validation", "Expected finite integer values for '$(field)', got $(repr(v)).";
+        exit_code = 3, retryable = false, field = field, expected = "finite integer", got = string(v)))
+end
+
+function _rc_check_conf_level(params::Dict{Symbol,Any})::Nothing
+    cl = get(params, :conf_level, nothing)
+    if cl !== nothing && (!isfinite(cl) || !(0.0 < cl < 1.0))
+        throw(FrdcError("usage/out-of-range", "Parameter '--conf-level' must lie strictly in (0, 1) (got $(cl)).";
+            exit_code = 2, retryable = true, field = "conf_level", expected = "0 < conf_level < 1", got = string(cl)))
+    end
+    return nothing
+end
+
+function _rc_check_cluster_req(params::Dict{Symbol,Any})::Nothing
+    if params[:cov_type] === :cluster && (params[:clusters] === nothing || isempty(strip(String(params[:clusters]))))
+        throw(FrdcError("usage/missing-required", "Parameter '--clusters' is required when --cov-type cluster.";
+            exit_code = 2, retryable = true, field = "clusters"))
+    end
+    return nothing
+end
 
 _rc_p(name::Symbol, ptype::Symbol; req::Bool = false, def = nothing, ch = nothing, desc::String = "", ukw::Union{Nothing,Symbol} = nothing) =
     ParamSpec(name; type = ptype, required = req, default = def, choices = ch, description = desc, upstream_kwarg = ukw)
@@ -49,9 +76,13 @@ function _rc_extract_yX(params::Dict{Symbol,Any}, ctx::ExecutionContext; exclude
         ei !== nothing && push!(excl, ei)
     end
     indep_sel = get(params, :indepvars, nothing)
-    x_idxs = (indep_sel === nothing || isempty(indep_sel)) ?
-        Int[j for j in 1:ncols if !(j in excl)] :
+    x_idxs = if indep_sel === nothing || isempty(indep_sel)
+        cand = Int[j for j in 1:ncols if !(j in excl)]
+        filtered = Int[j for j in cand if !(lowercase(strip(names[j])) in _RC_CALENDAR_COLS)]
+        isempty(filtered) ? cand : filtered
+    else
         Int[_rc_find_col(names, String(c), "indepvars") for c in indep_sel]
+    end
     isempty(x_idxs) && _rc_err("data/missing-column", "No independent regressor columns selected."; field = "indepvars")
     X_core = Matrix{Float64}(mat[:, x_idxs])
     x_names = String[names[j] for j in x_idxs]
@@ -81,10 +112,10 @@ function _rc_resolve_clusters(raw, path::String, ctx::ExecutionContext, mat::Mat
     if startswith(s, "[")
         parsed = JSON3.read(s)
         parsed isa AbstractVector || _rc_err("usage/invalid-type", "Expected JSON array for clusters."; field = "clusters")
-        return [el isa Real ? Int(round(el)) : string(el) for el in parsed]
+        return [el isa Real ? _rc_strict_int(el, "clusters") : string(el) for el in parsed]
     end
     idx = findfirst(==(s), names)
-    idx !== nothing && return Int[Int(round(v)) for v in mat[:, idx]]
+    idx !== nothing && return Int[_rc_strict_int(v, "clusters") for v in mat[:, idx]]
     src = _load_source_object(path, ctx)
     (src isa NamedTuple && hasproperty(src, Symbol(s))) && return collect(getproperty(src, Symbol(s)))
     _rc_err("data/missing-column", "Cluster column '$(s)' not found."; field = "clusters", got = s)
@@ -179,6 +210,18 @@ function _rc_build_eqs(params::Dict{Symbol,Any}, ctx::ExecutionContext)
 end
 
 function _handle_est_reg(params::Dict{Symbol,Any}, ctx::ExecutionContext)
+    _rc_check_conf_level(params)
+    _rc_check_cluster_req(params)
+    if params[:cov_type] === :conley
+        if params[:coords] === nothing || isempty(params[:coords])
+            throw(FrdcError("usage/missing-required", "Parameter '--coords' is required when --cov-type conley.";
+                exit_code = 2, retryable = true, field = "coords"))
+        end
+        if params[:cutoff] === nothing || !isfinite(params[:cutoff]) || !(params[:cutoff] > 0.0)
+            throw(FrdcError("usage/out-of-range", "Parameter '--cutoff' must be > 0 when --cov-type conley (got $(params[:cutoff])).";
+                exit_code = 2, retryable = true, field = "cutoff", expected = "> 0", got = string(params[:cutoff])))
+        end
+    end
     excl = String[]
     for k in (:weights, :clusters, :time_col)
         v = params[k]
@@ -200,11 +243,16 @@ function _handle_est_reg(params::Dict{Symbol,Any}, ctx::ExecutionContext)
         push!(kw, :coords => Matrix{Float64}(mat[:, Int[_rc_find_col(names, c, "coords") for c in params[:coords]]]))
     end
     tv = _rc_resolve_vec(params[:time_col], mat, names, "time_col")
-    tv !== nothing && push!(kw, :time => Int[Int(round(v)) for v in tv])
+    tv !== nothing && push!(kw, :time => Int[_rc_strict_int(v, "time_col") for v in tv])
     return MEM.estimate_reg(y, X; kw...)
 end
 
 function _handle_est_iv(params::Dict{Symbol,Any}, ctx::ExecutionContext)
+    _rc_check_conf_level(params)
+    if params[:method] === :kclass && params[:k_class] === nothing
+        throw(FrdcError("usage/missing-required", "Parameter '--k-class' is required when --method kclass.";
+            exit_code = 2, retryable = true, field = "k_class"))
+    end
     mat, names = load_matrix_input(params[:data]; ctx = ctx)
     n = size(mat, 1)
     yi = _rc_find_col(names, params[:depvar], "depvar")
@@ -228,6 +276,7 @@ function _handle_est_iv(params::Dict{Symbol,Any}, ctx::ExecutionContext)
 end
 
 function _handle_est_qreg(params::Dict{Symbol,Any}, ctx::ExecutionContext)
+    _rc_check_conf_level(params)
     y, X, vnames, _, _, _ = _rc_extract_yX(params, ctx)
     tv = params[:tau]
     isempty(tv) && _rc_err("usage/invalid-type", "Parameter '--tau' must be non-empty."; field = "tau")
@@ -270,6 +319,7 @@ function _make_penalized_handler(fn::Function, is_enet::Bool)
 end
 
 function _handle_est_robust(params::Dict{Symbol,Any}, ctx::ExecutionContext)
+    _rc_check_conf_level(params)
     y, X, vnames, dep_name, _, _ = _rc_extract_yX(params, ctx)
     kw = Pair{Symbol,Any}[
         :psi => params[:psi], :method => params[:method], :max_iter => params[:max_iter],
@@ -283,6 +333,7 @@ end
 
 function _make_censored_handler(fn::Function, has_dist::Bool)
     return function (params::Dict{Symbol,Any}, ctx::ExecutionContext)
+        _rc_check_conf_level(params)
         y, X, vnames, dep_name, _, _ = _rc_extract_yX(params, ctx)
         kw = Pair{Symbol,Any}[
             :lower => params[:lower] === nothing ? -Inf : params[:lower],
@@ -314,6 +365,8 @@ end
 
 function _make_count_handler(fn::Function, has_cov::Bool)
     return function (params::Dict{Symbol,Any}, ctx::ExecutionContext)
+        _rc_check_conf_level(params)
+        has_cov && _rc_check_cluster_req(params)
         excl = String[]
         for k in (:offset, :exposure)
             v = params[k]
@@ -337,6 +390,7 @@ function _make_count_handler(fn::Function, has_cov::Bool)
 end
 
 function _handle_est_sur(params::Dict{Symbol,Any}, ctx::ExecutionContext)
+    _rc_check_conf_level(params)
     eqs, inferred, _, _ = _rc_build_eqs(params, ctx)
     kw = Pair{Symbol,Any}[:iterate => params[:iterate], :max_iter => params[:max_iter], :eqnames => params[:eqnames] === nothing ? inferred : params[:eqnames]]
     params[:tol] !== nothing && push!(kw, :tol => params[:tol])
@@ -349,6 +403,7 @@ function _handle_est_sur(params::Dict{Symbol,Any}, ctx::ExecutionContext)
 end
 
 function _handle_est_3sls(params::Dict{Symbol,Any}, ctx::ExecutionContext)
+    _rc_check_conf_level(params)
     eqs, inferred, mat, names = _rc_build_eqs(params, ctx)
     n, ic, mode, want_int = size(mat, 1), params[:instrument_cols], params[:instruments], params[:intercept] === true
     _mk_z(cols) = begin
@@ -369,9 +424,11 @@ end
 
 function _make_discrete_handler(fn::Function, integer_y::Bool)
     return function (params::Dict{Symbol,Any}, ctx::ExecutionContext)
+        _rc_check_conf_level(params)
+        _rc_check_cluster_req(params)
         excl = (params[:clusters] !== nothing && !startswith(strip(params[:clusters]), "[")) ? String[strip(params[:clusters])] : String[]
         y, X, vnames, dep_name, mat, names = _rc_extract_yX(params, ctx; exclude_cols = excl)
-        y_arg = integer_y ? Int[Int(round(v)) for v in y] : y
+        y_arg = integer_y ? Int[_rc_strict_int(v, "depvar") for v in y] : y
         kw = Pair{Symbol,Any}[:cov_type => params[:cov_type], :varnames => vnames, :max_iter => params[:max_iter], :depvar => dep_name]
         params[:tol] !== nothing && push!(kw, :tol => params[:tol])
         cl = _rc_resolve_clusters(params[:clusters], params[:data], ctx, mat, names)
@@ -389,11 +446,11 @@ function _handle_est_ri_logit(params::Dict{Symbol,Any}, ctx::ExecutionContext)
         pr = params[:priors]
         push!(kw, :priors => (pr isa AbstractString ? Symbol(strip(pr)) : _rc_json_mat(pr, "priors")))
     end
+    params[:normalize] !== nothing && push!(kw, :normalize => params[:normalize])
     if params[:menu_attributes] !== nothing
         menu = _rc_json_arr4(params[:menu_attributes], "menu_attributes")
         env = params[:env_id] === nothing ? ones(Int, length(choices)) : params[:env_id]
         params[:base_payoff] !== nothing && push!(kw, :base_payoff => _rc_json_arr3(params[:base_payoff], "base_payoff"))
-        params[:normalize] !== nothing && push!(kw, :normalize => params[:normalize])
         return MEM.estimate_ri_logit(choices, menu, env; kw...)
     elseif params[:base_payoff] !== nothing
         bp = _rc_json_arr3(params[:base_payoff], "base_payoff")
@@ -414,8 +471,28 @@ function _handle_est_propensity(params::Dict{Symbol,Any}, ctx::ExecutionContext)
 end
 
 function _handle_est_kde(params::Dict{Symbol,Any}, ctx::ExecutionContext)
-    y, _ = load_vector_input(params[:data]; ctx = ctx, col = params[:col])
-    return MEM.estimate_kde(y; kernel = params[:kernel], bw = _rc_parse_bw(params[:bw], (:silverman, :sj)), npoints = params[:npoints], cut = params[:cut])
+    warns = String[]
+    y = if params[:col] === nothing
+        data_str = strip(String(params[:data]))
+        is_2d = false
+        if startswith(data_str, "[")
+            parsed = try; JSON3.read(data_str); catch; nothing; end
+            is_2d = parsed isa AbstractVector && !isempty(parsed) && parsed[1] isa AbstractVector
+        end
+        if startswith(data_str, "[") && !is_2d
+            load_vector_input(params[:data]; ctx = ctx)[1]
+        else
+            mat, names = load_matrix_input(params[:data]; ctx = ctx)
+            if size(mat, 2) > 1
+                push!(warns, "Parameter '--col' was omitted on $(size(mat, 2))-column input; auto-selected column 1 ('$(names[1])').")
+            end
+            vec(mat[:, 1])
+        end
+    else
+        load_vector_input(params[:data]; ctx = ctx, col = params[:col])[1]
+    end
+    res = MEM.estimate_kde(y; kernel = params[:kernel], bw = _rc_parse_bw(params[:bw], (:silverman, :sj)), npoints = params[:npoints], cut = params[:cut])
+    return isempty(warns) ? res : HandlerResult(res; warnings = warns)
 end
 
 function _handle_est_kernel_reg(params::Dict{Symbol,Any}, ctx::ExecutionContext)
@@ -440,8 +517,8 @@ end
 function _rc_yX_params(; int_def::Bool = true, dep_ukw::Union{Nothing,Symbol} = :depvar, int_ukw::Union{Nothing,Symbol} = :intercept)::Vector{ParamSpec}
     return ParamSpec[
         _rc_p(:data, :path; req = true, desc = "Input dataset (.csv, .tsv, .json, .jld2 CrossSectionData, :example, or \$node)."),
-        _rc_p(:depvar, :string; desc = "Dependent variable column name or 1-based index (default: column 1).", ukw = dep_ukw),
-        _rc_p(:indepvars, :array_string; desc = "Independent regressor column names (default: remaining numeric columns)."),
+        _rc_p(:depvar, :string; req = true, desc = "Dependent variable column name or 1-based index.", ukw = dep_ukw),
+        _rc_p(:indepvars, :array_string; desc = "Independent regressor column names (default: remaining numeric columns, excluding calendar/time index columns when other regressors exist)."),
         _rc_p(:intercept, :bool; def = int_def, desc = "Prepend an intercept column when absent.", ukw = int_ukw),
     ]
 end
@@ -477,6 +554,7 @@ function _rc_discrete_params(cov_ch::Vector{String}; int_def::Bool = true, max_i
         _rc_p(:clusters, :string; desc = "Cluster column or JSON array.", ukw = :clusters),
         _rc_p(:max_iter, :int; def = max_it, desc = "Maximum MLE iterations.", ukw = :max_iter),
         _rc_p(:tol, :float; desc = "Convergence tolerance.", ukw = :tol),
+        _rc_p(:conf_level, :float; def = 0.95, desc = "Confidence level in (0, 1) for reported intervals."),
     ])
 end
 
@@ -500,6 +578,7 @@ function register_regression_cross_ops!()::Nothing
         _rc_p(:time_cutoff, :int; def = 0, desc = "Temporal lag cutoff for Conley SEs.", ukw = :time_cutoff),
         _rc_p(:conley_psd, :bool; def = true, desc = "Enforce PSD Conley covariance.", ukw = :conley_psd),
         _rc_p(:collinearity, :symbol; def = :omit, ch = ["omit", "error"], desc = "Collinear regressor policy.", ukw = :collinearity),
+        _rc_p(:conf_level, :float; def = 0.95, desc = "Confidence level in (0, 1) for reported intervals."),
     ]), "Estimate OLS/WLS regression with classical, HC0-HC3, clustered, or Conley SEs.",
         ["regression", "ols", "wls", "linear", "estimate"]; extra_ukw = [:varnames])
 
@@ -514,6 +593,7 @@ function register_regression_cross_ops!()::Nothing
         _rc_p(:k_class, :float; desc = "k-class scalar (for method=kclass).", ukw = :k),
         _rc_p(:fuller_a, :float; def = 1.0, desc = "Fuller modification constant.", ukw = :fuller_a),
         _rc_p(:cov_type, :symbol; def = :hc1, ch = ["ols", "hc0", "hc1", "hc2", "hc3"], desc = "Covariance estimator.", ukw = :cov_type),
+        _rc_p(:conf_level, :float; def = 0.95, desc = "Confidence level in (0, 1) for reported intervals."),
     ], "Estimate instrumental-variables regression (2SLS, LIML, Fuller, k-class).",
         ["regression", "iv", "2sls", "liml", "instruments", "estimate"]; extra_ukw = [:varnames])
 
@@ -522,14 +602,14 @@ function register_regression_cross_ops!()::Nothing
         _rc_p(:cov_type, :symbol; def = :iid, ch = ["iid", "sandwich", "bootstrap"], desc = "Covariance estimator.", ukw = :cov_type),
         _rc_p(:solver, :symbol; def = :ipm, ch = ["ipm", "irls"], desc = "Quantile solver.", ukw = :solver),
         _rc_p(:n_boot, :int; def = 500, desc = "Bootstrap replications.", ukw = :n_boot),
-        _rc_p(:conf_level, :float; def = 0.90, desc = "Confidence level (micro default 0.90).", ukw = :conf_level),
+        _rc_p(:conf_level, :float; def = 0.95, desc = "Confidence level in (0, 1).", ukw = :conf_level),
         _rc_p(:max_iter, :int; desc = "Maximum solver iterations.", ukw = :max_iter),
     ]), "Estimate linear quantile regression at one or multiple quantiles.",
         ["regression", "quantile", "qreg", "estimate"]; extra_ukw = [:varnames, :rng])
 
     _rc_reg!("estimate.regression.rdd", :estimate_rdd, _handle_est_rdd, ParamSpec[
         _rc_p(:data, :path; req = true, desc = "Input dataset with outcome and running variable."),
-        _rc_p(:depvar, :string; desc = "Outcome column (default: column 1)."),
+        _rc_p(:depvar, :string; req = true, desc = "Outcome column."),
         _rc_p(:running, :string; desc = "Running variable column (default: column 2)."),
         _rc_p(:cutoff, :float; def = 0.0, desc = "Discontinuity cutoff.", ukw = :cutoff),
         _rc_p(:fuzzy, :string; desc = "Optional treatment column or JSON vector for fuzzy RDD.", ukw = :fuzzy),
@@ -560,6 +640,7 @@ function register_regression_cross_ops!()::Nothing
         _rc_p(:tol, :float; desc = "Convergence tolerance.", ukw = :tol),
         _rc_p(:scale_update, :symbol; def = :mad, ch = ["mad", "proposal2"], desc = "Scale estimator.", ukw = :scale_update),
         _rc_p(:n_resample, :int; def = 500, desc = "Initial S-estimator resamples.", ukw = :n_resample),
+        _rc_p(:conf_level, :float; def = 0.95, desc = "Confidence level in (0, 1) for reported intervals."),
     ]), "Estimate Huber or Tukey bisquare M/MM robust regression.", ["regression", "robust", "estimate"]; extra_ukw = [:varnames, :rng])
 
     _rc_reg!("estimate.regression.tobit", :estimate_tobit, _make_censored_handler(MEM.estimate_tobit, true), vcat(_rc_yX_params(), ParamSpec[
@@ -568,6 +649,7 @@ function register_regression_cross_ops!()::Nothing
         _rc_p(:dist, :symbol; def = :normal, ch = ["normal", "logistic", "extreme_value"], desc = "Error distribution.", ukw = :dist),
         _rc_p(:max_iter, :int; def = 1000, desc = "Maximum MLE iterations.", ukw = :max_iter),
         _rc_p(:tol, :float; desc = "Convergence tolerance.", ukw = :tol),
+        _rc_p(:conf_level, :float; def = 0.95, desc = "Confidence level in (0, 1) for reported intervals."),
     ]), "Estimate censored Tobit regression via MLE.", ["regression", "tobit", "censored", "ldv", "estimate"]; extra_ukw = [:varnames])
 
     _rc_reg!("estimate.regression.truncreg", :estimate_truncreg, _make_censored_handler(MEM.estimate_truncreg, false), vcat(_rc_yX_params(), ParamSpec[
@@ -575,6 +657,7 @@ function register_regression_cross_ops!()::Nothing
         _rc_p(:upper, :float; desc = "Upper truncation limit (unbounded if omitted).", ukw = :upper),
         _rc_p(:max_iter, :int; def = 1000, desc = "Maximum MLE iterations.", ukw = :max_iter),
         _rc_p(:tol, :float; desc = "Convergence tolerance.", ukw = :tol),
+        _rc_p(:conf_level, :float; def = 0.95, desc = "Confidence level in (0, 1) for reported intervals."),
     ]), "Estimate truncated-normal regression (Hausman-Wise).", ["regression", "truncreg", "truncated", "ldv", "estimate"]; extra_ukw = [:varnames])
 
     _rc_reg!("estimate.regression.heckman", :estimate_heckman, _handle_est_heckman, ParamSpec[
@@ -597,6 +680,7 @@ function register_regression_cross_ops!()::Nothing
         _rc_p(:clusters, :string; desc = "Cluster column or JSON array.", ukw = :clusters),
         _rc_p(:max_iter, :int; def = 100, desc = "Maximum IRLS iterations.", ukw = :max_iter),
         _rc_p(:tol, :float; desc = "Convergence tolerance.", ukw = :tol),
+        _rc_p(:conf_level, :float; def = 0.95, desc = "Confidence level in (0, 1) for reported intervals."),
     ]), "Estimate Poisson count-data regression.", ["regression", "poisson", "count", "glm", "estimate"]; extra_ukw = [:varnames])
 
     _rc_reg!("estimate.regression.negbin", :estimate_negbin, _make_count_handler(MEM.estimate_negbin, false), vcat(_rc_yX_params(), ParamSpec[
@@ -604,6 +688,7 @@ function register_regression_cross_ops!()::Nothing
         _rc_p(:exposure, :string; desc = "Exposure column or JSON vector.", ukw = :exposure),
         _rc_p(:max_iter, :int; def = 1000, desc = "Maximum L-BFGS iterations.", ukw = :max_iter),
         _rc_p(:tol, :float; desc = "Convergence tolerance.", ukw = :tol),
+        _rc_p(:conf_level, :float; def = 0.95, desc = "Confidence level in (0, 1) for reported intervals."),
     ]), "Estimate Negative-Binomial-2 count-data regression.", ["regression", "negbin", "count", "estimate"]; extra_ukw = [:varnames])
 
     _rc_reg!("estimate.regression.sur", :estimate_sur, _handle_est_sur, ParamSpec[
@@ -615,6 +700,7 @@ function register_regression_cross_ops!()::Nothing
         _rc_p(:tol, :float; desc = "Convergence tolerance.", ukw = :tol),
         _rc_p(:restrict, :json; desc = "Optional cross-equation restriction {\"R\":[[...]],\"q\":[...]}.", ukw = :restrict),
         _rc_p(:eqnames, :array_string; desc = "Optional equation names.", ukw = :eqnames),
+        _rc_p(:conf_level, :float; def = 0.95, desc = "Confidence level in (0, 1) for reported intervals."),
     ], "Estimate Zellner Seemingly Unrelated Regressions (SUR).", ["regression", "sur", "system", "estimate"])
 
     _rc_reg!("estimate.regression.3sls", :estimate_3sls, _handle_est_3sls, ParamSpec[
@@ -624,6 +710,7 @@ function register_regression_cross_ops!()::Nothing
         _rc_p(:intercept, :bool; def = true, desc = "Prepend intercept to equations and instruments."),
         _rc_p(:instruments, :symbol; def = :common, ch = ["common", "perequation"], desc = "Instrument sharing mode.", ukw = :instruments),
         _rc_p(:eqnames, :array_string; desc = "Optional equation names.", ukw = :eqnames),
+        _rc_p(:conf_level, :float; def = 0.95, desc = "Confidence level in (0, 1) for reported intervals."),
     ], "Estimate simultaneous equations via Three-Stage Least Squares (3SLS).", ["regression", "3sls", "system", "iv", "estimate"])
 
     _rc_reg!("estimate.regression.logit", :estimate_logit, _make_discrete_handler(MEM.estimate_logit, false),
@@ -662,7 +749,7 @@ function register_regression_cross_ops!()::Nothing
 
     _rc_reg!("estimate.regression.propensity-score", :estimate_propensity_score, _handle_est_propensity, ParamSpec[
         _rc_p(:data, :path; req = true, desc = "Input dataset with binary treatment and covariates."),
-        _rc_p(:treatment, :string; desc = "Binary treatment column (default: column 1)."),
+        _rc_p(:treatment, :string; req = true, desc = "Binary treatment column."),
         _rc_p(:covariates, :array_string; desc = "Covariate columns (default: remaining numeric columns)."),
         _rc_p(:method, :symbol; def = :logit, ch = ["logit", "probit"], desc = "Propensity link model.", ukw = :method),
     ], "Estimate treatment propensity scores via logit or probit.",
@@ -670,7 +757,7 @@ function register_regression_cross_ops!()::Nothing
 
     _rc_reg!("estimate.regression.kde", :estimate_kde, _handle_est_kde, ParamSpec[
         _rc_p(:data, :path; req = true, desc = "Input data file, handle, or inline JSON array."),
-        _rc_p(:col, :string; desc = "Target column (default: column 1)."),
+        _rc_p(:col, :string; desc = "Target column (default: column 1, emits warning on multi-column data)."),
         _rc_p(:kernel, :symbol; def = :gaussian, ch = ["gaussian", "epanechnikov", "triangular", "uniform"], desc = "Kernel.", ukw = :kernel),
         _rc_p(:bw, :string; def = "silverman", desc = "Bandwidth ('silverman', 'sj', or positive float).", ukw = :bw),
         _rc_p(:npoints, :int; def = 512, desc = "Evaluation grid size.", ukw = :npoints),
@@ -679,7 +766,7 @@ function register_regression_cross_ops!()::Nothing
 
     _rc_reg!("estimate.regression.kernel-reg", :estimate_kernel_reg, _handle_est_kernel_reg, ParamSpec[
         _rc_p(:data, :path; req = true, desc = "Input dataset containing y and x."),
-        _rc_p(:depvar, :string; desc = "Response column (default: column 1)."),
+        _rc_p(:depvar, :string; req = true, desc = "Response column."),
         _rc_p(:indepvar, :string; desc = "Regressor column (default: column 2)."),
         _rc_p(:method, :symbol; def = :ll, ch = ["nw", "ll", "lp"], desc = "Estimator (nw, ll, lp).", ukw = :method),
         _rc_p(:degree, :int; def = 1, desc = "Local polynomial degree (for method=lp).", ukw = :degree),
@@ -689,7 +776,7 @@ function register_regression_cross_ops!()::Nothing
 
     _rc_reg!("estimate.regression.lowess", :estimate_lowess, _handle_est_lowess, ParamSpec[
         _rc_p(:data, :path; req = true, desc = "Input dataset containing y and x."),
-        _rc_p(:depvar, :string; desc = "Response column (default: column 1)."),
+        _rc_p(:depvar, :string; req = true, desc = "Response column."),
         _rc_p(:indepvar, :string; desc = "Regressor column (default: column 2)."),
         _rc_p(:span, :float; def = 2.0 / 3.0, desc = "Smoothing span fraction f in (0, 1].", ukw = :f),
         _rc_p(:iter, :int; def = 3, desc = "Robustness iterations.", ukw = :iter),

@@ -118,20 +118,27 @@ function _split_json_eq_string(raw::AbstractString, field::AbstractString)::Tupl
 end
 
 """
-    build_info_structure(spec) -> MEM.AbstractInformationStructure
+    build_info_structure(spec; pointer_prefix="/params/info") -> MEM.AbstractInformationStructure
 
 Construct a concrete `MacroEconometricModels` information structure
 (`FullInformation`, `Shannon`, `StickyInformation`, `CognitiveDiscounting`, or
 `NoisyChannel`) from a JSON specification dictionary or canonical name string.
 """
-function build_info_structure(spec)::MEM.AbstractInformationStructure
+function build_info_structure(spec; pointer_prefix::String = "/params/info", _scalar_source::Bool = false)::MEM.AbstractInformationStructure
     spec isa MEM.AbstractInformationStructure && return spec
     if spec isa AbstractString
         s = strip(String(spec))
-        startswith(s, "{") && return build_info_structure(JSON3.read(s))
+        if startswith(s, "{")
+            parsed = try
+                JSON3.read(s)
+            catch ex
+                throw(FrdcError("usage/invalid-json", "Invalid JSON for information structure: $(sprint(showerror, ex))"; exit_code = 2, retryable = true, field = "info"))
+            end
+            return build_info_structure(parsed; pointer_prefix = pointer_prefix, _scalar_source = false)
+        end
         t = lowercase(replace(s, "-" => "_"))
         (t == "full" || t == "full_information" || t == "fire") && return MEM.FullInformation()
-        return build_info_structure(Dict{String,Any}("type" => t))
+        return build_info_structure(Dict{String,Any}("type" => t); pointer_prefix = pointer_prefix, _scalar_source = true)
     end
     spec isa AbstractDict || throw(FrdcError("usage/invalid-info", "Information spec must be an object or string."; exit_code = 2, field = "info", got = string(typeof(spec))))
     raw_type = _jget(spec, :type, _jget(spec, :kind, nothing))
@@ -186,8 +193,22 @@ function build_info_structure(spec)::MEM.AbstractInformationStructure
             end
         else
             best = _closest_candidate(t, _INFO_TYPES)
-            patch = best === nothing ? nothing : [Dict{String,Any}("op" => "replace", "path" => "/info/type", "value" => best)]
-            throw(FrdcError("usage/invalid-info-type", "Unknown information structure type '$(raw_type)'."; exit_code = 2, field = "info.type", expected = join(_INFO_TYPES, ", "), got = string(raw_type), suggested_patch = patch))
+            type_key = (_jhas(spec, :type) || !_jhas(spec, :kind)) ? "type" : "kind"
+            patch_path = _scalar_source ? pointer_prefix : (pointer_prefix * "/" * type_key)
+            patch = best === nothing ? nothing : Dict{String,Any}[Dict{String,Any}("op" => "replace", "path" => patch_path, "value" => best)]
+            throw(FrdcError(
+                "usage/invalid-info-type",
+                "Unknown information structure type '$(raw_type)'.";
+                exit_code = 2,
+                retryable = true,
+                field = _scalar_source ? "info" : "info." * type_key,
+                expected = join(_INFO_TYPES, ", "),
+                got = string(raw_type),
+                fix_hint = best === nothing ?
+                    "Valid information types: $(join(_INFO_TYPES, ", "))." :
+                    "Did you mean '$(best)'? Valid information types: $(join(_INFO_TYPES, ", ")).",
+                suggested_patch = patch,
+            ))
         end
     catch ex
         ex isa FrdcError && rethrow()
@@ -195,9 +216,14 @@ function build_info_structure(spec)::MEM.AbstractInformationStructure
     end
 end
 
-function _build_json_info_decl(name::Symbol, item)::MEM.InformationDecl
+function _build_json_info_decl(name::Symbol, item; pointer_prefix::String = "/params/info")::MEM.InformationDecl
     if item isa AbstractString && startswith(strip(String(item)), "{")
-        return _build_json_info_decl(name, JSON3.read(strip(String(item))))
+        parsed = try
+            JSON3.read(strip(String(item)))
+        catch ex
+            throw(FrdcError("usage/invalid-json", "Invalid JSON for information declaration '$(name)': $(sprint(showerror, ex))"; exit_code = 2, retryable = true, field = "information.$(name)"))
+        end
+        return _build_json_info_decl(name, parsed; pointer_prefix = pointer_prefix)
     end
     if item isa AbstractDict
         raw_sig = _jget(item, :signal, nothing)
@@ -231,9 +257,9 @@ function _build_json_info_decl(name::Symbol, item)::MEM.InformationDecl
                 return MEM.InformationDecl(name, :noisy, nothing, bindings, noise, disc_se, blocks)
             end
         end
-        return MEM.InformationDecl(name, build_info_structure(item); discount = disc_se, blocks = blocks)
+        return MEM.InformationDecl(name, build_info_structure(item; pointer_prefix = pointer_prefix); discount = disc_se, blocks = blocks)
     end
-    return MEM.InformationDecl(name, build_info_structure(item))
+    return MEM.InformationDecl(name, build_info_structure(item; pointer_prefix = pointer_prefix))
 end
 
 function _parse_json_params(raw_params)::Vector{MEM.ParameterDecl}

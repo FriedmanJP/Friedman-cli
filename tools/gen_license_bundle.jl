@@ -5,7 +5,7 @@
 # Licensed under GPL-3.0-only. See LICENSE for details.
 
 # Automated GPL-3.0-only license, Corresponding Source offer, and third-party
-# SBOM bundler for Friedman-cli v2.0.0 standalone releases.
+# SBOM bundler for Friedman-cli v2.0.1 standalone releases.
 #
 # Usage:
 #   julia --startup-file=no --project=. tools/gen_license_bundle.jl \
@@ -82,7 +82,7 @@ end
 
 function _resolve_version(repo_root::String)::String
     p = TOML.parsefile(joinpath(repo_root, "Project.toml"))
-    return string(get(p, "version", "2.0.0"))
+    return string(get(p, "version", "2.0.1"))
 end
 
 function _vendored_components()::Vector{Dict{String,Any}}

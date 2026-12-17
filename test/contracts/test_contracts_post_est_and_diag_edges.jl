@@ -37,9 +37,12 @@ const _PED_MEM = MacroEconometricModels
             @test Friedman.execute_op("fevd", Dict{String,Any}("handle" => "v.jld2", "identified" => "v_id.jld2", "horizons" => 6), ctx).status == "ok"
             @test Friedman.execute_op("hd", Dict{String,Any}("handle" => "v.jld2", "identified" => "v_id.jld2", "horizons" => 6), ctx).status == "ok"
 
-            # Forecast with shock_path + forecast.evaluate directly from VARForecast handle
+            # Forecast + unsupported shock_path rejection on VARModel + forecast.evaluate directly from VARForecast handle
             @test Friedman.execute_op("forecast.run", Dict{String,Any}(
                 "handle" => "v.jld2", "horizons" => 4, "shock_path" => [0.5, 0.0, 0.0],
+            ), ctx).error.code == "usage/conflicting-options"
+            @test Friedman.execute_op("forecast.run", Dict{String,Any}(
+                "handle" => "v.jld2", "horizons" => 4,
             ), ctx; save = "v_fc.jld2").status == "ok"
             fc_obj = Friedman.load_handle("v_fc.jld2"; ctx = ctx)
             actual_ts = _PED_MEM.TimeSeriesData(randn(Random.Xoshiro(6202), size(fc_obj.forecast)...); varnames = vfit.varnames)

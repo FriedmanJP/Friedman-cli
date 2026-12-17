@@ -15,15 +15,16 @@ function _to_scalar_cell(val)
         return String(val)
     elseif val isa Dates.AbstractTime || val isa VersionNumber || val isa Enum
         return string(val)
+    elseif val isa AbstractVector
+        return _format_vector_cell(val)
     elseif val isa AbstractArray
-        return string(nameof(typeof(val)), "{", eltype(val), "}(", join(size(val), "x"), ")")
+        return isempty(val) ? "0x0" : join(size(val), "x")
     elseif val isa AbstractDict
-        return string("Dict(", length(val), " entries)")
+        return _format_dict_cell(val)
     elseif val isa Tuple
         return join([string(_to_scalar_cell(x)) for x in val], ", ")
     else
-        s = try string(val) catch; string(nameof(typeof(val))) end
-        return ncodeunits(s) > 160 ? (first(s, 157) * "...") : s
+        return _format_fallback_cell(val)
     end
 end
 
@@ -100,15 +101,16 @@ end
 
 function _views_for_economy(obj)::Vector{_TableView}
     views = _TableView[]
-    ir = _safe_getprop(obj, :ir, obj)
+    ir = _eir_unwrap_ir(obj)
     blocks = _safe_getprop(obj, :blocks, ())
-    ename = string(_safe_getprop(obj, :name, _safe_getprop(ir, :name, nameof(typeof(obj)))))
+    ename = obj isa MEM.AbstractBlock ? string(MEM.block_name(obj)) :
+        string(_safe_getprop(obj, :name, _safe_getprop(ir, :name, nameof(typeof(obj)))))
     compiled_flag = _safe_getprop(obj, :compiled, nothing) !== nothing || (obj isa MEM.CompiledEconomy)
 
-    params_list = _safe_getprop(ir, :parameters, ())
-    vars_list = _safe_getprop(ir, :variables, ())
-    shocks_list = _safe_getprop(ir, :shocks, ())
-    eqs_list = _safe_getprop(ir, :equations, ())
+    params_list = collect_economy_parameters(obj)
+    vars_list = collect_economy_variables(obj)
+    shocks_list = collect_economy_shocks(obj)
+    eqs_list = collect_economy_equations(obj)
 
     push!(views, (
         name = "summary",
@@ -119,48 +121,45 @@ function _views_for_economy(obj)::Vector{_TableView}
                 string(nameof(typeof(obj))),
                 compiled_flag,
                 blocks isa Tuple || blocks isa AbstractVector ? length(blocks) : 0,
-                params_list isa AbstractVector || params_list isa Tuple ? length(params_list) : 0,
-                vars_list isa AbstractVector || vars_list isa Tuple ? length(vars_list) : 0,
-                shocks_list isa AbstractVector || shocks_list isa Tuple ? length(shocks_list) : 0,
-                eqs_list isa AbstractVector || eqs_list isa Tuple ? length(eqs_list) : 0,
+                length(params_list),
+                length(vars_list),
+                length(shocks_list),
+                length(eqs_list),
             ],
         ),
     ))
 
-    if (params_list isa AbstractVector || params_list isa Tuple) && !isempty(params_list)
-        p_names = String[string(_safe_getprop(p, :name, p)) for p in params_list]
-        p_vals = Any[_to_scalar_cell(_safe_getprop(p, :value, nothing)) for p in params_list]
-        p_derived = Bool[_safe_getprop(p, :derived_expr, nothing) !== nothing for p in params_list]
-        push!(views, (
-            name = "parameters",
-            columns = (name = p_names, value = p_vals, derived = p_derived),
-        ))
+    if !isempty(params_list)
+        p_names = String[string(p.name) for p in params_list]
+        p_vals = Any[_to_scalar_cell(p.value) for p in params_list]
+        p_derived = Bool[p.derived_expr !== nothing for p in params_list]
+        push!(views, (name = "parameters", columns = (name = p_names, value = p_vals, derived = p_derived)))
     end
 
-    if (vars_list isa AbstractVector || vars_list isa Tuple) && !isempty(vars_list)
-        v_names = String[string(_safe_getprop(v, :name, v)) for v in vars_list]
-        v_scale = String[string(_safe_getprop(v, :scale, :level)) for v in vars_list]
-        push!(views, (
-            name = "variables",
-            columns = (name = v_names, scale = v_scale),
-        ))
+    if !isempty(vars_list)
+        v_names = String[string(v.name) for v in vars_list]
+        v_scale = String[string(v.scale) for v in vars_list]
+        push!(views, (name = "variables", columns = (name = v_names, scale = v_scale)))
     end
 
-    if (shocks_list isa AbstractVector || shocks_list isa Tuple) && !isempty(shocks_list)
-        s_names = String[string(_safe_getprop(s, :name, s)) for s in shocks_list]
+    if !isempty(shocks_list)
+        push!(views, (name = "shocks", columns = (name = String[string(s.name) for s in shocks_list],)))
+    end
+
+    if !isempty(eqs_list)
         push!(views, (
-            name = "shocks",
-            columns = (name = s_names,),
+            name = "equations",
+            columns = (
+                label = String[string(eq.label) for eq in eqs_list],
+                equation = String[string(eq.lhs, " = ", eq.rhs) for eq in eqs_list],
+            ),
         ))
     end
 
     if (blocks isa Tuple || blocks isa AbstractVector) && !isempty(blocks)
         b_names = String[string(_safe_getprop(b, :name, _safe_getprop(_safe_getprop(b, :ir, nothing), :name, "block_$(i)"))) for (i, b) in enumerate(blocks)]
         b_types = String[string(nameof(typeof(b))) for b in blocks]
-        push!(views, (
-            name = "blocks",
-            columns = (block = b_names, type = b_types),
-        ))
+        push!(views, (name = "blocks", columns = (block = b_names, type = b_types)))
     end
 
     return views
@@ -191,41 +190,7 @@ function _views_for_steady_state(obj)::Vector{_TableView}
 end
 
 function _views_for_svar_id(obj)::Vector{_TableView}
-    views = _TableView[]
-    vnames_raw = _safe_getprop(obj, :varnames, nothing)
-    snames_raw = _safe_getprop(obj, :shock_names, nothing)
-    B0 = _safe_getprop(obj, :B0, _safe_getprop(obj, :B, _safe_getprop(obj, :Q, nothing)))
-    if B0 isa AbstractMatrix
-        nr, nc = size(B0)
-        rl = vnames_raw isa AbstractVector ? String[string(x) for x in vnames_raw] : String["v$(i)" for i in 1:nr]
-        cl = snames_raw isa AbstractVector ? String[string(x) for x in snames_raw] : String["s$(j)" for j in 1:nc]
-        push!(views, (
-            name = "impact_matrix",
-            columns = _matrix_to_long_table(B0, rl, cl; row_col = :variable, col_col = :shock, val_col = :value),
-        ))
-    end
-    irf_arr = _safe_getprop(obj, :irf, nothing)
-    if irf_arr isa AbstractArray && ndims(irf_arr) == 3
-        nh, nv, ns = size(irf_arr)
-        rl = vnames_raw isa AbstractVector ? String[string(x) for x in vnames_raw] : String["v$(i)" for i in 1:nv]
-        cl = snames_raw isa AbstractVector ? String[string(x) for x in snames_raw] : String["s$(j)" for j in 1:ns]
-        h_col = Int[]
-        v_col = String[]
-        s_col = String[]
-        val_col = Float64[]
-        for s in 1:ns, v in 1:nv, h in 1:nh
-            push!(h_col, h - 1)
-            push!(v_col, v <= length(rl) ? rl[v] : "v$(v)")
-            push!(s_col, s <= length(cl) ? cl[s] : "s$(s)")
-            push!(val_col, Float64(irf_arr[h, v, s]))
-        end
-        push!(views, (
-            name = "irf",
-            columns = (horizon = h_col, variable = v_col, shock = s_col, value = val_col),
-        ))
-    end
-    push!(views, (name = "summary", columns = _summary_kv_table(obj)))
-    return views
+    return _views_for_svar_id_full(obj)
 end
 
 function _views_for_io_result(obj)::Vector{_TableView}
@@ -575,49 +540,7 @@ function _views_for_kalman_smoother(obj)::Vector{_TableView}
 end
 
 function _views_for_generic_struct(obj)::Vector{_TableView}
-    views = _TableView[]
-    # 1-row hypothesis test table if statistic & pvalue are present
-    if hasproperty(obj, :statistic) && hasproperty(obj, :pvalue)
-        stat_v = _safe_getprop(obj, :statistic, nothing)
-        pval_v = _safe_getprop(obj, :pvalue, nothing)
-        if stat_v isa Real && pval_v isa Real
-            syms = Symbol[:test, :statistic, :pvalue]
-            vals = Any[[string(nameof(typeof(obj)))], [Float64(stat_v)], [Float64(pval_v)]]
-            for fn in fieldnames(typeof(obj))
-                (fn == :statistic || fn == :pvalue) && continue
-                fv = try getfield(obj, fn) catch; nothing end
-                if fv isa Union{Real,Bool,AbstractString,Symbol}
-                    push!(syms, fn)
-                    push!(vals, [_to_scalar_cell(fv)])
-                end
-            end
-            push!(views, (name = "test", columns = NamedTuple{Tuple(syms)}(Tuple(vals))))
-        end
-    end
-
-    # Collect matching-length 1D numeric vectors into a "series" view if at least 2 exist
-    vec_fields = Tuple{Symbol,AbstractVector}[]
-    for fn in fieldnames(typeof(obj))
-        fv = try getfield(obj, fn) catch; nothing end
-        if fv isa AbstractVector && !isempty(fv)
-            et = Base.nonmissingtype(eltype(fv))
-            if et <: Union{Real,AbstractString,Symbol,Dates.AbstractTime}
-                push!(vec_fields, (fn, fv))
-            end
-        end
-    end
-    if !isempty(vec_fields)
-        n0 = length(vec_fields[1][2])
-        matching = filter(p -> length(p[2]) == n0, vec_fields)
-        if length(matching) >= 2
-            syms = Symbol[p[1] for p in matching]
-            cols = Tuple(_sanitize_column_vec(p[2]) for p in matching)
-            push!(views, (name = "series", columns = NamedTuple{Tuple(syms)}(cols)))
-        end
-    end
-
-    push!(views, (name = "summary", columns = _summary_kv_table(obj)))
-    return views
+    return _views_for_generic_struct_full(obj)
 end
 
 function _is_extracted_table_vector(obj)::Bool
@@ -632,7 +555,7 @@ function _is_extracted_table_vector(obj)::Bool
     return true
 end
 
-function _all_tables_for(obj)::Vector{_TableView}
+function _all_tables_for(obj; conf_level::Union{Nothing,Real} = nothing)::Vector{_TableView}
     obj === nothing && return _TableView[]
 
     if _is_extracted_table_vector(obj)
@@ -656,9 +579,7 @@ function _all_tables_for(obj)::Vector{_TableView}
             cols = NamedTuple{cnames}(Tuple([_to_scalar_cell(getfield(obj, k))] for k in cnames))
             return _TableView[(name = "result", columns = cols)]
         end
-        ks = String[String(k) for k in keys(obj)]
-        vs = Any[_to_scalar_cell(getfield(obj, k)) for k in keys(obj)]
-        return _TableView[(name = "result", columns = (field = ks, value = vs))]
+        return _views_for_mixed_namedtuple(obj)
     end
 
     if obj isa AbstractVector{<:NamedTuple}
@@ -668,21 +589,7 @@ function _all_tables_for(obj)::Vector{_TableView}
     end
 
     if obj isa AbstractDict
-        isempty(obj) && return _TableView[]
-        ks = sort!(String[string(k) for k in keys(obj)])
-        # Build lookup by stringified key for deterministic ordering
-        str_map = Dict{String,Any}(string(k) => v for (k, v) in pairs(obj))
-        if all(k -> str_map[k] isa AbstractVector, ks)
-            n0 = length(str_map[ks[1]])
-            if all(k -> length(str_map[k]) == n0, ks) &&
-               all(k -> all(el -> el === nothing || el isa Missing || el isa Union{Number,Bool,AbstractString,Symbol}, str_map[k]), ks)
-                syms = Symbol[Symbol(k) for k in ks]
-                vecs = Tuple(_sanitize_column_vec(str_map[k]) for k in ks)
-                return _TableView[(name = "result", columns = NamedTuple{Tuple(syms)}(vecs))]
-            end
-        end
-        vs = Any[_to_scalar_cell(str_map[k]) for k in ks]
-        return _TableView[(name = "result", columns = (key = ks, value = vs))]
+        return _views_for_dict(obj)
     end
 
     if obj isa AbstractMatrix
@@ -722,12 +629,12 @@ function _all_tables_for(obj)::Vector{_TableView}
     end
 
     if Tables.istable(obj)
-        ct = Tables.columntable(obj)
+        ct = reconcile_table_confint(obj, Tables.columntable(obj), conf_level)
         return _TableView[(name = "result", columns = _sanitize_namedtuple_columns(ct))]
     end
 
     if obj isa MEM.Economy || obj isa MEM.CompiledEconomy || obj isa MEM.EconomyIR ||
-       obj isa MEM.BlockIR || obj isa MEM.AgentBlockIR
+       obj isa MEM.BlockIR || obj isa MEM.AgentBlockIR || obj isa MEM.AbstractBlock
         return _views_for_economy(obj)
     elseif obj isa MEM.AbstractSteadyState
         return _views_for_steady_state(obj)
@@ -749,14 +656,21 @@ function _all_tables_for(obj)::Vector{_TableView}
 end
 
 """
-    extract_tables(obj; view::Union{Nothing,String}=nothing) -> Vector{NamedTuple{(:name,:columns),Tuple{String,NamedTuple}}}
+    extract_tables(obj; view::Union{Nothing,String}=nothing, conf_level::Union{Nothing,Real}=nothing) -> Vector{NamedTuple{(:name,:columns),Tuple{String,NamedTuple}}}
 
 Extract one or more named columnar `NamedTuple` tables from any `MacroEconometricModels`
-object, `Tables.jl` table, dictionary, matrix, vector, or scalar directly into columnar vectors. When `view` is specified, returns only the matching view or throws
-`FrdcError("usage/unknown-view", ...; exit_code=2)`.
+object, `Tables.jl` table, dictionary, matrix, vector, or scalar directly into columnar
+vectors. When `view` is specified, returns only the matching view or throws
+`FrdcError("usage/unknown-view", ...; exit_code=2)`. When `conf_level` is provided (or
+defaulted to `0.95` on frequentist coefficient-table models), `ci_lower`/`ci_upper` are
+reconciled to match that confidence level.
 """
-function extract_tables(obj; view::Union{Nothing,AbstractString} = nothing)::Vector{_TableView}
-    all_views = _all_tables_for(obj)
+function extract_tables(
+    obj;
+    view::Union{Nothing,AbstractString} = nothing,
+    conf_level::Union{Nothing,Real} = nothing,
+)::Vector{_TableView}
+    all_views = _all_tables_for(obj; conf_level = conf_level)
     view === nothing && return all_views
     v_str = strip(String(view))
     isempty(v_str) && return all_views

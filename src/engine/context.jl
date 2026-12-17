@@ -35,6 +35,20 @@ function _default_agent_id(env::AbstractDict)::String
     return isempty(s) ? "default" : _sanitize_agent_id(s)
 end
 
+function _safe_pwd()::String
+    try
+        return pwd()
+    catch
+        if Sys.iswindows()
+            try
+                return homedir()
+            catch
+            end
+        end
+        return "/"
+    end
+end
+
 """
     ExecutionContext
 
@@ -72,7 +86,7 @@ function ExecutionContext(;
     stderr_io::IOBuffer = IOBuffer(),
     seed::Integer = UInt64(42),
     rng::Union{Nothing,Random.Xoshiro} = nothing,
-    cwd::AbstractString = pwd(),
+    cwd::AbstractString = _safe_pwd(),
     data_root::Union{Nothing,AbstractString} = get(ENV, "FRDC_DATA_ROOT", nothing),
     env::AbstractDict{<:AbstractString,<:AbstractString} = ENV,
     cancel::CancellationToken = CancellationToken(),

@@ -10,6 +10,32 @@ import MacroEconometricModels as MEM
 
 const _DSL_DIST = Friedman._DIST_MOD
 
+function _w2_apply_rfc6902(params::Dict{String,Any}, patch::AbstractVector)::Dict{String,Any}
+    doc = Dict{String,Any}("params" => deepcopy(params))
+    for op_d in patch
+        op = String(op_d["op"])
+        raw_path = String(op_d["path"])
+        @test startswith(raw_path, "/params/")
+        segs = String[replace(replace(String(s), "~1" => "/"), "~0" => "~") for s in split(raw_path, "/")[2:end]]
+        cur = doc
+        for seg in segs[1:(end - 1)]
+            @test haskey(cur, seg)
+            cur = cur[seg]
+        end
+        leaf = segs[end]
+        if op == "remove"
+            @test haskey(cur, leaf)
+            delete!(cur, leaf)
+        elseif op == "add"
+            cur[leaf] = deepcopy(op_d["value"])
+        elseif op == "replace"
+            @test haskey(cur, leaf)
+            cur[leaf] = deepcopy(op_d["value"])
+        end
+    end
+    return doc["params"]::Dict{String,Any}
+end
+
 @testset "Structural DSL Sandbox, Builders, Presets & CompiledCache Contracts" begin
     @testset "DSL Sandbox — declarative features & compiled cache" begin
         # vcat, hcat, typed arrays, NamedTuples, comprehensions, chained comparisons, &&, string interpolation, broadcast
@@ -337,5 +363,197 @@ const _DSL_DIST = Friedman._DIST_MOD
         es_i2 = Friedman.build_preset("sims_2003"; info = "full")
         es_i3 = Friedman.build_preset("sims_2003"; info = Dict{String,Any}("type" => "shannon", "capacity" => 1.5))
         @test es_i1 isa MEM.Economy && es_i2 isa MEM.Economy && es_i3 isa MEM.Economy
+    end
+
+    @testset "BUG-A3 — Block-aware Economy & Block IR inspection across families & Unicode" begin
+        mktempdir() do dir
+            ctx = Friedman.ExecutionContext(; cwd = dir, data_root = dir)
+            family_cases = (
+                ("woodford_2003", Dict{String,Any}(), true),
+                ("smets_wouters_2007", Dict{String,Any}(), true),
+                ("huggett", Dict{String,Any}("n_a" => 10), false),
+                ("blanchard_olg", Dict{String,Any}(), true),
+                ("caldara_ez_rbc", Dict{String,Any}(), true),
+                ("dmp_shimer_2005", Dict{String,Any}(), true),
+                ("sims_2003", Dict{String,Any}(), true),
+                ("mankiw_reis_2002", Dict{String,Any}(), true),
+                ("arellano_2008", Dict{String,Any}("n_b" => 10, "n_y" => 5), false),
+                ("cobb_douglas_firm_block", Dict{String,Any}(), true),
+                ("nash_wage_block", Dict{String,Any}(), true),
+            )
+            for (pname, ovs, has_eq_block) in family_cases
+                fname = "$(pname).jld2"
+                p_args = isempty(ovs) ? Dict{String,Any}("name" => pname) : Dict{String,Any}("name" => pname, "overrides" => ovs)
+                env_p = Friedman.execute_op("structural.preset", p_args, ctx; save = fname)
+                @test env_p.status == "ok"
+
+                env_sum = Friedman.execute_op("handle.show", Dict{String,Any}("handle" => fname, "view" => "summary"), ctx)
+                @test env_sum.status == "ok"
+                s_cols = env_sum.tables[1].columns
+                n_p_idx = findfirst(==("n_parameters"), s_cols.field)
+                n_v_idx = findfirst(==("n_variables"), s_cols.field)
+                n_e_idx = findfirst(==("n_equations"), s_cols.field)
+                @test n_p_idx !== nothing && Int(s_cols.value[n_p_idx]) > 0
+
+                env_par = Friedman.execute_op("handle.show", Dict{String,Any}("handle" => fname, "view" => "parameters"), ctx)
+                @test env_par.status == "ok"
+                @test length(env_par.tables[1].columns.name) == Int(s_cols.value[n_p_idx])
+
+                if has_eq_block
+                    @test Int(s_cols.value[n_v_idx]) > 0
+                    @test Int(s_cols.value[n_e_idx]) > 0
+                    @test Friedman.execute_op("handle.show", Dict{String,Any}("handle" => fname, "view" => "variables"), ctx).status == "ok"
+                    env_eq = Friedman.execute_op("handle.show", Dict{String,Any}("handle" => fname, "view" => "equations"), ctx)
+                    @test env_eq.status == "ok" && length(env_eq.tables[1].columns.label) == Int(s_cols.value[n_e_idx])
+                end
+            end
+
+            # Derived parameter flag and free-parameter filtering on blanchard_olg
+            e_bl = Friedman.build_preset("blanchard_olg")
+            bl_pars = Friedman.collect_economy_parameters(e_bl)
+            @test any(p -> p.name === :lam_olg && p.derived_expr !== nothing, bl_pars)
+            bl_free = Friedman.collect_free_economy_param_names(e_bl)
+            @test !isempty(bl_free) && !(:lam_olg in bl_free) && (:alpha in bl_free)
+
+            # Block-aware varnames helper on Economy
+            e_wf = Friedman.build_preset("woodford_2003")
+            @test Friedman._ss_solution_varnames(e_wf, 3) == String["x", "p", "y"]
+
+            # Mode B Unicode @model preserves Unicode parameter names (α, β, ρ)
+            unicode_dsl = """
+            @model UnicodeIRCheck begin
+                @parameters begin
+                    α = 0.36
+                    β = 0.99
+                    ρ = 0.85
+                end
+                @variables y, a
+                @shocks ε
+                @equations begin
+                    :prod => y[t] = α * a[t] + β * y[t - 1]
+                    :ar1  => a[t] = ρ * a[t - 1] + ε[t]
+                end
+                @steady_state begin
+                    y = 0.0
+                    a = 0.0
+                end
+            end
+            """
+            @test Friedman.execute_op("structural.build", Dict{String,Any}("code" => unicode_dsl), ctx; save = "uni.jld2").status == "ok"
+            env_up = Friedman.execute_op("handle.show", Dict{String,Any}("handle" => "uni.jld2", "view" => "parameters"), ctx)
+            @test env_up.status == "ok"
+            @test Set(env_up.tables[1].columns.name) == Set(["α", "β", "ρ"])
+            env_us = Friedman.execute_op("handle.show", Dict{String,Any}("handle" => "uni.jld2", "view" => "summary"), ctx)
+            sc = env_us.tables[1].columns
+            @test Int(sc.value[findfirst(==("n_parameters"), sc.field)]) == 3
+            @test Int(sc.value[findfirst(==("n_variables"), sc.field)]) == 2
+            @test Int(sc.value[findfirst(==("n_shocks"), sc.field)]) == 1
+            @test Int(sc.value[findfirst(==("n_equations"), sc.field)]) == 2
+        end
+    end
+
+    @testset "BUG-A4 — Automated RFC 6902 apply-and-retry self-healing across validators" begin
+        mktempdir() do dir
+            ctx = Friedman.ExecutionContext(; cwd = dir, data_root = dir)
+            @test Friedman.execute_op("structural.preset", Dict{String,Any}("name" => "blanchard_olg"), ctx; save = "bl.jld2").status == "ok"
+
+            # 1. Preset name typo -> patch -> retry succeeds
+            p_bad_name = Dict{String,Any}("name" => "hugget", "overrides" => Dict{String,Any}("n_a" => 10))
+            env_bn = Friedman.execute_op("structural.preset", p_bad_name, ctx)
+            @test env_bn.status == "error" && env_bn.error.code == "usage/unknown-preset" && env_bn.error.retryable === true
+            @test env_bn.error.suggested_patch == Dict{String,Any}[Dict{String,Any}("op" => "replace", "path" => "/params/name", "value" => "huggett")]
+            @test Friedman.execute_op("structural.preset", _w2_apply_rfc6902(p_bad_name, env_bn.error.suggested_patch), ctx).status == "ok"
+
+            # 2. Preset override kwarg typo -> 2-op remove+add -> retry succeeds preserving value
+            p_bad_ov = Dict{String,Any}("name" => "sims_2003", "overrides" => Dict{String,Any}("capcity" => 0.75))
+            env_bo = Friedman.execute_op("structural.preset", p_bad_ov, ctx)
+            @test env_bo.status == "error" && env_bo.error.code == "usage/invalid-preset-override" && env_bo.error.retryable === true
+            @test length(env_bo.error.suggested_patch) == 2
+            p_fix_ov = _w2_apply_rfc6902(p_bad_ov, env_bo.error.suggested_patch)
+            @test p_fix_ov["overrides"] == Dict{String,Any}("capacity" => 0.75)
+            @test Friedman.execute_op("structural.preset", p_fix_ov, ctx).status == "ok"
+
+            # 3. Solver name typo -> patch -> retry succeeds
+            p_bad_slv = Dict{String,Any}("handle" => "bl.jld2", "solver" => "perturbaton")
+            env_bs = Friedman.execute_op("structural.solve", p_bad_slv, ctx)
+            @test env_bs.status == "error" && env_bs.error.code == "usage/unknown-solver" && env_bs.error.retryable === true
+            @test Friedman.execute_op("structural.solve", _w2_apply_rfc6902(p_bad_slv, env_bs.error.suggested_patch), ctx).status == "ok"
+
+            # 4. Solver option typo -> 2-op remove+add -> retry succeeds preserving value
+            p_bad_sopt = Dict{String,Any}("handle" => "bl.jld2", "solver" => "perturbation", "solver_opts" => Dict{String,Any}("ordr" => 1))
+            env_bso = Friedman.execute_op("structural.solve", p_bad_sopt, ctx)
+            @test env_bso.status == "error" && env_bso.error.code == "usage/invalid-solver-option" && env_bso.error.retryable === true
+            @test length(env_bso.error.suggested_patch) == 2
+            p_fix_sopt = _w2_apply_rfc6902(p_bad_sopt, env_bso.error.suggested_patch)
+            @test p_fix_sopt["solver_opts"] == Dict{String,Any}("order" => 1)
+            @test Friedman.execute_op("structural.solve", p_fix_sopt, ctx).status == "ok"
+
+            # 5. Information type typo -> patch -> retry succeeds
+            p_bad_inf = Dict{String,Any}("action" => "attach", "handle" => "bl.jld2", "info" => Dict{String,Any}("type" => "shanon", "capacity" => 1.5))
+            env_bi = Friedman.execute_op("structural.information", p_bad_inf, ctx)
+            @test env_bi.status == "error" && env_bi.error.code == "usage/invalid-info-type" && env_bi.error.retryable === true
+            @test Friedman.execute_op("structural.information", _w2_apply_rfc6902(p_bad_inf, env_bi.error.suggested_patch), ctx).status == "ok"
+
+            # 6. Estimator option traps & typos (hmc, nuts, smc, dsge_var, smm weighting, unknown estimator)
+            est_cases = (
+                ("hmc", Dict{String,Any}("n_warmup" => 10, "n_draws" => 20), MEM.HMC),
+                ("nuts", Dict{String,Any}("n_warmup" => 12, "n_draws" => 24), MEM.NUTS),
+                ("smc", Dict{String,Any}("n_particles" => 64), MEM.SMC),
+                ("dsge_var", Dict{String,Any}("p" => 2, "n_smc" => 32), MEM.DSGEVAR),
+                ("smm", Dict{String,Any}("weighting" => "optiml"), MEM.SMM),
+                ("rwm", Dict{String,Any}("n_draws" => 10, "burnin" => 4), MEM.RWMH),
+            )
+            for (ename, eopts, expected_T) in est_cases
+                raw_p = Dict{String,Any}("estimator" => ename, "estimator_opts" => eopts)
+                err = try Friedman.build_estimator(raw_p["estimator"], raw_p["estimator_opts"]); nothing catch e; e end
+                @test err isa Friedman.FrdcError && err.retryable === true && err.suggested_patch !== nothing
+                fixed = _w2_apply_rfc6902(raw_p, err.suggested_patch)
+                @test Friedman.build_estimator(fixed["estimator"], fixed["estimator_opts"]) isa expected_T
+            end
+
+            # 7. Filter name typo & filter option typo -> patch -> retry succeeds
+            for (fname, fopts, expected_T) in (
+                ("inversin", Dict{String,Any}("max_iter" => 20), MEM.InversionFilter),
+                ("tpf", Dict{String,Any}("n_particle" => 32), MEM.TemperedParticleFilter),
+            )
+                raw_p = Dict{String,Any}("filter" => fname, "filter_opts" => fopts)
+                err = try Friedman.build_nonlinear_filter(raw_p["filter"], raw_p["filter_opts"]); nothing catch e; e end
+                @test err isa Friedman.FrdcError && err.retryable === true && err.suggested_patch !== nothing
+                fixed = _w2_apply_rfc6902(raw_p, err.suggested_patch)
+                @test Friedman.build_nonlinear_filter(fixed["filter"], fixed["filter_opts"]) isa expected_T
+            end
+
+            # 8. ConvergenceError op-aware RFC 6902 patches (#398)
+            fe_conv = Friedman.map_exception(MEM.ConvergenceError("no conv"; iters = 50, max_iter = 50, residual = 1e-2, tol = 1e-8); op = "structural.solve")
+            @test fe_conv.retryable === true
+            @test fe_conv.suggested_patch == Dict{String,Any}[Dict{String,Any}("op" => "add", "path" => "/params/solver_opts/max_iter", "value" => 2000)]
+            fe_conv_logit = Friedman.map_exception(MEM.ConvergenceError("no conv"; iters = 50, max_iter = 50, residual = 1e-2, tol = 1e-8); op = "estimate.regression.logit")
+            @test fe_conv_logit.suggested_patch == Dict{String,Any}[Dict{String,Any}("op" => "add", "path" => "/params/max_iter", "value" => 2000)]
+            fe_conv_none = Friedman.map_exception(MEM.ConvergenceError("no conv"; iters = 50, max_iter = 50, residual = 1e-2, tol = 1e-8); op = "test.johansen")
+            @test fe_conv_none.suggested_patch === nothing
+        end
+    end
+
+    @testset "DOC-B5 — :handle_or_json coercion & schema for inline dict priors/observe" begin
+        for op_id in ("structural.estimate", "structural.likelihood")
+            spec = Friedman.get_op(op_id)
+            js = Friedman.op_json_schema(spec)
+            @test js["properties"]["priors"]["type"] == ["string", "object"]
+            @test js["properties"]["observe"]["type"] == ["string", "object"]
+        end
+        est_spec = Friedman.get_op("structural.estimate")
+        c_dict = Friedman.coerce_and_validate_params(est_spec, Dict{String,Any}(
+            "economy" => "e.jld2",
+            "observe" => Dict{String,Any}("observables" => ["C"]),
+            "priors" => Dict{String,Any}("rho_z" => Dict{String,Any}("dist" => "BetaMS", "mean" => 0.9, "std" => 0.05)),
+        ))
+        @test c_dict[:observe] isa Dict{String,Any} && c_dict[:priors] isa Dict{String,Any}
+        c_str = Friedman.coerce_and_validate_params(est_spec, Dict{String,Any}(
+            "economy" => "e.jld2", "observe" => "C", "priors" => "p.jld2",
+        ))
+        @test c_str[:observe] == "C" && c_str[:priors] == "p.jld2"
+        @test_throws Friedman.FrdcError Friedman.coerce_and_validate_params(est_spec, Dict{String,Any}(
+            "economy" => "e.jld2", "priors" => 42,
+        ))
     end
 end

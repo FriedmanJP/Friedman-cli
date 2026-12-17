@@ -583,7 +583,7 @@ function _emit_llms_txt(build_dir::String)::Nothing
     println(io)
     println(
         io,
-        "> Agent-native econometric and structural macroeconomics CLI/MCP runtime (v2.0.0) over MacroEconometricModels.jl (v2.1.3): " *
+        "> Agent-native econometric and structural macroeconomics CLI/MCP runtime (v2.0.1) over MacroEconometricModels.jl (v2.1.3): " *
         "403 operations across 11 pillars + control, pure JLD2 v2 handles, zero-eval structural DSL, single-shot parallel DAGs, " *
         "homotopy parameter sweeps, durable async jobs, and C99 Overwatch/MCP proxy.",
     )

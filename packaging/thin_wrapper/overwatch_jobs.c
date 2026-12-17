@@ -1496,6 +1496,16 @@ static int cmp_job_ptr_desc(const void *a, const void *b) {
     return strcmp(jb->job_id, ja->job_id);
 }
 
+static int jobs_parse_strict_state(const char *s, ow_ajob_state_t *out) {
+    if (!s || !out) return 0;
+    if (strcmp(s, "queued") == 0) { *out = OW_AJOB_QUEUED; return 1; }
+    if (strcmp(s, "running") == 0) { *out = OW_AJOB_RUNNING; return 1; }
+    if (strcmp(s, "succeeded") == 0) { *out = OW_AJOB_SUCCEEDED; return 1; }
+    if (strcmp(s, "failed") == 0) { *out = OW_AJOB_FAILED; return 1; }
+    if (strcmp(s, "cancelled") == 0) { *out = OW_AJOB_CANCELLED; return 1; }
+    return 0;
+}
+
 yyjson_mut_doc *ow_jobs_build_list_doc(
     ow_job_mgr_t *mgr,
     const char *status_filter,
@@ -1513,7 +1523,19 @@ yyjson_mut_doc *ow_jobs_build_list_doc(
     int filter_state_valid = 0;
     ow_ajob_state_t filter_st = OW_AJOB_QUEUED;
     if (status_filter && status_filter[0] != '\0') {
-        filter_state_valid = jobs_parse_state(status_filter, &filter_st);
+        filter_state_valid = jobs_parse_strict_state(status_filter, &filter_st);
+        if (!filter_state_valid) {
+            char msg[192];
+            snprintf(msg, sizeof(msg),
+                     "Invalid job status '%.64s'; expected one of: queued, running, succeeded, failed, cancelled.",
+                     status_filter);
+            yyjson_mut_obj_add_bool(doc, root, "ok", false);
+            yyjson_mut_obj_add_str(doc, root, "error_code", "usage/invalid-choice");
+            yyjson_mut_obj_add_int(doc, root, "exit_code", 2);
+            yyjson_mut_obj_add_bool(doc, root, "retryable", true);
+            yyjson_mut_obj_add_strcpy(doc, root, "message", msg);
+            return doc;
+        }
     }
 
     ow_async_job_t **matches = (ow_async_job_t **)malloc(

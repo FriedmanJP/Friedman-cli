@@ -63,7 +63,8 @@ end
 
 function _jsd_build_wrapper(repo_root::String, out_dir::String)
     script = joinpath(repo_root, "tools", "build_thin_wrapper.jl")
-    cmd = `$(Base.julia_cmd()) --startup-file=no --project=$(repo_root) $(script) --output-dir $(out_dir) --strict`
+    jl_exe = Base.julia_cmd().exec[1]
+    cmd = `$(jl_exe) --startup-file=no --project=$(repo_root) $(script) --output-dir $(out_dir) --strict`
     out_buf, err_buf = IOBuffer(), IOBuffer()
     proc = run(pipeline(ignorestatus(cmd); stdin = devnull, stdout = out_buf, stderr = err_buf))
     return (exit_code = Int(proc.exitcode), termsignal = Int(proc.termsignal), stdout = String(take!(out_buf)), stderr = String(take!(err_buf)))
@@ -386,7 +387,8 @@ end
         b2 = Friedman.distributed_loaded()
         println(b0, ",", b1, ",", b2, ",", r1.mode, ",", r2.mode)
         """
-        probe_out = strip(read(`$(Base.julia_cmd()) --startup-file=no --project=$(repo_root) -e $(probe_expr)`, String))
+        jl_exe = Base.julia_cmd().exec[1]
+        probe_out = strip(read(`$(jl_exe) --startup-file=no --project=$(repo_root) -e $(probe_expr)`, String))
         @test probe_out == "false,false,false,threads,threads"
 
         ctx_def = Friedman.ExecutionContext(; request_id = "jsd-dist", seed = UInt64(9401))

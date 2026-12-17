@@ -56,8 +56,17 @@ function _cached_model_info(dest::String, fp::String)::Dict{String,Any}
         return nothing
     end
     cached !== nothing && return cached
-    info = _with_jld2_io() do
-        MEM.model_info(dest)
+    info = try
+        _with_jld2_io() do
+            MEM.model_info(dest)
+        end
+    catch ex
+        if ex isa MEM.SerializationError
+            sp_info = _try_inspect_spill_jld2(dest)
+            sp_info !== nothing ? sp_info : rethrow()
+        else
+            rethrow()
+        end
     end
     info_dict = info isa Dict{String,Any} ? info : Dict{String,Any}(string(k) => v for (k, v) in info)
     lock(_STAT_INFO_CACHE) do st
@@ -145,13 +154,13 @@ end
 function _serial_exclusion_hint(tname::String)::String
     if tname in ("CompiledEconomy", "TapeKernel", "PackedKernel", "TapeOp",
                  "StructuralSparsity", "ParameterPartition")
-        return "Persist the parent Economy or EconomyIR instead; CompiledEconomy is rebuilt automatically on load."
+        return "Persist the parent Economy or EconomyIR instead; CompiledEconomy is rebuilt automatically on load. Omit --save or export tabular outputs via data.export."
     elseif tname in ("LeontiefModel", "GhoshModel")
-        return "Persist the underlying IOData handle instead and recompute Leontief/Ghosh matrices on load."
+        return "Persist the underlying IOData handle instead and recompute Leontief/Ghosh matrices on load. Omit --save or export tabular outputs via data.export."
     elseif tname == "PlotOutput"
         return "Export PlotOutput using export_plot / save_plot (.svg, .png, .pdf, .html) rather than saving to .jld2."
     elseif tname == "PartitionedLikelihood"
-        return "Persist the parent EstimationProblem instead; PartitionedLikelihood holds runtime closures."
+        return "Persist the parent EstimationProblem instead; PartitionedLikelihood holds runtime closures. Omit --save or export tabular outputs via data.export."
     elseif tname in ("StickyInfo", "DispersedInfo", "HMC", "NUTS",
                      "InversionFilter", "QuadraticKalmanFilter",
                      "CubicKalmanFilter", "TemperedParticleFilter")
@@ -159,9 +168,9 @@ function _serial_exclusion_hint(tname::String)::String
     elseif tname in ("TwoStateEmployment", "MarkovTransition", "ArellanoCost",
                      "QuadraticCost", "ProportionalCost", "CallableDefaultCost",
                      "RiskNeutralLender", "RiskAverseLender")
-        return "Persist the parent Economy, EndogenousMarkovHAAgentBlock, or EndogenousPricingBlock handle instead."
+        return "Persist the parent Economy, EndogenousMarkovHAAgentBlock, or EndogenousPricingBlock handle instead. Omit --save or export tabular outputs via data.export."
     end
-    return "Save a serializable MacroEconometricModels data, model, or result container."
+    return "Omit --save to consume inline Envelope v2 tables directly, or export tables from a serializable handle via data.export."
 end
 
 function _check_serializable(obj)::Nothing
@@ -597,6 +606,7 @@ function load_handle(
             _sniff_jld2(dest)
             fp = _stat_fingerprint(dest)
             info = _read_model_info_safe(dest, fp, href.raw)
+            get(info, "spill", false) === true && return _load_spill_jld2_views(dest, href)
             digest = _validate_load_header(info, dest, href)
             if cache !== nothing && verify_integrity && !isempty(digest)
                 return _LoadPlan(fp, digest)
@@ -636,6 +646,7 @@ function load_handle(
     return _with_file_read_lock(dest) do
         _sniff_jld2(dest)
         info = _read_model_info_safe(dest, _stat_fingerprint(dest), href.raw)
+        get(info, "spill", false) === true && return _load_spill_jld2_views(dest, href)
         _validate_load_header(info, dest, href)
         return _load_jld2_locked(dest, href, verify_integrity)
     end
@@ -666,6 +677,7 @@ function inspect_handle(
         inf = _read_model_info_safe(dest, _stat_fingerprint(dest), href.raw)
         return (inf, Int(filesize(dest)), _file_sha256(dest))
     end
+    get(info, "spill", false) === true && return _format_spill_inspect_info(info, dest, href, fbytes, fsha)
 
     is_bundle = get(info, "bundle", false) === true
     if href.key !== nothing
@@ -741,6 +753,8 @@ function list_handle_keys(
             return _with_jld2_io(() -> MEM.list_bundle_keys(dest))
         catch ex
             if ex isa MEM.SerializationError
+                sp_keys = _try_list_spill_keys(dest)
+                sp_keys !== nothing && return sp_keys
                 msg = hasproperty(ex, :msg) ? string(getproperty(ex, :msg)) : sprint(showerror, ex)
                 if occursin("not a bundle", lowercase(msg))
                     throw(FrdcError(

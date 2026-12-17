@@ -111,14 +111,30 @@ end
             _tstf_ok("test.stationarity-summary", Dict{String,Any}("handle" => "v1.jld2"), ctx)
             _tstf_err("test.adf", Dict{String,Any}("data" => "y_st.jld2", "lags" => "bogus"), ctx, "usage/invalid-choice")
 
-            _tstf_ok("test.engle-granger", Dict{String,Any}("data" => "coint2.jld2", "lags" => "1"), ctx)
-            _tstf_ok("test.phillips-ouliaris", Dict{String,Any}("data" => "coint2.jld2", "bandwidth" => "nw"), ctx)
+            _tstf_ok("test.engle-granger", Dict{String,Any}("data" => "coint2.jld2", "depvar" => "y", "lags" => "1"), ctx)
+            _tstf_ok("test.phillips-ouliaris", Dict{String,Any}("data" => "coint2.jld2", "depvar" => "y", "bandwidth" => "nw"), ctx)
+            _tstf_err("test.engle-granger", Dict{String,Any}("data" => "coint2.jld2", "lags" => "1"), ctx, "usage/missing-required")
+            _tstf_err("test.phillips-ouliaris", Dict{String,Any}("data" => "coint2.jld2"), ctx, "usage/missing-required")
             _tstf_ok("test.gregory-hansen", Dict{String,Any}("data" => "coint2.jld2", "lags" => "1"), ctx)
             _tstf_ok("test.bounds", Dict{String,Any}("handle" => "ardl_m.jld2"), ctx)
             _tstf_ok("test.bounds", Dict{String,Any}("handle" => "nardl_m.jld2"), ctx)
 
             _tstf_ok("test.andrews", Dict{String,Any}("data" => "reg3.jld2", "depvar" => "y", "indepvars" => ["x"]), ctx)
+            _tstf_err("test.andrews", Dict{String,Any}("data" => "reg3.jld2"), ctx, "usage/missing-required")
             _tstf_ok("test.bai-perron", Dict{String,Any}("data" => "reg3.jld2", "depvar" => "y", "indepvars" => ["x"], "max_breaks" => 2), ctx)
+            _tstf_err("test.bai-perron", Dict{String,Any}("data" => "reg3.jld2"), ctx, "usage/missing-required")
+
+            # Univariate test.*.col emits auto-selection warning when --col omitted on multi-column data
+            env_adf_warn = _tstf_ok("test.adf", Dict{String,Any}("data" => "reg3.jld2", "lags" => "1"), ctx)
+            @test !isempty(env_adf_warn.warnings) && any(w -> occursin("y", w), env_adf_warn.warnings)
+            env_kpss_warn = _tstf_ok("test.kpss", Dict{String,Any}("data" => "reg3.jld2"), ctx)
+            @test !isempty(env_kpss_warn.warnings) && any(w -> occursin("y", w), env_kpss_warn.warnings)
+            env_vr_warn = _tstf_ok("test.variance-ratio", Dict{String,Any}("data" => "reg3.jld2", "periods" => [2, 4]), ctx)
+            @test !isempty(env_vr_warn.warnings)
+            env_adf_1col = _tstf_ok("test.adf", Dict{String,Any}("data" => "y_st.jld2", "lags" => "1"), ctx)
+            @test isempty(env_adf_1col.warnings)
+            env_adf_exp = _tstf_ok("test.adf", Dict{String,Any}("data" => "reg3.jld2", "col" => "x", "lags" => "1"), ctx)
+            @test isempty(env_adf_exp.warnings)
             _tstf_ok("test.chow", Dict{String,Any}("handle" => "reg_ols.jld2", "breaks" => [40]), ctx)
             _tstf_err("test.chow", Dict{String,Any}("handle" => "reg_ols.jld2", "breaks" => Int[]), ctx, "usage/missing-required")
             _tstf_ok("test.nyblom", Dict{String,Any}("handle" => "garch_m.jld2"), ctx)
@@ -147,6 +163,29 @@ end
                 _tstf_ok(op, merge(Dict{String,Any}("data" => ":grunfeld", "col" => "invest"), extra), ctx)
             end
 
+            # Unbalanced panel time_id alignment & <3 overlap guard
+            unbal_csv = joinpath(dir, "unbal_panel.csv")
+            open(unbal_csv, "w") do io
+                println(io, "id,year,val")
+                for yr in 1981:1995; println(io, "1,$(yr),$(Float64(yr) + 0.1)"); end
+                for yr in 1986:2000; println(io, "2,$(yr),$(Float64(yr) + 0.2)"); end
+                for yr in 1984:1998; println(io, "3,$(yr),$(Float64(yr) + 0.3)"); end
+            end
+            pd_unbal = Friedman.load_panel_input(unbal_csv; ctx = ctx, id_col = "id", time_col = "year")
+            aligned_X = Friedman._tp_panel_col_matrix(pd_unbal, "val")
+            @test size(aligned_X) == (10, 3)
+            @test aligned_X[1, :] ≈ [1986.1, 1986.2, 1986.3]
+            @test aligned_X[end, :] ≈ [1995.1, 1995.2, 1995.3]
+
+            disjoint_csv = joinpath(dir, "disjoint_panel.csv")
+            open(disjoint_csv, "w") do io
+                println(io, "id,year,val")
+                for yr in 1981:1990; println(io, "1,$(yr),$(Float64(yr))"); end
+                for yr in 2006:2015; println(io, "2,$(yr),$(Float64(yr))"); end
+            end
+            _tstf_err("test.llc", Dict{String,Any}("data" => disjoint_csv, "id_col" => "id", "time_col" => "year", "col" => "val"), ctx, "data/validation")
+            _tstf_err("test.ips", Dict{String,Any}("data" => disjoint_csv, "id_col" => "id", "time_col" => "year", "col" => "val"), ctx, "data/validation")
+
             # Panel cointegration, causality & negative weights
             _tstf_ok("test.pedroni", Dict{String,Any}("data" => ":grunfeld", "depvar" => "invest", "indepvars" => ["value"]), ctx)
             _tstf_ok("test.kao", Dict{String,Any}("data" => ":grunfeld", "depvar" => "invest", "indepvars" => ["value"]), ctx)
@@ -168,8 +207,11 @@ end
             _tstf_ok("test.lr", Dict{String,Any}("handle1" => "reg_res.jld2", "handle2" => "reg_ols.jld2"), ctx)
             _tstf_ok("test.lm", Dict{String,Any}("handle1" => "v1.jld2", "handle2" => "v2.jld2"), ctx)
             _tstf_ok("test.arellano-bond-ar", Dict{String,Any}("handle" => "p_ab.jld2", "order" => 1), ctx)
-            _tstf_ok("test.granger", Dict{String,Any}("handle" => "v1.jld2", "cause" => [1], "effect" => 2), ctx)
-            _tstf_err("test.granger", Dict{String,Any}("handle" => "v1.jld2", "cause" => Int[], "effect" => 2), ctx, "usage/missing-required")
+            _tstf_ok("test.granger", Dict{String,Any}("handle" => "v1.jld2", "cause" => ["1"], "effect" => "2"), ctx)
+            _tstf_ok("test.granger", Dict{String,Any}("handle" => "v1.jld2", "cause" => ["y1"], "effect" => "y2"), ctx)
+            _tstf_ok("test.granger", Dict{String,Any}("handle" => "vecm_m.jld2", "cause" => ["LRM"], "effect" => "LRY"), ctx)
+            _tstf_err("test.granger", Dict{String,Any}("handle" => "v1.jld2", "cause" => String[], "effect" => "2"), ctx, "usage/missing-required")
+            _tstf_err("test.granger", Dict{String,Any}("handle" => "v1.jld2", "cause" => ["no_such"], "effect" => "y2"), ctx, "data/missing-column")
             _tstf_ok("test.reset", Dict{String,Any}("handle" => "reg_ols.jld2"), ctx)
             _tstf_ok("test.sargan", Dict{String,Any}("handle" => "iv_m.jld2"), ctx)
             _tstf_ok("test.sargan", Dict{String,Any}("handle" => "lpiv_over.jld2", "horizon" => 1), ctx)
@@ -218,13 +260,21 @@ end
                 _tstf_ok(op, Dict{String,Any}("handle" => "reg_ols.jld2"), ctx)
             end
             _tstf_ok("test.breusch-pagan", Dict{String,Any}("data" => "reg3.jld2", "resid_col" => "y", "indepvars" => ["x"]), ctx)
+            for op in ("test.breusch-godfrey", "test.breusch-pagan", "test.white")
+                _tstf_err(op, Dict{String,Any}("data" => "reg3.jld2"), ctx, "usage/missing-required")
+            end
             _tstf_err("test.white", Dict{String,Any}(), ctx, "usage/missing-required")
 
             # Linearity & Forecast evaluation tests (6 ops)
             _tstf_ok("test.hansen-linearity", Dict{String,Any}("data" => "reg3.jld2", "depvar" => "y", "indepvars" => ["x"], "threshold_var" => "q", "n_boot" => 15), ctx)
+            _tstf_err("test.hansen-linearity", Dict{String,Any}("data" => "reg3.jld2", "threshold_var" => "q", "n_boot" => 15), ctx, "usage/missing-required")
             _tstf_ok("test.star-linearity", Dict{String,Any}("data" => "reg3.jld2", "col" => "y", "ar_order" => 1, "transition_var" => "x"), ctx)
             _tstf_ok("test.diebold-mariano", Dict{String,Any}("data" => "fc3.jld2", "actual" => "act", "fc1" => "f1", "fc2" => "f2"), ctx)
+            _tstf_err("test.diebold-mariano", Dict{String,Any}("data" => "fc3.jld2", "actual" => "act", "fc1" => "f1"), ctx, "usage/missing-required")
+            _tstf_err("test.diebold-mariano", Dict{String,Any}("data" => "fc3.jld2"), ctx, "usage/missing-required")
             _tstf_ok("test.clark-west", Dict{String,Any}("data" => "fc3.jld2", "col1" => "f1", "col2" => "f2"), ctx)
+            _tstf_err("test.clark-west", Dict{String,Any}("data" => "fc3.jld2", "actual" => "act"), ctx, "usage/missing-required")
+            _tstf_err("test.clark-west", Dict{String,Any}("data" => "fc3.jld2"), ctx, "usage/missing-required")
             _tstf_ok("test.mincer-zarnowitz", Dict{String,Any}("data" => "fc3.jld2", "actual" => "act", "forecast" => "f1"), ctx)
             _tstf_ok("test.encompassing", Dict{String,Any}("data" => "fc3.jld2", "actual" => "act", "fc1" => "f1", "fc2" => "f2"), ctx)
 
@@ -233,6 +283,8 @@ end
             _tstf_err("test.weak-exogeneity", Dict{String,Any}("handle" => "vecm_m.jld2", "variables" => String[]), ctx, "usage/missing-required")
             _tstf_ok("test.svar-hypothesis", Dict{String,Any}("handle" => "lms_id.jld2", "hypothesis" => "recursiveness", "n_boot" => 15), ctx)
             _tstf_ok("test.svar-hypothesis", Dict{String,Any}("handle" => "lms_id.jld2", "hypothesis" => "impact_zero", "zeros" => [[1, 2]], "n_boot" => 15), ctx)
+            _tstf_err("test.svar-hypothesis", Dict{String,Any}("handle" => "lms_id.jld2", "hypothesis" => "impact_zero", "zeros" => [[1]], "n_boot" => 15), ctx, "usage/invalid-type")
+            _tstf_err("test.svar-hypothesis", Dict{String,Any}("handle" => "lms_id.jld2", "hypothesis" => "horizon_irf", "zeros" => [[1, 2]], "n_boot" => 15), ctx, "usage/invalid-type")
             _tstf_ok("test.svar-hypothesis", Dict{String,Any}("handle" => "ll_gmm.jld2", "hypothesis" => "matrix", "restrictions" => [[0.0, 1.0, 0.0, 0.0]], "rhs" => [0.0]), ctx)
 
             fac_sim = _TSTF_MEM.dgp_dynamic_factors(rng; N = 6, r = 2, p = 1, T = 100, burn = 10)
@@ -262,6 +314,12 @@ end
             _tstf_ok("test.cor", Dict{String,Any}("data" => "cls3.jld2", "col1" => "val", "col2" => "x"), ctx)
             _tstf_ok("test.cor", Dict{String,Any}("data" => "cls3.jld2", "col1" => "val", "data2" => "cls3.jld2", "col2" => "x", "method" => "spearman"), ctx)
             _tstf_ok("test.equality", Dict{String,Any}("data" => "cls3.jld2", "value_col" => "val", "group_col" => "grp", "test" => "mann_whitney"), ctx)
+            bad_na_csv = joinpath(dir, "anova_na.csv")
+            write(bad_na_csv, "val,grp\n1.0,A\nNA,A\n2.0,B\n3.0,B\n")
+            _tstf_err("test.anova", Dict{String,Any}("data" => bad_na_csv, "value_col" => "val", "group_col" => "grp"), ctx, "data/validation")
+            bad_str_csv = joinpath(dir, "eq_str.csv")
+            write(bad_str_csv, "val,grp\n1.0,A\noops,A\n2.0,B\n3.0,B\n")
+            _tstf_err("test.equality", Dict{String,Any}("data" => bad_str_csv, "value_col" => "val", "group_col" => "grp", "test" => "mann_whitney"), ctx, "data/validation")
         end
     end
 end

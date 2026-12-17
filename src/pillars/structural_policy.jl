@@ -142,7 +142,7 @@ end
 
 function _sp_build_loss(raw, H_default::Int, def_out::Vector{Symbol}, params::Dict{Symbol,Any})
     if raw isa AbstractDict
-        ltype = lowercase(strip(string(get(raw, "type", "quadratic"))))
+        ltype = lowercase(strip(string(get(raw, "type", get(raw, "kind", "quadratic")))))
         H = Int(get(raw, "horizon", get(raw, "H", H_default)))
         if ltype == "ait"
             return MEM.ait_loss(H;
@@ -331,12 +331,32 @@ function _handle_policy_counterfactual_rule(params::Dict{Symbol,Any}, ctx::Execu
         params[:baseline] === nothing && _sp_err("usage/missing-required", "Action 'rule' requires --baseline.", "baseline")
         b_str = strip(params[:baseline])
         base = if startswith(b_str, "{")
-            d = _materialize_json(JSON3.read(b_str))
-            outs_b = Symbol[Symbol(x) for x in get(d, "outcomes", ce.outcomes)]
-            inss_b = Symbol[Symbol(x) for x in get(d, "instruments", ce.instruments)]
-            xb = Vector{Float64}[Float64[Float64(v) for v in row] for row in d["x"]]
-            zb = Vector{Float64}[Float64[Float64(v) for v in row] for row in get(d, "z", Any[])]
-            MEM.BaselinePath{Float64}(outs_b, inss_b, xb, zb, nothing, nothing, ce.H, string(get(d, "label", "baseline")))
+            b_obj = try
+                _materialize_json(JSON3.read(b_str))
+            catch ex
+                _sp_err("usage/invalid-json", "Invalid JSON for '--baseline': $(sprint(showerror, ex))", "baseline")
+            end
+            (b_obj isa AbstractDict && haskey(b_obj, "x")) ||
+                _sp_err("usage/missing-required", "JSON '--baseline' must be an object containing key 'x'.", "baseline"; expected = "{\"x\": [[...]]}")
+            outs_b = Symbol[Symbol(x) for x in get(b_obj, "outcomes", ce.outcomes)]
+            inss_b = Symbol[Symbol(x) for x in get(b_obj, "instruments", ce.instruments)]
+            raw_x = b_obj["x"]
+            (raw_x isa AbstractVector && all(r -> r isa AbstractVector, raw_x)) ||
+                _sp_err("usage/invalid-type", "Baseline key 'x' must be a 2D numeric JSON array.", "baseline")
+            xb = try
+                Vector{Float64}[Float64[Float64(v) for v in row] for row in raw_x]
+            catch
+                _sp_err("usage/invalid-type", "Baseline key 'x' must contain numeric entries.", "baseline")
+            end
+            raw_z = get(b_obj, "z", Any[])
+            (raw_z isa AbstractVector && all(r -> r isa AbstractVector, raw_z)) ||
+                _sp_err("usage/invalid-type", "Baseline key 'z' must be a 2D numeric JSON array.", "baseline")
+            zb = try
+                Vector{Float64}[Float64[Float64(v) for v in row] for row in raw_z]
+            catch
+                _sp_err("usage/invalid-type", "Baseline key 'z' must contain numeric entries.", "baseline")
+            end
+            MEM.BaselinePath{Float64}(outs_b, inss_b, xb, zb, nothing, nothing, ce.H, string(get(b_obj, "label", "baseline")))
         else
             bobj = load_handle(b_str; ctx = ctx)
             if bobj isa MEM.BaselinePath
@@ -369,8 +389,12 @@ function _handle_policy_counterfactual_rule(params::Dict{Symbol,Any}, ctx::Execu
             :business_cycle
         else
             ps = split(freq_str, ",")
-            length(ps) == 2 || _sp_err("usage/invalid-type", "Parameter '--frequencies' must be 'none', 'business_cycle', or 'lo,hi'.", "frequencies")
-            (parse(Float64, strip(ps[1])), parse(Float64, strip(ps[2])))
+            length(ps) == 2 || _sp_err("usage/invalid-type", "Parameter '--frequencies' must be 'none', 'business_cycle', or 'lo,hi'.", "frequencies"; got = params[:frequencies])
+            lo_f = tryparse(Float64, strip(ps[1]))
+            hi_f = tryparse(Float64, strip(ps[2]))
+            (lo_f !== nothing && hi_f !== nothing && isfinite(lo_f) && isfinite(hi_f)) ||
+                _sp_err("usage/invalid-type", "Parameter '--frequencies' bounds must be finite numbers ('lo,hi'), got '$(params[:frequencies])'.", "frequencies"; expected = "'none', 'business_cycle', or 'lo,hi'", got = params[:frequencies])
+            (lo_f, hi_f)
         end
         return MEM.counterfactual_moments(wold, ce, policy; outcomes = opairs, instruments = ipairs,
             draws = params[:draws], draw_source = params[:draw_source], quantiles = Tuple(params[:quantiles]),
@@ -406,7 +430,10 @@ function _handle_policy_opp(params::Dict{Symbol,Any}, ctx::ExecutionContext)
         (params[:lambda_grid] !== nothing && !isempty(params[:lambda_grid])) || _sp_err("usage/missing-required", "Action 'sensitivity' requires --lambda-grid.", "lambda_grid")
         fcs = Any[_sp_resolve_forecast(f, ce, params, ctx) for f in params[:forecasts]]
         base_lam = copy(loss.lambda)
-        v_idx = clamp(params[:vary_outcome], 1, length(base_lam))
+        v_idx = params[:vary_outcome]
+        (1 <= v_idx <= length(base_lam)) || _sp_err("usage/out-of-range",
+            "--vary-outcome must lie in 1..$(length(base_lam)), got $(v_idx).",
+            "vary_outcome"; exit_code = 2, expected = "1..$(length(base_lam))", got = string(v_idx))
         seqs = MEM.opp_sensitivity(fcs, ce, ce.H; lambda_grid = params[:lambda_grid],
             build_loss = lam -> begin
                 lv = copy(base_lam); lv[v_idx] = Float64(lam)

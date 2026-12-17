@@ -1,6 +1,6 @@
 # [Error Codes & Environment Variables](@id frdc_ref_errors_env)
 
-Auto-generated from live `Friedman` v2.0.0 (`src/` + `packaging/` + scripts via `docs/generate_reference.jl`). Enumerates all **161** canonical error codes across **6** exit-code namespaces (`0..6`, `130`) and all **32** `FRDC_*` environment variables.
+Auto-generated from live `Friedman` v2.0.1 (`src/` + `packaging/` + scripts via `docs/generate_reference.jl`). Enumerates all **164** canonical error codes across **6** exit-code namespaces (`0..6`, `130`) and all **32** `FRDC_*` environment variables.
 
 ## Deterministic Exit Code Classes
 
@@ -8,14 +8,14 @@ Auto-generated from live `Friedman` v2.0.0 (`src/` + `packaging/` + scripts via 
 | :--- | :--- | :--- |
 | `0` | — | Success (`status="ok"`; check `columns.status` + `warnings[]` on `sweep`) |
 | `1` | `internal/*` (`2`) | Unexpected runtime or internal invariant error (non-retryable) |
-| `2` | `usage/*` (`78`) | CLI grammar, unknown op/param, invalid choice/type, pillar/path denial, DSL sandbox, guardrails (usually retryable with `suggested_patch`) |
+| `2` | `usage/*` (`80`) | CLI grammar, unknown op/param, invalid choice/type, pillar/path denial, DSL sandbox, guardrails (usually retryable with `suggested_patch`) |
 | `3` | `data/*` (`30`) | Missing file, CSV/JSON parse failure, corrupt/missing JLD2 handle, `DataValidationError`, `SerializationError` |
-| `4` | `spec/*` (`18`) | Invalid model specification, wrong handle type, non-plottable object, `SpecificationError`, dimension mismatch |
+| `4` | `spec/*` (`19`) | Invalid model specification, wrong handle type, non-plottable object, `SpecificationError`, dimension mismatch |
 | `5` | `model/*` (`7`) | Numerical convergence, identification rank, singularity, DSGE solve, stochastic singularity, domain errors |
 | `6` | `env/*` (`26`) | Daemon/Overwatch IPC, job queue, cancellation, budget exceeded, missing optional dep, distributed unsupported |
-| `130` | — | Interrupted by `SIGINT` / cooperative cancellation |
+| `130` | — | C99 `SIGINT` / signal termination (Envelope v2 `env/cancelled` uses exit `6`) |
 
-## Canonical Error Codes (161 Codes)
+## Canonical Error Codes (164 Codes)
 
 Every error envelope carries `error.code`, `error.exit_code`, `error.retryable`, `error.fix_hint`, and optional RFC 6902 `error.suggested_patch`.
 
@@ -23,17 +23,17 @@ Every error envelope carries `error.code`, `error.exit_code`, `error.retryable`,
 
 `internal/arena-refcount`, `internal/unexpected`
 
-### `usage/*` (exit `2`, 78 codes)
+### `usage/*` (exit `2`, 80 codes)
 
-`usage/conflicting-options`, `usage/dag-cycle`, `usage/dag-duplicate-id`, `usage/dag-ref`, `usage/dsl-eval-error`, `usage/dsl-sandbox-denied`, `usage/dsl-syntax-error`, `usage/empty-dsl`, `usage/invalid-backend`, `usage/invalid-blocks`, `usage/invalid-boolean`, `usage/invalid-bounds`, `usage/invalid-bundle-spec`, `usage/invalid-calibration`, `usage/invalid-choice`, `usage/invalid-constraint`, `usage/invalid-dag`, `usage/invalid-equation`, `usage/invalid-estimator-option`, `usage/invalid-expression`, `usage/invalid-format`, `usage/invalid-frequency`, `usage/invalid-handle`, `usage/invalid-handle-key`, `usage/invalid-info`, `usage/invalid-info-type`, `usage/invalid-input`, `usage/invalid-integer`, `usage/invalid-json`, `usage/invalid-length`, `usage/invalid-matrix`, `usage/invalid-mode`, `usage/invalid-number`, `usage/invalid-observables`, `usage/invalid-observation`, `usage/invalid-param`, `usage/invalid-parameter`, `usage/invalid-path`, `usage/invalid-pillar`, `usage/invalid-preset-kind`, `usage/invalid-preset-override`, `usage/invalid-prior`, `usage/invalid-prior-dist`, `usage/invalid-query`, `usage/invalid-schema`, `usage/invalid-schema-query`, `usage/invalid-shock`, `usage/invalid-steady-state`, `usage/invalid-theme`, `usage/invalid-type`, `usage/invalid-variable`, `usage/job-not-found`, `usage/mcp-flat-cap`, `usage/missing-command`, `usage/missing-field`, `usage/missing-required`, `usage/missing-required-param`, `usage/missing-value`, `usage/path-denied`, `usage/pillar-denied`, `usage/resource-limit-exceeded`, `usage/short-flag-unsupported`, `usage/unexpected-positional`, `usage/unknown-column`, `usage/unknown-command`, `usage/unknown-estimator`, `usage/unknown-filter`, `usage/unknown-flag`, `usage/unknown-op`, `usage/unknown-param`, `usage/unknown-preset`, `usage/unknown-solver`, `usage/unknown-target`, `usage/unknown-tool`, `usage/unknown-view`, `usage/unsupported-option`, `usage/unsupported-plot-format`, `usage/unsupported-plot-option`
+`usage/ambiguous-view`, `usage/conflicting-options`, `usage/dag-cycle`, `usage/dag-duplicate-id`, `usage/dag-ref`, `usage/dsl-eval-error`, `usage/dsl-sandbox-denied`, `usage/dsl-syntax-error`, `usage/empty-dsl`, `usage/invalid-backend`, `usage/invalid-blocks`, `usage/invalid-boolean`, `usage/invalid-bounds`, `usage/invalid-bundle-spec`, `usage/invalid-calibration`, `usage/invalid-choice`, `usage/invalid-constraint`, `usage/invalid-dag`, `usage/invalid-equation`, `usage/invalid-estimator-option`, `usage/invalid-expression`, `usage/invalid-format`, `usage/invalid-frequency`, `usage/invalid-handle`, `usage/invalid-handle-key`, `usage/invalid-info`, `usage/invalid-info-type`, `usage/invalid-input`, `usage/invalid-integer`, `usage/invalid-json`, `usage/invalid-length`, `usage/invalid-matrix`, `usage/invalid-mode`, `usage/invalid-number`, `usage/invalid-observables`, `usage/invalid-observation`, `usage/invalid-param`, `usage/invalid-parameter`, `usage/invalid-path`, `usage/invalid-pillar`, `usage/invalid-preset-kind`, `usage/invalid-preset-override`, `usage/invalid-prior`, `usage/invalid-prior-dist`, `usage/invalid-query`, `usage/invalid-schema`, `usage/invalid-schema-query`, `usage/invalid-shock`, `usage/invalid-steady-state`, `usage/invalid-theme`, `usage/invalid-type`, `usage/invalid-variable`, `usage/job-not-found`, `usage/mcp-flat-cap`, `usage/missing-command`, `usage/missing-field`, `usage/missing-required`, `usage/missing-required-param`, `usage/missing-value`, `usage/out-of-range`, `usage/path-denied`, `usage/pillar-denied`, `usage/resource-limit-exceeded`, `usage/short-flag-unsupported`, `usage/unexpected-positional`, `usage/unknown-column`, `usage/unknown-command`, `usage/unknown-estimator`, `usage/unknown-filter`, `usage/unknown-flag`, `usage/unknown-op`, `usage/unknown-param`, `usage/unknown-preset`, `usage/unknown-solver`, `usage/unknown-target`, `usage/unknown-tool`, `usage/unknown-view`, `usage/unsupported-option`, `usage/unsupported-plot-format`, `usage/unsupported-plot-option`
 
 ### `data/*` (exit `3`, 30 codes)
 
 `data/already-exists`, `data/bundle-key-required`, `data/corrupt-handle`, `data/duplicate-panel-key`, `data/empty-csv`, `data/empty-json`, `data/empty-table`, `data/file-exists`, `data/file-not-found`, `data/insufficient-columns`, `data/insufficient-obs`, `data/integrity-failed`, `data/invalid-json-table`, `data/invalid-matrix`, `data/io-error`, `data/key-exists`, `data/key-not-found`, `data/malformed-csv`, `data/missing-column`, `data/no-numeric-columns`, `data/non-numeric-column`, `data/not-a-bundle`, `data/not-found`, `data/not-serializable`, `data/serialization`, `data/unknown-ref`, `data/unsupported-format`, `data/validation`, `data/version-mismatch`, `data/wrong-kind`
 
-### `spec/*` (exit `4`, 18 codes)
+### `spec/*` (exit `4`, 19 codes)
 
-`spec/dimension-mismatch`, `spec/duplicate-op`, `spec/duplicate-param`, `spec/empty-dsl`, `spec/invalid`, `spec/invalid-block`, `spec/invalid-equation`, `spec/invalid-expression`, `spec/invalid-info`, `spec/invalid-info-target`, `spec/invalid-observation`, `spec/invalid-op`, `spec/invalid-priors`, `spec/missing-variables`, `spec/no-ri-channel`, `spec/not-plottable`, `spec/unsupported-model`, `spec/wrong-handle-type`
+`spec/dimension-mismatch`, `spec/duplicate-op`, `spec/duplicate-param`, `spec/empty-dsl`, `spec/invalid`, `spec/invalid-block`, `spec/invalid-equation`, `spec/invalid-expression`, `spec/invalid-info`, `spec/invalid-info-target`, `spec/invalid-observation`, `spec/invalid-op`, `spec/invalid-prior`, `spec/invalid-priors`, `spec/missing-variables`, `spec/no-ri-channel`, `spec/not-plottable`, `spec/unsupported-model`, `spec/wrong-handle-type`
 
 ### `model/*` (exit `5`, 7 codes)
 
@@ -75,7 +75,7 @@ Every error envelope carries `error.code`, `error.exit_code`, `error.retryable`,
 | `FRDC_SOCKET` | Runtime | `OS runtime dir` | Override Unix socket or Windows Named Pipe endpoint for Overwatch/daemon IPC |
 | `FRDC_STATE_DIR` | Overwatch | `OS state dir` | Override directory for Overwatch async job NDJSON WAL and result JSONs |
 | `FRDC_THREADS` | Runtime | `auto (<=4/8)` | Override default Julia threads per worker (Overwatch and standalone driver) |
-| `FRDC_VERSION` | Install | `latest release` | Pin release version downloaded by Windows install.ps1 (e.g. 2.0.0) |
+| `FRDC_VERSION` | Install | `latest release` | Pin release version downloaded by Windows install.ps1 (e.g. 2.0.1) |
 | `FRDC_WORKERS` | Overwatch | `auto (1..16)` | Fixed Overwatch worker count override (clamped to 1..16) |
 | `FRDC_WORKER_MEM_BUDGET_MB` | Overwatch | `auto-derived` | Per-worker RAM budget in MiB governing guardrails and distributed burst gate |
 | `FRDC_WORKER_PIPE` | Internal | `broker-set` | Internal IPC pipe/socket path passed from Overwatch to frdc __worker |

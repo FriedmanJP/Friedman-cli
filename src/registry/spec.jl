@@ -42,6 +42,7 @@ const VALID_PARAM_TYPES = (
     :bool,
     :symbol,
     :handle,
+    :handle_or_json,
     :path,
     :json,
     :array_string,
@@ -50,12 +51,20 @@ const VALID_PARAM_TYPES = (
 )
 
 """
-    parse_pillar_mask(raw::AbstractString) -> UInt16
+    json_pointer_escape(s::AbstractString) -> String
+
+Escape a single RFC 6901 JSON Pointer reference token (`~` -> `~0`, `/` -> `~1`).
+"""
+json_pointer_escape(s::AbstractString)::String =
+    replace(replace(String(s), "~" => "~0"), "/" => "~1")
+
+"""
+    parse_pillar_mask(raw::AbstractString; pointer_path::String="/pillars") -> UInt16
 
 Parse a pillar selector string (`"all"` or comma-separated pillar names) into a
 12-bit pillar mask. Always includes the `:control` bit (`0x0800`).
 """
-function parse_pillar_mask(raw::AbstractString)::UInt16
+function parse_pillar_mask(raw::AbstractString; pointer_path::String = "/pillars")::UInt16
     trimmed = lowercase(strip(String(raw)))
     if isempty(trimmed)
         throw(FrdcError(
@@ -73,8 +82,8 @@ function parse_pillar_mask(raw::AbstractString)::UInt16
         return PILLAR_ALL_MASK
     end
     mask = PILLAR_BITS[:control]
-    for part in split(trimmed, ",")
-        tok = strip(part)
+    tokens = String[strip(String(part)) for part in split(trimmed, ",")]
+    for (i, tok) in enumerate(tokens)
         if isempty(tok)
             throw(FrdcError(
                 "usage/invalid-pillar",
@@ -96,9 +105,15 @@ function parse_pillar_mask(raw::AbstractString)::UInt16
         if bit == UInt16(0)
             valid_list = join(string.(PILLAR_ORDER), ", ")
             nearest = _nearest_candidate(tok, String[string(p) for p in PILLAR_ORDER])
-            patch = nearest === nothing ? nothing : Dict{String,Any}[
-                Dict{String,Any}("op" => "replace", "path" => "/pillars", "value" => nearest),
-            ]
+            patch = if nearest === nothing
+                nothing
+            else
+                fixed = copy(tokens)
+                fixed[i] = nearest
+                Dict{String,Any}[
+                    Dict{String,Any}("op" => "replace", "path" => pointer_path, "value" => join(fixed, ",")),
+                ]
+            end
             throw(FrdcError(
                 "usage/invalid-pillar",
                 "Unknown pillar '$(tok)'.";
@@ -145,6 +160,28 @@ struct ParamSpec
     choices::Union{Nothing,Vector{String}}
     description::String
     upstream_kwarg::Union{Nothing,Symbol}
+    min_val::Union{Nothing,Float64}
+    max_val::Union{Nothing,Float64}
+    exclusive_min::Union{Nothing,Float64}
+    exclusive_max::Union{Nothing,Float64}
+end
+
+@inline _opt_bound_f64(x)::Union{Nothing,Float64} = x === nothing ? nothing : Float64(x)
+
+function ParamSpec(
+    name::Symbol,
+    cli_flag::String,
+    type::Symbol,
+    required::Bool,
+    default::Any,
+    choices::Union{Nothing,Vector{String}},
+    description::String,
+    upstream_kwarg::Union{Nothing,Symbol},
+)
+    return ParamSpec(
+        name, cli_flag, type, required, default, choices, description, upstream_kwarg,
+        nothing, nothing, nothing, nothing,
+    )
 end
 
 function ParamSpec(
@@ -156,17 +193,16 @@ function ParamSpec(
     choices::Union{Nothing,AbstractVector{<:AbstractString}} = nothing,
     description::AbstractString = "",
     upstream_kwarg::Union{Nothing,Symbol} = nothing,
+    min_val::Union{Nothing,Real} = nothing,
+    max_val::Union{Nothing,Real} = nothing,
+    exclusive_min::Union{Nothing,Real} = nothing,
+    exclusive_max::Union{Nothing,Real} = nothing,
 )
     choices_vec = choices === nothing ? nothing : String[String(c) for c in choices]
     return ParamSpec(
-        name,
-        cli_flag,
-        type,
-        required,
-        default,
-        choices_vec,
-        String(description),
-        upstream_kwarg,
+        name, cli_flag, type, required, default, choices_vec, String(description), upstream_kwarg,
+        _opt_bound_f64(min_val), _opt_bound_f64(max_val),
+        _opt_bound_f64(exclusive_min), _opt_bound_f64(exclusive_max),
     )
 end
 
@@ -281,10 +317,15 @@ function _json_safe_value(x)
     return x
 end
 
+@inline _schema_bound_val(p::ParamSpec, b::Float64) =
+    (p.type == :int && isfinite(b) && isinteger(b)) ? Int(round(b)) : b
+
 function _param_json_schema(p::ParamSpec)::Dict{String,Any}
     prop = Dict{String,Any}()
     if p.type in (:string, :symbol, :handle, :path)
         prop["type"] = "string"
+    elseif p.type == :handle_or_json
+        prop["type"] = ["string", "object"]
     elseif p.type == :int
         prop["type"] = "integer"
     elseif p.type == :float
@@ -305,18 +346,18 @@ function _param_json_schema(p::ParamSpec)::Dict{String,Any}
     else
         prop["type"] = "string"
     end
-    if !isempty(p.description)
-        prop["description"] = p.description
-    end
-    if p.choices !== nothing
-        prop["enum"] = copy(p.choices)
-    end
-    if p.default !== nothing
-        prop["default"] = _json_safe_value(p.default)
-    end
+    !isempty(p.description) && (prop["description"] = p.description)
+    p.choices !== nothing && (prop["enum"] = copy(p.choices))
+    p.default !== nothing && (prop["default"] = _json_safe_value(p.default))
+    p.min_val !== nothing && (prop["minimum"] = _schema_bound_val(p, p.min_val))
+    p.max_val !== nothing && (prop["maximum"] = _schema_bound_val(p, p.max_val))
+    p.exclusive_min !== nothing && (prop["exclusiveMinimum"] = _schema_bound_val(p, p.exclusive_min))
+    p.exclusive_max !== nothing && (prop["exclusiveMaximum"] = _schema_bound_val(p, p.exclusive_max))
     prop["x-cli-flag"] = p.cli_flag
     return prop
 end
+
+param_to_json_schema(p::ParamSpec)::Dict{String,Any} = _param_json_schema(p)
 
 """
     op_json_schema(spec::OpSpec) -> Dict{String,Any}
@@ -431,7 +472,7 @@ end
 
 function _throw_type_error(spec::OpSpec, p::ParamSpec, val)
     sname = string(p.name)
-    schema_ref = "frdc schema --op $(spec.id)"
+    esc_name = json_pointer_escape(sname)
     throw(FrdcError(
         "usage/invalid-type",
         "Invalid value for parameter '$(sname)' ($(p.cli_flag)) in '$(spec.id)': expected $(p.type), got $(typeof(val)) ($(repr(val))).";
@@ -442,9 +483,9 @@ function _throw_type_error(spec::OpSpec, p::ParamSpec, val)
         got = string(val),
         fix_hint = "Pass a valid $(p.type) value for $(p.cli_flag).",
         suggested_patch = Dict{String,Any}[
-            Dict{String,Any}("op" => "replace", "path" => "/params/$(sname)", "value" => _placeholder_for_type(p.type)),
+            Dict{String,Any}("op" => "replace", "path" => "/params/$(esc_name)", "value" => _placeholder_for_type(p.type)),
         ],
-        schema_ref = schema_ref,
+        schema_ref = "frdc://schema/$(spec.id)",
     ))
 end
 
@@ -455,6 +496,15 @@ function _coerce_single_param(spec::OpSpec, p::ParamSpec, val)
             return String(val)
         elseif val isa Symbol
             return string(val)
+        end
+        _throw_type_error(spec, p, val)
+    elseif t == :handle_or_json
+        if val isa AbstractString
+            return String(val)
+        elseif val isa Symbol
+            return string(val)
+        elseif val isa AbstractDict
+            return _materialize_json(val)
         end
         _throw_type_error(spec, p, val)
     elseif t == :symbol
@@ -604,12 +654,14 @@ function _validate_choices(spec::OpSpec, p::ParamSpec, coerced)
     choices = p.choices
     choices === nothing && return nothing
     sname = string(p.name)
-    schema_ref = "frdc schema --op $(spec.id)"
-    vals = coerced isa AbstractVector ? String[string(v) for v in coerced] : String[string(coerced)]
-    for v in vals
+    esc_name = json_pointer_escape(sname)
+    is_vec = coerced isa AbstractVector
+    vals = is_vec ? String[string(v) for v in coerced] : String[string(coerced)]
+    for (bad_idx, v) in enumerate(vals)
         if !(v in choices)
             nearest = _nearest_candidate(v, choices)
             patch_val = nearest === nothing ? choices[1] : nearest
+            patch_path = is_vec ? "/params/$(esc_name)/$(bad_idx - 1)" : "/params/$(esc_name)"
             throw(FrdcError(
                 "usage/invalid-choice",
                 "Invalid value '$(v)' for parameter '$(sname)' ($(p.cli_flag)) in '$(spec.id)'.";
@@ -622,9 +674,9 @@ function _validate_choices(spec::OpSpec, p::ParamSpec, coerced)
                     "Allowed values: " * join(choices, ", ") * "." :
                     "Did you mean '$(nearest)'? Allowed values: " * join(choices, ", ") * ".",
                 suggested_patch = Dict{String,Any}[
-                    Dict{String,Any}("op" => "replace", "path" => "/params/$(sname)", "value" => patch_val),
+                    Dict{String,Any}("op" => "replace", "path" => patch_path, "value" => patch_val),
                 ],
-                schema_ref = schema_ref,
+                schema_ref = "frdc://schema/$(spec.id)",
             ))
         end
     end
@@ -635,8 +687,8 @@ end
     coerce_and_validate_params(spec::OpSpec, raw::AbstractDict) -> Dict{Symbol,Any}
 
 Validate and coerce a raw parameter dictionary against `spec.params`. Rejects
-unknown keys, missing required keys, invalid types, and out-of-enum choices with
-structured self-healing `FrdcError`s.
+unknown keys, missing required keys, invalid types, out-of-enum choices, and
+out-of-range numeric bounds with structured self-healing `FrdcError`s.
 """
 function coerce_and_validate_params(spec::OpSpec, raw::AbstractDict)::Dict{Symbol,Any}
     by_key = Dict{String,ParamSpec}()
@@ -652,40 +704,20 @@ function coerce_and_validate_params(spec::OpSpec, raw::AbstractDict)::Dict{Symbo
     end
     sort!(valid_names)
 
+    present_canon = Set{Symbol}()
+    for raw_k in keys(raw)
+        p_known = get(by_key, string(raw_k), nothing)
+        p_known !== nothing && push!(present_canon, p_known.name)
+    end
+
     normalized = Dict{Symbol,Any}()
-    schema_ref = "frdc schema --op $(spec.id)"
+    schema_ref = "frdc://schema/$(spec.id)"
 
     for (raw_k, raw_v) in pairs(raw)
         k_str = string(raw_k)
         p = get(by_key, k_str, nothing)
         if p === nothing
-            nearest = _nearest_candidate(replace(k_str, "-" => "_"), valid_names)
-            patch = Dict{String,Any}[
-                Dict{String,Any}("op" => "remove", "path" => "/params/$(k_str)"),
-            ]
-            if nearest !== nothing
-                push!(patch, Dict{String,Any}("op" => "add", "path" => "/params/$(nearest)", "value" => raw_v))
-            end
-            expected_str = isempty(valid_names) ? "(no parameters accepted)" : join(valid_names, ", ")
-            hint = if nearest !== nothing
-                "Did you mean '$(nearest)'? Valid parameters: $(expected_str)."
-            elseif isempty(valid_names)
-                "Operation '$(spec.id)' takes no parameters."
-            else
-                "Valid parameters: $(expected_str)."
-            end
-            throw(FrdcError(
-                "usage/unknown-param",
-                "Unknown parameter '$(k_str)' for operation '$(spec.id)'.";
-                exit_code = 2,
-                retryable = true,
-                field = k_str,
-                expected = expected_str,
-                got = k_str,
-                fix_hint = hint,
-                suggested_patch = patch,
-                schema_ref = schema_ref,
-            ))
+            _throw_unknown_param_error(spec, by_key, valid_names, present_canon, k_str, raw_v)
         end
         if haskey(normalized, p.name)
             throw(FrdcError(
@@ -709,6 +741,7 @@ function coerce_and_validate_params(spec::OpSpec, raw::AbstractDict)::Dict{Symbo
         if val === nothing
             if p.required
                 sname = string(p.name)
+                esc_name = json_pointer_escape(sname)
                 throw(FrdcError(
                     "usage/missing-required",
                     "Missing required parameter '$(sname)' ($(p.cli_flag)) for operation '$(spec.id)'.";
@@ -721,7 +754,7 @@ function coerce_and_validate_params(spec::OpSpec, raw::AbstractDict)::Dict{Symbo
                     suggested_patch = Dict{String,Any}[
                         Dict{String,Any}(
                             "op" => "add",
-                            "path" => "/params/$(sname)",
+                            "path" => "/params/$(esc_name)",
                             "value" => _placeholder_for_type(p.type),
                         ),
                     ],
@@ -732,6 +765,7 @@ function coerce_and_validate_params(spec::OpSpec, raw::AbstractDict)::Dict{Symbo
         else
             coerced = _coerce_single_param(spec, p, val)
             _validate_choices(spec, p, coerced)
+            _validate_param_bounds(spec, p, coerced)
             out[p.name] = coerced
         end
     end

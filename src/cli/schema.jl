@@ -8,7 +8,7 @@ function _effective_schema_mask(params::Dict{Symbol,Any}, ctx::ExecutionContext)
     mask = ctx.pillar_mask
     raw_pillars = get(params, :pillars, nothing)
     if raw_pillars !== nothing && !isempty(strip(String(raw_pillars)))
-        mask &= parse_pillar_mask(String(raw_pillars))
+        mask &= parse_pillar_mask(String(raw_pillars); pointer_path = "/params/pillars")
     end
     return mask
 end
@@ -63,10 +63,14 @@ function build_schema_response(
         norm_id = join(split(strip(String(op_q))), ".")
         spec = get_op(norm_id)
         if spec === nothing
-            suggestions = search_ops(norm_id; pillar_mask = mask, limit = 5)
-            hint = isempty(suggestions) ?
+            toks = String[String(t) for t in split(norm_id, ".") if !isempty(t)]
+            top_op, suggs = _suggest_unknown_op(norm_id, toks; pillar_mask = mask)
+            hint = isempty(suggs) ?
                 "Run 'frdc schema' to inspect enabled pillars and operations." :
-                "Did you mean: " * join(String[m["op"] for m in suggestions], ", ") * "?"
+                "Did you mean: " * join(suggs, ", ") * "?"
+            patch = top_op === nothing ? nothing : Dict{String,Any}[
+                Dict{String,Any}("op" => "replace", "path" => "/params/op", "value" => top_op),
+            ]
             throw(FrdcError(
                 "usage/unknown-op",
                 "Unknown operation '$(op_q)'.";
@@ -75,6 +79,8 @@ function build_schema_response(
                 field = "op",
                 got = String(op_q),
                 fix_hint = hint,
+                suggested_patch = patch,
+                schema_ref = "frdc://schema/schema",
             ))
         end
         if !pillar_enabled(spec.pillar, mask)
@@ -109,6 +115,11 @@ function build_schema_response(
         psym = Symbol(lowercase(strip(String(pillar_q))))
         if !haskey(PILLAR_BITS, psym)
             valid = join(string.(PILLAR_ORDER), ", ") * ", control"
+            all_pillars = vcat(String[string(p) for p in PILLAR_ORDER], String["control"])
+            nearest = _nearest_candidate(string(psym), all_pillars)
+            patch = nearest === nothing ? nothing : Dict{String,Any}[
+                Dict{String,Any}("op" => "replace", "path" => "/params/pillar", "value" => nearest),
+            ]
             throw(FrdcError(
                 "usage/invalid-pillar",
                 "Unknown pillar '$(pillar_q)'.";
@@ -117,7 +128,11 @@ function build_schema_response(
                 field = "pillar",
                 expected = valid,
                 got = String(pillar_q),
-                fix_hint = "Valid pillars: $(valid).",
+                fix_hint = nearest === nothing ?
+                    "Valid pillars: $(valid)." :
+                    "Did you mean '$(nearest)'? Valid pillars: $(valid).",
+                suggested_patch = patch,
+                schema_ref = "frdc://schema/schema",
             ))
         end
         if !pillar_enabled(psym, mask)

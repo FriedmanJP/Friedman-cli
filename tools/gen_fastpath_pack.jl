@@ -141,8 +141,29 @@ function _pack_json_safe(x)
     return x
 end
 
+function _pack_bound_val(p::Friedman.ParamSpec, b::Real)
+    return (p.type == :int && isinteger(b)) ? Int(round(b)) : Float64(b)
+end
+
+function _pack_param_bounds!(target::Dict{String,Any}, p::Friedman.ParamSpec)::Nothing
+    for (prop_sym, json_key) in (
+        (:min_val, "minimum"),
+        (:max_val, "maximum"),
+        (:exclusive_min, "exclusiveMinimum"),
+        (:exclusive_max, "exclusiveMaximum"),
+    )
+        if hasproperty(p, prop_sym)
+            bv = getproperty(p, prop_sym)
+            if bv isa Real && !(bv isa Bool) && isfinite(Float64(bv)) && !haskey(target, json_key)
+                target[json_key] = _pack_bound_val(p, bv)
+            end
+        end
+    end
+    return nothing
+end
+
 function _pack_param_dict(p::Friedman.ParamSpec)::Dict{String,Any}
-    return Dict{String,Any}(
+    d = Dict{String,Any}(
         "name" => string(p.name),
         "flag" => p.cli_flag,
         "type" => string(p.type),
@@ -151,10 +172,29 @@ function _pack_param_dict(p::Friedman.ParamSpec)::Dict{String,Any}
         "choices" => p.choices === nothing ? nothing : copy(p.choices),
         "description" => p.description,
     )
+    _pack_param_bounds!(d, p)
+    return d
+end
+
+function _pack_search_keywords(spec::Friedman.OpSpec)::String
+    isdefined(Friedman, :op_search_keywords) || return ""
+    fn = getfield(Friedman, :op_search_keywords)
+    raw = fn(spec)
+    raw isa AbstractString && return strip(String(raw))
+    raw isa AbstractVector && return strip(join(String[string(x) for x in raw], " "))
+    return ""
 end
 
 function _pack_op_dict(spec::Friedman.OpSpec)::Dict{String,Any}
-    return Dict{String,Any}(
+    schema_dict = Friedman.op_json_schema(spec)
+    props = get(schema_dict, "properties", nothing)
+    if props isa AbstractDict
+        for p in spec.params
+            prop_obj = get(props, string(p.name), nothing)
+            prop_obj isa Dict{String,Any} && _pack_param_bounds!(prop_obj, p)
+        end
+    end
+    d = Dict{String,Any}(
         "id" => spec.id,
         "path" => copy(spec.path),
         "pillar" => string(spec.pillar),
@@ -169,8 +209,11 @@ function _pack_op_dict(spec::Friedman.OpSpec)::Dict{String,Any}
         "pure_compute" => spec.pure_compute,
         "upstream_fn" => spec.upstream_fn === nothing ? nothing : string(spec.upstream_fn),
         "params" => Dict{String,Any}[_pack_param_dict(p) for p in spec.params],
-        "schema" => Friedman.op_json_schema(spec),
+        "schema" => schema_dict,
     )
+    kw = _pack_search_keywords(spec)
+    !isempty(kw) && (d["search_keywords"] = kw)
+    return d
 end
 
 function _build_catalog()::Dict{String,Any}

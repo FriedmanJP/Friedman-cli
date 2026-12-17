@@ -1,9 +1,9 @@
-# Package a standalone Friedman-cli v2.0.0 Windows x86_64 bundle into an unsigned
+# Package a standalone Friedman-cli v2.0.1 Windows x86_64 bundle into an unsigned
 # MSIX package (Store-ready or sideloadable via Microsoft's unsigned OID).
 #
 # Usage:
-#   pwsh -File packaging/msix/pack_msix.ps1 -Version 2.0.0 -OutputPath build/frdc-v2.0.0-windows-x86_64.msix -Mode sideload
-#   pwsh -File packaging/msix/pack_msix.ps1 -Version 2.0.0 -OutputPath build/frdc-v2.0.0-windows-x86_64-store.msix -Mode store
+#   pwsh -File packaging/msix/pack_msix.ps1 -Version 2.0.1 -OutputPath build/frdc-v2.0.1-windows-x86_64.msix -Mode sideload
+#   pwsh -File packaging/msix/pack_msix.ps1 -Version 2.0.1 -OutputPath build/frdc-v2.0.1-windows-x86_64-store.msix -Mode store
 
 param(
     [string]$AppDir = "build\frdc",
@@ -31,7 +31,7 @@ if ($Parts.Count -eq 3) {
 } elseif ($Parts.Count -eq 4) {
     $MsixVersion = "$($Parts[0]).$($Parts[1]).$($Parts[2]).$($Parts[3])"
 } else {
-    throw "Invalid version '$Version'. Expected Major.Minor.Patch (e.g. 2.0.0)."
+    throw "Invalid version '$Version'. Expected Major.Minor.Patch (e.g. 2.0.1)."
 }
 
 if (-not $Publisher) {
@@ -45,7 +45,7 @@ if (-not $Publisher) {
 
 $ResolvedAppDir = (Resolve-Path $AppDir).Path
 
-# Verify required v2.0.0 runtime binaries, FRDCACHE v3 pack, and relocated MEMs resources
+# Verify required v2.0.1 runtime binaries, FRDCACHE v3 pack, and relocated MEMs resources
 $RequiredRuntimeFiles = @(
     "bin\frdc.exe",
     "bin\frdc-engine.exe",

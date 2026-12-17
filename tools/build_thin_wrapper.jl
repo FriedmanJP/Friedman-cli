@@ -4,7 +4,7 @@
 # This file is part of Friedman-cli.
 # Licensed under GPL-3.0-only. See LICENSE for details.
 
-# Cross-platform C99 thin-wrapper builder for Friedman-cli 2.0.0.
+# Cross-platform C99 thin-wrapper builder for Friedman-cli 2.0.1.
 #
 # Builds the native C99 front-end binary (`bin/frdc`), generates the FRDCACHE v3
 # metadata pack (`share/frdc/cli_cache.bin`), and installs a sibling dev engine
@@ -162,7 +162,7 @@ function build_thin_wrapper(;
 
     shim_path = _write_engine_shim(bin_dir, _ROOT)
 
-    println("Built Friedman-cli 2.0.0 thin wrapper:")
+    println("Built Friedman-cli 2.0.1 thin wrapper:")
     println("  Wrapper: $(exe_path) ($(round(filesize(exe_path) / 1024; digits = 1)) KiB)")
     println("  Engine:  $(shim_path)")
     println("  Pack:    $(cache_path) ($(round(filesize(cache_path) / 1024; digits = 1)) KiB)")

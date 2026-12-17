@@ -57,6 +57,51 @@ const _HC_CANON_SPECS = (
     ("adj_r2", MEM.adjr2, (:adj_r2,)),
 )
 
+function _hc_add_data_metrics!(out::Vector{Pair{String,Float64}}, seen::Set{String}, obj)::Nothing
+    raw_data = _safe_getprop(obj, :data, nothing)
+    (raw_data isa AbstractArray && !isempty(raw_data)) || return nothing
+    ssq = 0.0
+    sval = 0.0
+    nfin = 0
+    for x in raw_data
+        if x isa Real && !(x isa Bool)
+            fx = Float64(x)
+            if isfinite(fx)
+                ssq += fx * fx
+                sval += fx
+                nfin += 1
+            end
+        end
+    end
+    if nfin > 0
+        _hc_add!(out, seen, "data_frobenius_norm", sqrt(ssq))
+        _hc_add!(out, seen, "data_mean", sval / Float64(nfin))
+    end
+    if raw_data isa AbstractMatrix
+        vns = _safe_getprop(obj, :varnames, nothing)
+        nrows, ncols = size(raw_data)
+        for j in 1:ncols
+            cname = (vns isa AbstractVector && j <= length(vns)) ? String(vns[j]) : "c$(j)"
+            csum = 0.0
+            cn = 0
+            for r in 1:nrows
+                x = raw_data[r, j]
+                if x isa Real && !(x isa Bool)
+                    fx = Float64(x)
+                    if isfinite(fx)
+                        csum += fx
+                        cn += 1
+                    end
+                end
+            end
+            _hc_add!(out, seen, "col_mean." * cname, cn > 0 ? csum / Float64(cn) : NaN)
+        end
+    end
+    return nothing
+end
+
+const _HC_DIM_ONLY_KEYS = ("nobs", "effective_nobs", "nvars", "nlags")
+
 function _extract_scalar_metrics(obj; view::Union{Nothing,AbstractString} = nothing)::Vector{Pair{String,Float64}}
     (view !== nothing && !isempty(strip(String(view)))) && return _hc_extract_from_tables(obj; view = strip(String(view)))
     out, seen = Pair{String,Float64}[], Set{String}()
@@ -77,6 +122,10 @@ function _extract_scalar_metrics(obj; view::Union{Nothing,AbstractString} = noth
         for (nm, val) in zip(ce.original_endog, obj.original)
             _hc_add!(out, seen, "steady_state." * String(nm), Float64(val))
         end
+    end
+    is_data_container = obj isa Union{MEM.TimeSeriesData,MEM.PanelData,MEM.CrossSectionData}
+    if is_data_container || (hasproperty(obj, :data) && (isempty(out) || all(kv -> kv.first in _HC_DIM_ONLY_KEYS, out)))
+        _hc_add_data_metrics!(out, seen, obj)
     end
     if length(out) < 2
         for (k, v) in _hc_extract_from_tables(obj); _hc_add!(out, seen, k, v); end

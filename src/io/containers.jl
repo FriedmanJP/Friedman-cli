@@ -49,6 +49,9 @@ function _normalize_col_list(cols)::Union{Nothing,Vector{String}}
     ))
 end
 
+const _CALENDAR_INDEX_NAMES = ("date", "dates", "year", "quarter", "month", "time", "period")
+_is_calendar_index_name(name::AbstractString)::Bool = lowercase(strip(String(name))) in _CALENDAR_INDEX_NAMES
+
 function _is_numeric_col(vec)::Bool
     T = Base.nonmissingtype(eltype(vec))
     return T <: Number && !(T <: Bool)
@@ -118,7 +121,7 @@ function _json_vec_to_typed(v::AbstractVector)
             continue
         elseif el isa AbstractFloat
             all_int = false
-        elseif el isa AbstractString && (el == "NaN" || el == "Inf" || el == "-Inf")
+        elseif el isa AbstractString && (el == "NaN" || el == "Inf" || el == "-Inf" || el == "+Inf")
             all_int = false
         else
             all_int = false
@@ -142,14 +145,25 @@ function _json_vec_to_typed(v::AbstractVector)
 end
 
 function _coerce_json_float(el)::Float64
-    el isa AbstractFloat && return Float64(el)
-    el isa Integer && return Float64(el)
-    if el isa AbstractString
-        el == "NaN" && return NaN
-        el == "Inf" && return Inf
-        el == "-Inf" && return -Inf
+    if el isa Bool
+        throw(FrdcError("usage/invalid-type", "Cannot coerce Bool '$(el)' to Float64.";
+            exit_code = 2, retryable = true, expected = "number", got = string(el)))
+    elseif el isa AbstractFloat
+        return Float64(el)
+    elseif el isa Integer
+        return Float64(el)
+    elseif el isa AbstractString
+        s = strip(String(el))
+        s == "NaN" && return NaN
+        (s == "Inf" || s == "+Inf") && return Inf
+        s == "-Inf" && return -Inf
+        v = tryparse(Float64, s)
+        (v !== nothing && isfinite(v)) && return v
+        throw(FrdcError("usage/invalid-type", "Cannot coerce string '$(el)' to Float64.";
+            exit_code = 2, retryable = true, expected = "number or NaN/Inf/-Inf/+Inf", got = String(el)))
     end
-    return NaN
+    throw(FrdcError("usage/invalid-type", "Cannot coerce value of type $(typeof(el)) to Float64.";
+        exit_code = 2, retryable = true, expected = "number", got = string(el)))
 end
 
 function _load_source_object(
@@ -205,7 +219,8 @@ end
 function _select_numeric_matrix(
     nt::NamedTuple,
     cols::Union{Nothing,Vector{String}},
-    exclude::Set{String} = Set{String}(),
+    exclude::Set{String} = Set{String}();
+    exclude_calendar::Bool = false,
 )::Tuple{Matrix{Float64},Vector{String}}
     avail_syms = collect(keys(nt))
     avail_names = String[String(s) for s in avail_syms]
@@ -240,13 +255,24 @@ function _select_numeric_matrix(
             push!(selected_names, cname)
         end
     else
+        cand_syms = Symbol[]
+        cand_names = String[]
         for (sym, cname) in zip(avail_syms, avail_names)
             cname in exclude && continue
             vec = getfield(nt, sym)
             if _is_numeric_col(vec)
-                push!(selected_syms, sym)
-                push!(selected_names, cname)
+                push!(cand_syms, sym)
+                push!(cand_names, cname)
             end
+        end
+        if exclude_calendar && !isempty(cand_syms)
+            non_cal = Int[i for i in eachindex(cand_names) if !_is_calendar_index_name(cand_names[i])]
+            keep = isempty(non_cal) ? eachindex(cand_syms) : non_cal
+            append!(selected_syms, cand_syms[keep])
+            append!(selected_names, cand_names[keep])
+        else
+            append!(selected_syms, cand_syms)
+            append!(selected_names, cand_names)
         end
     end
 
@@ -270,32 +296,27 @@ function _select_numeric_matrix(
     return (mat, selected_names)
 end
 
-function _subset_ts_cols(ts::MEM.TimeSeriesData, cols::Union{Nothing,Vector{String}})
-    cols === nothing && return ts
+function _resolve_varnames_idxs(varnames::Vector{String}, cols::Vector{String}, kind::String)::Vector{Int}
     idxs = Int[]
     for cname in cols
-        idx = findfirst(==(cname), ts.varnames)
-        if idx === nothing
-            throw(FrdcError(
-                "data/missing-column",
-                "Variable '$(cname)' not found in TimeSeriesData.";
-                exit_code = 3,
-                expected = join(ts.varnames, ", "),
-                got = cname,
-            ))
-        end
+        idx = findfirst(==(cname), varnames)
+        idx === nothing && throw(FrdcError(
+            "data/missing-column", "Variable '$(cname)' not found in $(kind).";
+            exit_code = 3, field = "cols", expected = join(varnames, ", "), got = cname,
+        ))
         push!(idxs, idx)
     end
+    return idxs
+end
+
+function _subset_ts_cols(ts::MEM.TimeSeriesData, cols::Union{Nothing,Vector{String}})
+    (cols === nothing || isempty(cols)) && return ts
+    idxs = _resolve_varnames_idxs(ts.varnames, cols, "TimeSeriesData")
     dt = isempty(ts.dates) ? nothing : ts.dates
     return MEM.TimeSeriesData(
         ts.data[:, idxs];
-        varnames = ts.varnames[idxs],
-        frequency = ts.frequency,
-        tcode = ts.tcode[idxs],
-        time_index = ts.time_index,
-        desc = ts.desc,
-        source_refs = ts.source_refs,
-        dates = dt,
+        varnames = ts.varnames[idxs], frequency = ts.frequency, tcode = ts.tcode[idxs],
+        time_index = ts.time_index, desc = ts.desc, source_refs = ts.source_refs, dates = dt,
     )
 end
 
@@ -350,20 +371,18 @@ function load_timeseries_input(
         dates_vec = String[(v === missing || v === nothing) ? "" : string(v) for v in raw_d]
         push!(exclude, dname)
     else
-        for cand in ("date", "dates", "Date", "DATE")
-            idx = findfirst(==(cand), avail)
-            if idx !== nothing
-                raw_d = getfield(src, Symbol(cand))
-                if !_is_numeric_col(raw_d)
-                    dates_vec = String[(v === missing || v === nothing) ? "" : string(v) for v in raw_d]
-                    push!(exclude, cand)
-                    break
-                end
+        for cand in avail
+            lowercase(strip(cand)) in ("date", "dates") || continue
+            raw_d = getfield(src, Symbol(cand))
+            if !_is_numeric_col(raw_d)
+                dates_vec = String[(v === missing || v === nothing) ? "" : string(v) for v in raw_d]
+                push!(exclude, cand)
+                break
             end
         end
     end
 
-    mat, vnames = _select_numeric_matrix(src, col_list, exclude)
+    mat, vnames = _select_numeric_matrix(src, col_list, exclude; exclude_calendar = true)
     return MEM.TimeSeriesData(
         mat;
         varnames = vnames,
@@ -398,6 +417,34 @@ function _detect_column_name(avail::Vector{String}, explicit, candidates::Tuple,
     ))
 end
 
+function _subset_panel_cols(pd::MEM.PanelData{T}, cols::Union{Nothing,Vector{String}}) where {T}
+    (cols === nothing || isempty(cols)) && return pd
+    idxs = _resolve_varnames_idxs(pd.varnames, cols, "PanelData")
+    sub_vnames = pd.varnames[idxs]
+    sub_vardesc = Dict{String,String}(k => v for (k, v) in pd.vardesc if k in sub_vnames)
+    sub_tcode = length(pd.tcode) == size(pd.data, 2) ? pd.tcode[idxs] : ones(Int, length(idxs))
+    return MEM.PanelData{T}(
+        Matrix{T}(pd.data[:, idxs]), sub_vnames, pd.frequency, sub_tcode,
+        copy(pd.group_id), copy(pd.time_id),
+        pd.cohort_id === nothing ? nothing : copy(pd.cohort_id),
+        copy(pd.group_names), pd.n_groups, length(idxs), pd.T_obs, pd.balanced,
+        pd.desc, sub_vardesc, copy(pd.source_refs),
+        pd.time_labels === nothing ? nothing : copy(pd.time_labels),
+    )
+end
+
+function _subset_cs_cols(cs::MEM.CrossSectionData, cols::Union{Nothing,Vector{String}})
+    (cols === nothing || isempty(cols)) && return cs
+    idxs = _resolve_varnames_idxs(cs.varnames, cols, "CrossSectionData")
+    sub_vnames = cs.varnames[idxs]
+    sub_vardesc = Dict{String,String}(k => v for (k, v) in cs.vardesc if k in sub_vnames)
+    return MEM.CrossSectionData(
+        cs.data[:, idxs];
+        varnames = sub_vnames, obs_id = copy(cs.obs_id), desc = cs.desc,
+        vardesc = sub_vardesc, source_refs = copy(cs.source_refs),
+    )
+end
+
 """
     load_panel_input(path; ctx=current_ctx(), id_col=nothing, time_col=nothing, cols=nothing, delimiter=',', frequency=:other, cohort_col=nothing) -> PanelData
 
@@ -416,12 +463,12 @@ function load_panel_input(
 )
     col_list = _normalize_col_list(cols)
     if path isa MEM.PanelData
-        return path
+        return _subset_panel_cols(path, col_list)
     end
 
     src = _load_source_object(String(path), ctx; delimiter = delimiter)
     if src isa MEM.PanelData
-        return src
+        return _subset_panel_cols(src, col_list)
     elseif !(src isa NamedTuple)
         throw(FrdcError(
             "data/wrong-kind",
@@ -462,7 +509,14 @@ function load_panel_input(
     nrows = size(mat_unsorted, 1)
     nvars = size(mat_unsorted, 2)
 
-    perm = sortperm(1:nrows; by = i -> (string(raw_g[i]), raw_t[i] isa Integer ? Int(raw_t[i]) : string(raw_t[i])))
+    times_are_num = all(x -> x isa Real && !(x isa Bool), raw_t)
+    if times_are_num && !all(x -> isfinite(Float64(x)), raw_t)
+        throw(FrdcError("data/validation", "Panel time identifier column '$(tname)' contains non-finite values.";
+            exit_code = 3, field = tname))
+    end
+    perm = times_are_num ?
+        sortperm(1:nrows; by = i -> (string(raw_g[i]), Float64(raw_t[i]))) :
+        sortperm(1:nrows; by = i -> (string(raw_g[i]), string(raw_t[i])))
     mat = mat_unsorted[perm, :]
     sg = raw_g[perm]
     st = raw_t[perm]
@@ -479,6 +533,12 @@ function load_panel_input(
     if times_are_int
         time_id = Int[Int(x) for x in st]
         time_labels = nothing
+    elseif times_are_num
+        t_vals = Float64[Float64(x) for x in st]
+        uniq_num = sort!(unique(t_vals))
+        t_map = Dict{Float64,Int}(tv => idx for (idx, tv) in enumerate(uniq_num))
+        time_labels = String[string(x) for x in st]
+        time_id = Int[t_map[v] for v in t_vals]
     else
         uniq_t = sort!(unique(String[string(x) for x in st]))
         t_map = Dict(tv => idx for (idx, tv) in enumerate(uniq_t))
@@ -489,13 +549,8 @@ function load_panel_input(
     seen_pairs = Set{Tuple{Int,Int}}()
     for i in 1:nrows
         pr = (group_id[i], time_id[i])
-        if pr in seen_pairs
-            throw(FrdcError(
-                "data/duplicate-panel-key",
-                "Duplicate (group, time) pair: ($(group_names[group_id[i]]), $(time_id[i])).";
-                exit_code = 3,
-            ))
-        end
+        pr in seen_pairs && throw(FrdcError("data/duplicate-panel-key",
+            "Duplicate (group, time) pair: ($(group_names[group_id[i]]), $(time_id[i]))."; exit_code = 3))
         push!(seen_pairs, pr)
     end
 
@@ -504,28 +559,30 @@ function load_panel_input(
 
     cohort_id = if cname !== nothing
         raw_c = getfield(src, Symbol(cname))[perm]
-        Int[(v === missing || v === nothing) ? 0 : Int(v) for v in raw_c]
+        cid = Vector{Int}(undef, nrows)
+        hint_c = "Clean invalid/missing rows via data.dropna or use integer cohort encoding (0 for never-treated)."
+        for (i, v) in enumerate(raw_c)
+            if v === missing || v === nothing
+                throw(FrdcError("data/validation", "Panel cohort column '$(cname)' contains missing values.";
+                    exit_code = 3, field = "cohort_col", expected = "integer cohort values (0 for never-treated)", fix_hint = hint_c))
+            elseif v isa Integer && !(v isa Bool)
+                cid[i] = Int(v)
+            elseif v isa AbstractFloat && isfinite(v) && isinteger(v)
+                cid[i] = Int(v)
+            else
+                throw(FrdcError("data/validation", "Panel cohort column '$(cname)' contains non-integer value $(repr(v)).";
+                    exit_code = 3, field = "cohort_col", expected = "integer cohort values (0 for never-treated)", got = string(v), fix_hint = hint_c))
+            end
+        end
+        cid
     else
         nothing
     end
 
     return MEM.PanelData{Float64}(
-        mat,
-        vnames,
-        _parse_frequency(frequency),
-        ones(Int, nvars),
-        group_id,
-        time_id,
-        cohort_id,
-        group_names,
-        n_groups,
-        nvars,
-        nrows,
-        balanced,
-        "",
-        Dict{String,String}(),
-        Symbol[],
-        time_labels,
+        mat, vnames, _parse_frequency(frequency), ones(Int, nvars),
+        group_id, time_id, cohort_id, group_names, n_groups, nvars, nrows, balanced,
+        "", Dict{String,String}(), Symbol[], time_labels,
     )
 end
 
@@ -543,27 +600,12 @@ function load_crosssection_input(
 )
     col_list = _normalize_col_list(cols)
     if path isa MEM.CrossSectionData
-        return path
+        return _subset_cs_cols(path, col_list)
     end
 
     src = _load_source_object(String(path), ctx; delimiter = delimiter)
     if src isa MEM.CrossSectionData
-        if col_list === nothing
-            return src
-        end
-        idxs = Int[]
-        for cname in col_list
-            idx = findfirst(==(cname), src.varnames)
-            idx === nothing && throw(FrdcError(
-                "data/missing-column",
-                "Variable '$(cname)' not found in CrossSectionData.";
-                exit_code = 3,
-                expected = join(src.varnames, ", "),
-                got = cname,
-            ))
-            push!(idxs, idx)
-        end
-        return MEM.CrossSectionData(src.data[:, idxs]; varnames = src.varnames[idxs], obs_id = src.obs_id, desc = src.desc)
+        return _subset_cs_cols(src, col_list)
     elseif !(src isa NamedTuple)
         throw(FrdcError(
             "data/wrong-kind",
@@ -572,7 +614,7 @@ function load_crosssection_input(
         ))
     end
 
-    mat, vnames = _select_numeric_matrix(src, col_list)
+    mat, vnames = _select_numeric_matrix(src, col_list; exclude_calendar = true)
     return MEM.CrossSectionData(mat; varnames = vnames)
 end
 
@@ -621,7 +663,7 @@ function load_matrix_input(
         if src isa MEM.TimeSeriesData || src isa MEM.PanelData || src isa MEM.CrossSectionData
             return _extract_container_matrix(src, col_list)
         elseif src isa NamedTuple
-            return _select_numeric_matrix(src, col_list)
+            return _select_numeric_matrix(src, col_list; exclude_calendar = true)
         end
         throw(FrdcError(
             "data/wrong-kind",
@@ -638,22 +680,10 @@ function load_matrix_input(
 end
 
 function _extract_container_matrix(d, col_list::Union{Nothing,Vector{String}})::Tuple{Matrix{Float64},Vector{String}}
-    if col_list === nothing
-        return (Matrix{Float64}(d.data), String[String(v) for v in d.varnames])
-    end
-    idxs = Int[]
-    for cname in col_list
-        idx = findfirst(==(cname), d.varnames)
-        idx === nothing && throw(FrdcError(
-            "data/missing-column",
-            "Variable '$(cname)' not found in container.";
-            exit_code = 3,
-            expected = join(d.varnames, ", "),
-            got = cname,
-        ))
-        push!(idxs, idx)
-    end
-    return (Matrix{Float64}(d.data[:, idxs]), String[d.varnames[i] for i in idxs])
+    vnames = String[String(v) for v in d.varnames]
+    (col_list === nothing || isempty(col_list)) && return (Matrix{Float64}(d.data), vnames)
+    idxs = _resolve_varnames_idxs(vnames, col_list, "container")
+    return (Matrix{Float64}(d.data[:, idxs]), String[vnames[i] for i in idxs])
 end
 
 """
@@ -691,8 +721,22 @@ function load_vector_input(
         return (vec(mat[:, cidx]), names[cidx])
     elseif col !== nothing
         cname = string(col)
-        mat, names = load_matrix_input(path_or_spec; ctx = ctx, cols = [cname], delimiter = delimiter)
-        return (vec(mat[:, 1]), names[1])
+        try
+            mat, names = load_matrix_input(path_or_spec; ctx = ctx, cols = [cname], delimiter = delimiter)
+            return (vec(mat[:, 1]), names[1])
+        catch ex
+            if ex isa FrdcError && ex.code == "data/missing-column"
+                cidx = tryparse(Int, strip(cname))
+                if cidx !== nothing
+                    mat, names = load_matrix_input(path_or_spec; ctx = ctx, delimiter = delimiter)
+                    (1 <= cidx <= size(mat, 2)) && return (vec(mat[:, cidx]), names[cidx])
+                    throw(FrdcError("data/missing-column",
+                        "Column index $(cidx) out of bounds for $(size(mat, 2)) columns.";
+                        exit_code = 3, field = "col", expected = "1..$(size(mat, 2)) or column name ($(join(names, ", ")))", got = cname))
+                end
+            end
+            rethrow()
+        end
     else
         mat, names = load_matrix_input(path_or_spec; ctx = ctx, delimiter = delimiter)
         return (vec(mat[:, 1]), names[1])

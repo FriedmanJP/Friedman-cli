@@ -23,7 +23,7 @@ const _GEN_PILLAR_SCOPE = Dict{Symbol,String}(
     :multivariate => "VAR/BVAR/TVP/MF-VAR, VECM, PVAR, SVAR (28 IDs), LP, factors, IRF/FEVD/HD",
     :regression => "OLS, IV/2SLS/LIML, quantile, RDD, logit/probit/count, panel FE/RE, DiD, GMM",
     :teststat => "Unit-root, cointegration, breaks, panel UR/coint, forecast & residual tests",
-    :structural => "33 presets + 15 blocks, zero-eval DSL, 16 solvers, 10 estimators, OPP",
+    :structural => "33 models + 15 blocks (48 total), zero-eval DSL, 16 solvers, 10 est, OPP",
     :io => "Leontief/Ghosh multipliers, RAS, linkages, SDA, Baqaee-Farhi networks",
     :reporting => "Polymorphic tri-backend report (text/latex/html) & citations",
     :plotting => "Headless SVG/PNG/PDF/HTML plotting (--describe, --var-labels, --batch)",
@@ -59,7 +59,7 @@ const _GEN_ENV_META = Dict{String,Tuple{String,String,String}}(
     "FRDC_SOCKET" => ("Runtime", "OS runtime dir", "Override Unix socket or Windows Named Pipe endpoint for Overwatch/daemon IPC"),
     "FRDC_STATE_DIR" => ("Overwatch", "OS state dir", "Override directory for Overwatch async job NDJSON WAL and result JSONs"),
     "FRDC_THREADS" => ("Runtime", "auto (<=4/8)", "Override default Julia threads per worker (Overwatch and standalone driver)"),
-    "FRDC_VERSION" => ("Install", "latest release", "Pin release version downloaded by Windows install.ps1 (e.g. 2.0.0)"),
+    "FRDC_VERSION" => ("Install", "latest release", "Pin release version downloaded by Windows install.ps1 (e.g. 2.0.1)"),
     "FRDC_WORKERS" => ("Overwatch", "auto (1..16)", "Fixed Overwatch worker count override (clamped to 1..16)"),
     "FRDC_WORKER_MEM_BUDGET_MB" => ("Overwatch", "auto-derived", "Per-worker RAM budget in MiB governing guardrails and distributed burst gate"),
     "FRDC_WORKER_PIPE" => ("Internal", "broker-set", "Internal IPC pipe/socket path passed from Overwatch to frdc __worker"),
@@ -238,7 +238,7 @@ function _gen_render_presets_and_datasets()::String
     # 1. Structural model presets
     println(io, "## Structural Model Presets ($(length(preset_syms)) Models, $(length(families)) Families)")
     println(io)
-    println(io, "Inspect live override kwargs via `frdc structural.preset --list --kind model`.")
+    println(io, "Inspect live override kwargs via `frdc structural.preset --list`.")
     println(io)
     println(io, "| Preset (`--name`) | Family | Summary |")
     println(io, "| :--- | :--- | :--- |")
@@ -362,7 +362,7 @@ function _gen_render_errors_and_env(root::AbstractString)::String
         cnt = length(get(by_ns, ns, String[]))
         println(io, "| `$(ec)` | `$(ns)/*` (`$(cnt)`) | $(desc) |")
     end
-    println(io, "| `130` | — | Interrupted by `SIGINT` / cooperative cancellation |")
+    println(io, "| `130` | — | C99 `SIGINT` / signal termination (Envelope v2 `env/cancelled` uses exit `6`) |")
     println(io)
 
     println(io, "## Canonical Error Codes ($(length(codes)) Codes)")

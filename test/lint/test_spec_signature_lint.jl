@@ -72,6 +72,17 @@ function _lint_op_spec(spec::Friedman.OpSpec)::Vector{String}
                 push!(errs, "$(spec.id): param :$(p.name) default '$(p.default)' not in choices $(p.choices)")
             end
         end
+        if p.min_val !== nothing && p.max_val !== nothing && p.min_val > p.max_val
+            push!(errs, "$(spec.id): param :$(p.name) has min_val $(p.min_val) > max_val $(p.max_val)")
+        end
+        if p.exclusive_min !== nothing && p.exclusive_max !== nothing && p.exclusive_min >= p.exclusive_max
+            push!(errs, "$(spec.id): param :$(p.name) has exclusive_min $(p.exclusive_min) >= exclusive_max $(p.exclusive_max)")
+        end
+        if Friedman._has_any_bounds(p) && p.default isa Real && !(p.default isa Bool)
+            if !Friedman._bounds_satisfied(p, p.default)
+                push!(errs, "$(spec.id): param :$(p.name) default $(p.default) violates declared bounds")
+            end
+        end
     end
 
     # Validate Draft 2020-12 JSON Schema generation
@@ -91,6 +102,16 @@ function _lint_op_spec(spec::Friedman.OpSpec)::Vector{String}
             k = string(p.name)
             if !haskey(props, k)
                 push!(errs, "$(spec.id): param '$(k)' absent from op_json_schema properties")
+            else
+                prop = props[k]
+                p.min_val !== nothing && !haskey(prop, "minimum") &&
+                    push!(errs, "$(spec.id): param '$(k)' missing JSON Schema 'minimum'")
+                p.max_val !== nothing && !haskey(prop, "maximum") &&
+                    push!(errs, "$(spec.id): param '$(k)' missing JSON Schema 'maximum'")
+                p.exclusive_min !== nothing && !haskey(prop, "exclusiveMinimum") &&
+                    push!(errs, "$(spec.id): param '$(k)' missing JSON Schema 'exclusiveMinimum'")
+                p.exclusive_max !== nothing && !haskey(prop, "exclusiveMaximum") &&
+                    push!(errs, "$(spec.id): param '$(k)' missing JSON Schema 'exclusiveMaximum'")
             end
             if p.required && !(k in reqs)
                 push!(errs, "$(spec.id): required param '$(k)' absent from op_json_schema required")
@@ -219,6 +240,9 @@ end
         end
 
         @test isempty(violations)
+
+        bounded_count = sum(count(Friedman._has_any_bounds, s.params) for s in ops)
+        @test bounded_count >= 400
     end
 
     @testset "2.2 Zero wrap_legacy or untyped '; kwargs...' absorbers in src/pillars/" begin
@@ -276,6 +300,15 @@ end
             params = [Friedman.ParamSpec(:alpha; type = :float, default = NaN)],
         )
         @test !isempty(_lint_op_spec(bad_nan))
+
+        bad_bound_default = Friedman.OpSpec(
+            "lint.badbound",
+            good_handler;
+            pillar = :core,
+            summary = "Synthetic default-violates-bound test.",
+            params = [Friedman.ParamSpec(:lags; type = :int, default = 0, min_val = 1.0)],
+        )
+        @test !isempty(_lint_op_spec(bad_bound_default))
 
         bad_slurp = Friedman.OpSpec(
             "lint.slurp",

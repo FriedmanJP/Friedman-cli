@@ -7,24 +7,14 @@
 using JSON3
 
 const _C99_BIN_ARG = let idx = findfirst(a -> a == "--c99-bin" || startswith(a, "--c99-bin="), ARGS)
-    if idx === nothing
-        nothing
-    elseif startswith(ARGS[idx], "--c99-bin=")
-        ARGS[idx][11:end]
-    elseif idx + 1 <= length(ARGS)
-        ARGS[idx + 1]
-    else
-        error("--c99-bin requires a binary path")
-    end
+    idx === nothing ? nothing : startswith(ARGS[idx], "--c99-bin=") ? ARGS[idx][11:end] :
+        (idx + 1 <= length(ARGS) ? ARGS[idx + 1] : error("--c99-bin requires a binary path"))
 end
-
-if _C99_BIN_ARG === nothing
-    import Friedman
-end
+_C99_BIN_ARG === nothing && (import Friedman)
 
 const ROOT = normpath(joinpath(@__DIR__, "..", ".."))
 const EVAL_JSON_PATH = joinpath(@__DIR__, "agent_doc_eval.json")
-const SMOKE_DOC_FILES = ("README.md", "docs/src/recipes.md", "docs/src/structural-macro.md")
+const SMOKE_DOC_FILES = ("README.md", "docs/src/recipes.md", "docs/src/orchestration.md", "docs/src/structural-macro.md", "skills/friedman-cli/references/recipes.md")
 const _MCP_RESOURCES_PROBE_NDJSON = join((
     "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2024-11-05\",\"capabilities\":{},\"clientInfo\":{\"name\":\"eval-agent\",\"version\":\"1.0\"}}}",
     "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"resources/list\",\"params\":{}}",
@@ -34,27 +24,9 @@ const _MCP_RESOURCES_PROBE_NDJSON = join((
     "{\"jsonrpc\":\"2.0\",\"id\":6,\"method\":\"resources/read\",\"params\":{\"uri\":\"frdc://docs/nonexistent\"}}",
 ), "\n") * "\n"
 
-struct EvalFailure
-    suite::String
-    label::String
-    reason::String
-end
-
-struct FencedBlock
-    rel::String
-    line::Int
-    lang::String
-    tag::Union{Nothing,String}
-    body::String
-end
-
-struct SmokeCmd
-    rel::String
-    line::Int
-    argv::Vector{String}
-    stdin_text::Union{Nothing,String}
-    raw::String
-end
+struct EvalFailure; suite::String; label::String; reason::String; end
+struct FencedBlock; rel::String; line::Int; lang::String; tag::Union{Nothing,String}; body::String; end
+struct SmokeCmd; rel::String; line::Int; argv::Vector{String}; stdin_text::Union{Nothing,String}; raw::String; end
 
 function _materialize(x)
     x isa AbstractDict && return Dict{String,Any}(string(k) => _materialize(v) for (k, v) in pairs(x))
@@ -111,31 +83,21 @@ function _shell_split(cmd::AbstractString)::Vector{String}
     has_tok, in_sq, in_dq, esc, i, last_i = false, false, false, false, firstindex(s), lastindex(s)
     while i <= last_i
         c = s[i]
-        if esc
-            write(buf, c); has_tok = true; esc = false
-        elseif in_sq
-            c == '\'' ? (in_sq = false) : (write(buf, c); has_tok = true)
+        if esc; write(buf, c); has_tok = true; esc = false
+        elseif in_sq; c == '\'' ? (in_sq = false) : (write(buf, c); has_tok = true)
         elseif in_dq
             if c == '\\'
                 ni = nextind(s, i)
-                if ni <= last_i && s[ni] in ('"', '\\', '$', '`')
-                    write(buf, s[ni]); i = ni
-                else
-                    write(buf, c)
-                end
+                (ni <= last_i && s[ni] in ('"', '\\', '$', '`')) ? (write(buf, s[ni]); i = ni) : write(buf, c)
                 has_tok = true
-            elseif c == '"'
-                in_dq = false
-            else
-                write(buf, c); has_tok = true
+            elseif c == '"'; in_dq = false
+            else; write(buf, c); has_tok = true
             end
         elseif c == '\\'; esc = true
         elseif c == '\''; in_sq = true; has_tok = true
         elseif c == '"'; in_dq = true; has_tok = true
-        elseif isspace(c)
-            has_tok && (push!(toks, String(take!(buf))); has_tok = false)
-        else
-            write(buf, c); has_tok = true
+        elseif isspace(c); has_tok && (push!(toks, String(take!(buf))); has_tok = false)
+        else; write(buf, c); has_tok = true
         end
         i = nextind(s, i)
     end
@@ -298,13 +260,19 @@ function _check_envelope_assertions(parsed::Dict{String,Any}, asrt::Dict{String,
     if haskey(asrt, "min_tables") && (!(tbls isa AbstractVector) || length(tbls) < Int(asrt["min_tables"]))
         return "expected >= $(asrt["min_tables"]) tables, got $(tbls isa AbstractVector ? length(tbls) : 0)"
     end
-    if haskey(asrt, "table1_nrows")
-        (tbls isa AbstractVector && !isempty(tbls)) || return "missing tables[1] for table1_nrows"
-        nr = get(tbls[1], "nrows_total", nothing)
-        nr == Int(asrt["table1_nrows"]) || return "tables[1].nrows_total=$(nr) != $(asrt["table1_nrows"])"
+    (tbls isa AbstractVector && !isempty(tbls)) ||
+        (!(haskey(asrt, "table1_name") || haskey(asrt, "table1_min_rows") || haskey(asrt, "table1_nrows") ||
+           haskey(asrt, "table1_col_all_eq") || haskey(asrt, "table1_col_values_subset")) || return "missing tables[1]")
+    if haskey(asrt, "table1_name") && get(tbls[1], "name", nothing) != asrt["table1_name"]
+        return "tables[1].name=$(repr(get(tbls[1], "name", nothing))) != $(repr(asrt["table1_name"]))"
+    end
+    if haskey(asrt, "table1_min_rows") && Int(get(tbls[1], "nrows_total", 0)) < Int(asrt["table1_min_rows"])
+        return "tables[1].nrows_total < $(asrt["table1_min_rows"])"
+    end
+    if haskey(asrt, "table1_nrows") && get(tbls[1], "nrows_total", nothing) != Int(asrt["table1_nrows"])
+        return "tables[1].nrows_total=$(get(tbls[1], "nrows_total", nothing)) != $(asrt["table1_nrows"])"
     end
     if haskey(asrt, "table1_col_all_eq")
-        (tbls isa AbstractVector && !isempty(tbls)) || return "missing tables[1] for table1_col_all_eq"
         cols = get(tbls[1], "columns", Dict{String,Any}())
         for (cname, exp_val) in pairs(asrt["table1_col_all_eq"])
             cvec = get(cols, cname, nothing)
@@ -313,13 +281,11 @@ function _check_envelope_assertions(parsed::Dict{String,Any}, asrt::Dict{String,
         end
     end
     if haskey(asrt, "table1_col_values_subset")
-        (tbls isa AbstractVector && !isempty(tbls)) || return "missing tables[1] for table1_col_values_subset"
         cols = get(tbls[1], "columns", Dict{String,Any}())
         for (cname, allowed) in pairs(asrt["table1_col_values_subset"])
             cvec = get(cols, cname, nothing)
             (cvec isa AbstractVector && !isempty(cvec)) || return "tables[1].columns.$(cname) missing or empty"
-            aset = Set(allowed)
-            all(v -> v in aset, cvec) || return "tables[1].columns.$(cname) outside $(allowed): $(unique(cvec))"
+            all(v -> v in Set(allowed), cvec) || return "tables[1].columns.$(cname) outside $(allowed): $(unique(cvec))"
         end
     end
     if get(asrt, "empty_warnings", false) === true && !isempty(get(parsed, "warnings", Any[]))
@@ -429,9 +395,15 @@ function _check_step_assertions(step::Dict{String,Any}, code::Int, out::String, 
         end
         return _check_file_assertions(asrt, workdir)
     end
+    for sub in get(asrt, "raw_not_contains", Any[])
+        occursin(String(sub), out) && return "stdout unexpectedly contained forbidden substring $(repr(sub))"
+    end
     if kind == "raw_text"
         for sub in get(asrt, "text_contains", Any[])
             occursin(String(sub), out) || return "raw text missing $(repr(sub))"
+        end
+        for sub in get(asrt, "text_not_contains", Any[])
+            occursin(String(sub), out) && return "raw text contained forbidden $(repr(sub))"
         end
         any_list = get(asrt, "text_contains_any", Any[])
         (!isempty(any_list) && !any(sub -> occursin(String(sub), out), any_list)) &&
@@ -557,6 +529,61 @@ function _run_doc_smoke_blocks!(failures::Vector{EvalFailure}, root_workdir::Str
     return (op_ran, dag_ran, dsl_ran)
 end
 
+function _expand_eval_arg(a::String, workdir::String)::String
+    a == "__EVAL_DEAD_SOCK__" && return joinpath(workdir, "eval_dead_$(getpid()).sock")
+    if a == "__DAG_501__"
+        nodes = [Dict{String,Any}("id" => "n$(i)", "op" => "data.example", "params" => Dict{String,Any}("dataset" => "denmark")) for i in 1:501]
+        return JSON3.write(Dict{String,Any}("schema_version" => 2, "nodes" => nodes))
+    end
+    return a
+end
+
+function _apply_patch_and_retry(argv::Vector{String}, out::String, workdir::String)::Union{Nothing,String}
+    pidx = findfirst(==("--params"), argv)
+    (pidx === nothing || pidx >= length(argv)) && return "apply_patch_and_retry requires --params <json>"
+    env = _materialize(JSON3.read(out))
+    sp = get(get(env, "error", Dict{String,Any}()), "suggested_patch", Any[])
+    (sp isa AbstractVector && !isempty(sp)) || return "missing suggested_patch for self-heal retry"
+    doc = Dict{String,Any}("params" => _materialize(JSON3.read(argv[pidx + 1])))
+    for op_d in sp
+        path = String(op_d["path"])
+        startswith(path, "/params/") || return "suggested_patch path '$(path)' is not canonical /params/..."
+        segs = split(path, "/")[2:end]
+        cur = doc
+        for s in segs[1:(end - 1)]; cur = cur[String(s)]; end
+        op_d["op"] == "remove" ? delete!(cur, String(segs[end])) : (cur[String(segs[end])] = deepcopy(op_d["value"]))
+    end
+    retry_argv = copy(argv)
+    retry_argv[pidx + 1] = JSON3.write(doc["params"])
+    rc2, out2 = Friedman.dispatch(retry_argv; ctx = _make_ctx(workdir))
+    rc2 == 0 || return "self-heal retry exited $(rc2): $(first(out2, 220))"
+    p2 = try _materialize(JSON3.read(out2)) catch; nothing end
+    (p2 isa Dict && get(p2, "status", nothing) == "ok") ? nothing : "self-heal retry status != ok"
+end
+
+function _check_live_daemon_status!(failures::Vector{EvalFailure})::Nothing
+    sock = Sys.iswindows() ? "\\\\.\\pipe\\frdc-eval-$(getpid())" : joinpath(tempdir(), "frdc_eval_$(getpid()).sock")
+    Sys.iswindows() || (ispath(sock) && rm(sock; force = true))
+    task = @async Friedman.serve_daemon(; socket = sock, idle_seconds = 0, soft_rss_mb = 32768, hard_rss_mb = 65536)
+    try
+        ready = any(_ -> ((try Friedman.daemon_ping(sock); true catch; false end) || (sleep(0.05); false)), 1:60)
+        if !ready
+            push!(failures, EvalFailure("eval", "live_daemon_status", "in-process daemon did not become ready")); return nothing
+        end
+        rc, out = Friedman.dispatch(String["daemon", "status", "--socket", sock])
+        p = rc == 0 ? (try _materialize(JSON3.read(out)) catch; nothing end) : nothing
+        tnames = (p isa Dict && get(p, "tables", nothing) isa AbstractVector) ? String[string(get(t, "name", "")) for t in p["tables"]] : String[]
+        if rc != 0 || !(p isa Dict) || get(p, "status", nothing) != "ok" || tnames != String["summary", "scheduler", "cache", "compute_dedup"] || occursin("Dict(", out) || occursin("Vector{Any}(", out)
+            push!(failures, EvalFailure("eval", "live_daemon_status", "rc=$(rc) tables=$(tnames) out=$(first(out, 220))"))
+        end
+    finally
+        try Friedman.daemon_stop(sock) catch; end
+        try wait(task) catch; end
+        Sys.iswindows() || (ispath(sock) && rm(sock; force = true))
+    end
+    return nothing
+end
+
 function _run_gold_eval_suite!(failures::Vector{EvalFailure}, root_workdir::String)::Tuple{Int,Int}
     isfile(EVAL_JSON_PATH) || error("Missing eval suite file: $(EVAL_JSON_PATH)")
     workdir = joinpath(root_workdir, "eval_suite")
@@ -567,16 +594,14 @@ function _run_gold_eval_suite!(failures::Vector{EvalFailure}, root_workdir::Stri
     for task in tasks
         tid, task_ok = String(task["id"]), true
         for (si, step) in enumerate(task["steps"])
-            argv = String[String(a) for a in step["args"]]
-            stdin_io = if haskey(step, "stdin_lines")
-                IOBuffer(join(String[String(l) for l in step["stdin_lines"]], "\n") * "\n")
-            elseif haskey(step, "stdin")
-                IOBuffer(String(step["stdin"]))
-            else
-                nothing
-            end
+            argv = String[_expand_eval_arg(String(a), workdir) for a in step["args"]]
+            stdin_io = haskey(step, "stdin_lines") ? IOBuffer(join(String[String(l) for l in step["stdin_lines"]], "\n") * "\n") :
+                       haskey(step, "stdin") ? IOBuffer(String(step["stdin"])) : nothing
             code, out = Friedman.dispatch(argv; ctx = _make_ctx(workdir), stdin_io = stdin_io)
             err = _check_step_assertions(step, code, out, workdir)
+            if err === nothing && get(get(step, "assert", Dict{String,Any}()), "apply_patch_and_retry", false) === true
+                err = _apply_patch_and_retry(argv, out, workdir)
+            end
             if err !== nothing
                 push!(failures, EvalFailure("eval", "$(tid)[step $(si)]", err))
                 task_ok = false
@@ -585,6 +610,7 @@ function _run_gold_eval_suite!(failures::Vector{EvalFailure}, root_workdir::Stri
         end
         task_ok && (passed += 1)
     end
+    _check_live_daemon_status!(failures)
     return (passed, length(tasks))
 end
 
@@ -614,44 +640,44 @@ function _run_c99_mode(c99_bin::String)::Nothing
         env_dict["FRDC_STATE_DIR"] = state_dir
         env_dict["FRDC_JULIA"] = Base.julia_cmd().exec[1]
         try
+            _try_json(s) = try _materialize(JSON3.read(s)) catch; nothing end
             baseline_ran += 1
             rc, out, err = _run_c99_exec(bin_abs, ["--version"], workdir, env_dict)
-            if rc != 0
-                push!(failures, EvalFailure("c99-base", "--version", "exit $(rc); stderr=$(first(err, 200))"))
-            elseif !occursin("2.0.0", out) && !occursin("cli_version", out)
-                push!(failures, EvalFailure("c99-base", "--version", "unexpected output: $(first(out, 200))"))
-            end
+            (rc != 0 || (!occursin("2.0.1", out) && !occursin("cli_version", out))) &&
+                push!(failures, EvalFailure("c99-base", "--version", "rc=$(rc) out=$(first(out, 160)) err=$(first(err, 120))"))
             baseline_ran += 1
             rc, out, err = _run_c99_exec(bin_abs, ["schema"], workdir, env_dict)
-            p = rc == 0 ? (try _materialize(JSON3.read(out)) catch; nothing end) : nothing
-            if rc != 0 || !(p isa Dict) || get(p, "depth", nothing) != 0 || !(get(p, "pillars", nothing) isa AbstractVector) || length(p["pillars"]) < 11
-                push!(failures, EvalFailure("c99-base", "schema", "rc=$(rc) invalid depth-0 schema: $(first(out, 180)) $(first(err, 120))"))
-            end
+            p = rc == 0 ? _try_json(out) : nothing
+            (rc != 0 || !(p isa Dict) || get(p, "depth", nothing) != 0 || !(get(p, "pillars", nothing) isa AbstractVector) || length(p["pillars"]) < 11) &&
+                push!(failures, EvalFailure("c99-base", "schema", "rc=$(rc) invalid depth-0 schema: $(first(out, 160)) $(first(err, 120))"))
             baseline_ran += 1
             rc, out, err = _run_c99_exec(bin_abs, ["schema", "--op", "estimate.multivariate.var"], workdir, env_dict)
-            p = rc == 0 ? (try _materialize(JSON3.read(out)) catch; nothing end) : nothing
-            if rc != 0 || !(p isa Dict) || get(p, "depth", nothing) != 2 || get(p, "op", nothing) != "estimate.multivariate.var" || !(get(p, "cli_flags", nothing) isa AbstractVector)
-                push!(failures, EvalFailure("c99-base", "schema --op", "rc=$(rc) invalid depth-2 schema: $(first(out, 180)) $(first(err, 120))"))
-            end
+            p = rc == 0 ? _try_json(out) : nothing
+            (rc != 0 || !(p isa Dict) || get(p, "depth", nothing) != 2 || get(p, "op", nothing) != "estimate.multivariate.var" || !(get(p, "cli_flags", nothing) isa AbstractVector)) &&
+                push!(failures, EvalFailure("c99-base", "schema --op", "rc=$(rc) invalid depth-2 schema: $(first(out, 160)) $(first(err, 120))"))
             baseline_ran += 1
             rc, out, err = _run_c99_exec(bin_abs, ["--format", "text", "skill", "print"], workdir, env_dict)
-            if rc != 0 || !occursin("name: friedman-cli", out) || !occursin("# Friedman-cli", out)
+            (rc != 0 || !occursin("name: friedman-cli", out) || !occursin("# Friedman-cli", out)) &&
                 push!(failures, EvalFailure("c99-base", "skill print text", "rc=$(rc) unexpected SKILL.md text: $(first(out, 160)) $(first(err, 120))"))
-            end
             baseline_ran += 1
             rc, out, err = _run_c99_exec(bin_abs, ["skill", "print", "--file", "recipes"], workdir, env_dict)
-            p = rc == 0 ? (try _materialize(JSON3.read(out)) catch; nothing end) : nothing
-            if rc != 0 || !(p isa Dict) || get(p, "schema_version", nothing) != 2 || get(p, "status", nothing) != "ok" || get(p, "op", nothing) != "skill.print"
+            p = rc == 0 ? _try_json(out) : nothing
+            (rc != 0 || !(p isa Dict) || get(p, "schema_version", nothing) != 2 || get(p, "status", nothing) != "ok" || get(p, "op", nothing) != "skill.print") &&
                 push!(failures, EvalFailure("c99-base", "skill print json", "rc=$(rc) invalid skill.print envelope: $(first(out, 160)) $(first(err, 120))"))
-            end
+            baseline_ran += 1
+            rc, out, err = _run_c99_exec(bin_abs, ["--format", "text", "skill", "print", "--file", "structural-dsl"], workdir, env_dict)
+            (rc != 0 || !occursin("--economy prob.jld2", out) || occursin("--handle prob.jld2", out)) &&
+                push!(failures, EvalFailure("c99-base", "skill print structural-dsl", "rc=$(rc) stale or missing --economy prob.jld2"))
+            baseline_ran += 1
+            rc, out, err = _run_c99_exec(bin_abs, ["daemon", "status", "--socket", sock_path], workdir, env_dict)
+            p = rc == 0 ? _try_json(out) : nothing
+            (rc != 0 || !(p isa Dict) || get(p, "status", nothing) != "ok" || isempty(get(p, "tables", Any[])) || get(p["tables"][1], "name", nothing) != "summary" || occursin("Dict(", out)) &&
+                push!(failures, EvalFailure("c99-base", "daemon status", "rc=$(rc) invalid daemon.status envelope: $(first(out, 160))"))
             baseline_ran += 1
             rc, out, err = _run_c99_exec(bin_abs, ["serve", "--mcp"], workdir, env_dict; stdin_text = _MCP_RESOURCES_PROBE_NDJSON)
             merr = rc == 0 ? _verify_mcp_resources_ndjson(out) : "exit $(rc); stderr=$(first(err, 200))"
-            if merr !== nothing
-                push!(failures, EvalFailure("c99-base", "serve --mcp resources", merr))
-            elseif ispath(sock_path)
-                push!(failures, EvalFailure("c99-base", "serve --mcp resources", "unexpected Overwatch/daemon socket spawned on zero-Julia MCP resource calls"))
-            end
+            merr !== nothing ? push!(failures, EvalFailure("c99-base", "serve --mcp resources", merr)) :
+                (ispath(sock_path) && push!(failures, EvalFailure("c99-base", "serve --mcp resources", "unexpected Overwatch/daemon socket spawned on zero-Julia MCP resource calls")))
             for rel in SMOKE_DOC_FILES
                 fpath = joinpath(ROOT, rel)
                 isfile(fpath) || continue
@@ -671,9 +697,7 @@ function _run_c99_mode(c99_bin::String)::Nothing
                 end
             end
         finally
-            if ispath(sock_path)
-                try _run_c99_exec(bin_abs, ["daemon", "stop"], workdir, env_dict) catch; end
-            end
+            ispath(sock_path) && (try _run_c99_exec(bin_abs, ["daemon", "stop"], workdir, env_dict) catch; end)
         end
     end
     if !isempty(failures)
@@ -681,15 +705,12 @@ function _run_c99_mode(c99_bin::String)::Nothing
         for f in failures; println(stderr, "  [$(f.suite)] $(f.label): $(f.reason)"); end
         exit(1)
     end
-    println("run_doc_eval --c99-bin: OK (baseline=$(baseline_ran)/6, tagged-c99-smoke=$(smoke_ran))")
+    println("run_doc_eval --c99-bin: OK (baseline=$(baseline_ran)/8, tagged-c99-smoke=$(smoke_ran))")
     return nothing
 end
 
 function main()
-    if _C99_BIN_ARG !== nothing
-        _run_c99_mode(_C99_BIN_ARG)
-        return nothing
-    end
+    _C99_BIN_ARG !== nothing && (_run_c99_mode(_C99_BIN_ARG); return nothing)
     failures, op_ran, dag_ran, dsl_ran, eval_passed, eval_total = EvalFailure[], 0, 0, 0, 0, 0
     mktempdir() do workdir
         withenv("FRDC_DATA_ROOT" => workdir) do
@@ -706,6 +727,4 @@ function main()
     return nothing
 end
 
-if abspath(PROGRAM_FILE) == @__FILE__
-    main()
-end
+abspath(PROGRAM_FILE) == (@__FILE__) && main()

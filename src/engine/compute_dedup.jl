@@ -5,6 +5,7 @@
 # Licensed under GPL-3.0-only. See LICENSE for details.
 
 const _DEDUP_IGNORED_KEYS = ("save", "save_plot", "out", "overwrite")
+const _DEDUP_HANDLE_ARRAY_NAMES = (:handles, :members, :forecasts, :models, :paths, :files)
 const _DEDUP_DIRECT_HASH_MAX_BYTES = 4 * 1024 * 1024
 const _FILE_DIGEST_CACHE_MAX = 4096
 const _FILE_DIGEST_CACHE = Base.Lockable(Dict{Tuple{String,String},String}(), ReentrantLock())
@@ -25,6 +26,7 @@ end
 mutable struct _DedupEntry
     key::String
     value::Any
+    stderr_text::String
     est_bytes::Int
     created_ns::UInt64
     last_access_ns::UInt64
@@ -39,6 +41,7 @@ mutable struct _ComputeFlight
     flight_cancel::CancellationToken
     result::Any
     err::Any
+    stderr_text::String
     has_result::Bool
     generation::UInt64
 end
@@ -112,21 +115,24 @@ function _dedup_evict_to_locked!(st::_DedupState, target_bytes::Int)::Int
     return evicted
 end
 
-function _dedup_insert_locked!(st::_DedupState, key::String, val, est_bytes::Int)::Nothing
+function _dedup_insert_locked!(st::_DedupState, key::String, val, stderr_text::String, est_bytes::Int)::Nothing
     existing = get(st.entries, key, nothing)
     now_ns = time_ns()
     if existing !== nothing
         st.total_bytes = max(0, st.total_bytes - existing.est_bytes) + est_bytes
-        existing.value = val; existing.est_bytes = est_bytes
+        existing.value = val; existing.stderr_text = stderr_text; existing.est_bytes = est_bytes
         existing.created_ns = now_ns; existing.last_access_ns = now_ns
         _dedup_move_front!(st, existing)
     else
-        entry = _DedupEntry(key, val, est_bytes, now_ns, now_ns, 0, nothing, nothing)
+        entry = _DedupEntry(key, val, stderr_text, est_bytes, now_ns, now_ns, 0, nothing, nothing)
         st.entries[key] = entry; st.total_bytes += est_bytes
         _dedup_push_front!(st, entry)
     end
     return nothing
 end
+
+_dedup_insert_locked!(st::_DedupState, key::String, val, est_bytes::Int)::Nothing =
+    _dedup_insert_locked!(st, key, val, "", est_bytes)
 
 @inline _sha_tag!(ctx::SHA.SHA256_CTX, tag::UInt8) = (SHA.update!(ctx, UInt8[tag]); nothing)
 @inline _sha_u64!(ctx::SHA.SHA256_CTX, v::UInt64) = (SHA.update!(ctx, UInt8[(v >> 56) & 0xff, (v >> 48) & 0xff, (v >> 40) & 0xff, (v >> 32) & 0xff, (v >> 24) & 0xff, (v >> 16) & 0xff, (v >> 8) & 0xff, v & 0xff]); nothing)
@@ -174,10 +180,33 @@ function _sha_val!(ctx::SHA.SHA256_CTX, val)::Nothing
     return nothing
 end
 
+function _looks_like_file_or_ref(raw_str::AbstractString)::Bool
+    s = strip(String(raw_str))
+    isempty(s) && return false
+    (startswith(s, "\$") || startswith(s, ":")) && return true
+    (contains(s, '#') || contains(s, '/') || contains(s, '\\')) && return true
+    low = lowercase(s)
+    return any(ext -> endswith(low, ext), (".jld2", ".csv", ".tsv", ".json", ".jl", ".txt", ".parquet"))
+end
+
 function _dedup_input_digest(ptype::Symbol, raw_str::AbstractString, ctx::ExecutionContext)::Union{Nothing,String}
     s = strip(String(raw_str))
     isempty(s) && return "lit:"
-    (startswith(s, ":") || startswith(s, "\$")) && return "lit:" * s
+    startswith(s, ":") && return "lit:" * s
+    if startswith(s, "\$")
+        body = ncodeunits(s) >= 2 ? s[2:end] : ""
+        isempty(body) && return nothing
+        dot_idx = findfirst('.', body)
+        base_id = dot_idx === nothing ? body : String(body[1:prevind(body, dot_idx)])
+        isempty(base_id) && return nothing
+        found, val = lock(ctx.arena.store) do d
+            entry = get(d, base_id, nothing)
+            entry === nothing ? (false, nothing) : (true, entry[1])
+        end
+        found || return nothing
+        return "arena:" * string(objectid(ctx.arena); base = 16) * ":" *
+            string(objectid(val); base = 16) * ":" * s
+    end
     path_part, key_part = s, nothing
     if ptype === :handle
         hash_idx = findfirst('#', s)
@@ -208,9 +237,10 @@ end
 
 Compute a deterministic SHA-256 semantic cache key for pure compute operation `spec`,
 hashing `spec.id`, canonical sorted parameters (excluding output-only keys `save`,
-`save_plot`, `out`, `overwrite`), `ctx.seed`, input `:handle`/`:path` content digests,
+`save_plot`, `out`, `overwrite`), `ctx.cwd`, `ctx.data_root`, `ctx.seed`, input
+`:handle`/`:path`/handle-array content digests (including live `ctx.arena` identity),
 `FRDC_VERSION`, and `MEMS_VERSION`. Returns `nothing` when `!spec.pure_compute` or an
-input file/handle cannot be resolved.
+input file/handle/arena reference cannot be resolved.
 """
 function compute_dedup_key(spec::OpSpec, params::AbstractDict, ctx::ExecutionContext)::Union{Nothing,String}
     spec.pure_compute || return nothing
@@ -232,6 +262,7 @@ function compute_dedup_key(spec::OpSpec, params::AbstractDict, ctx::ExecutionCon
     sha_ctx = SHA.SHA256_CTX()
     _sha_str!(sha_ctx, "v1"); _sha_str!(sha_ctx, spec.id)
     _sha_str!(sha_ctx, FRDC_VERSION); _sha_str!(sha_ctx, MEMS_VERSION)
+    _sha_str!(sha_ctx, ctx.cwd); _sha_str!(sha_ctx, something(ctx.data_root, ""))
     _sha_u64!(sha_ctx, ctx.seed); _sha_u64!(sha_ctx, UInt64(length(entries)))
 
     for (k, v) in entries
@@ -241,6 +272,56 @@ function compute_dedup_key(spec::OpSpec, params::AbstractDict, ctx::ExecutionCon
             dig = _dedup_input_digest(ps.type, v, ctx)
             dig === nothing && return nothing
             _sha_tag!(sha_ctx, 0x20); _sha_str!(sha_ctx, dig)
+        elseif ps !== nothing && ps.type === :handle_or_json && v isa AbstractString
+            dig = _dedup_input_digest(:handle, v, ctx)
+            if dig !== nothing
+                _sha_tag!(sha_ctx, 0x20); _sha_str!(sha_ctx, dig)
+            elseif startswith(strip(String(v)), "\$")
+                return nothing
+            else
+                _sha_val!(sha_ctx, v)
+            end
+        elseif ps !== nothing && ps.type === :array_string && (v isa AbstractVector || v isa Tuple)
+            is_handle_arr = ps.name in _DEDUP_HANDLE_ARRAY_NAMES
+            _sha_tag!(sha_ctx, 0x21); _sha_u64!(sha_ctx, UInt64(length(v)))
+            for el in v
+                if el isa AbstractString
+                    if is_handle_arr
+                        dig = _dedup_input_digest(:handle, el, ctx)
+                        dig === nothing && return nothing
+                        _sha_tag!(sha_ctx, 0x20); _sha_str!(sha_ctx, dig)
+                    elseif _looks_like_file_or_ref(el)
+                        dig = _dedup_input_digest(:handle, el, ctx)
+                        if dig !== nothing
+                            _sha_tag!(sha_ctx, 0x20); _sha_str!(sha_ctx, dig)
+                        elseif startswith(strip(String(el)), "\$")
+                            return nothing
+                        else
+                            _sha_val!(sha_ctx, el)
+                        end
+                    else
+                        _sha_val!(sha_ctx, el)
+                    end
+                else
+                    _sha_val!(sha_ctx, el)
+                end
+            end
+        elseif ps !== nothing && ps.type === :json && (ps.name in _DEDUP_HANDLE_ARRAY_NAMES) && (v isa AbstractVector || v isa Tuple)
+            _sha_tag!(sha_ctx, 0x21); _sha_u64!(sha_ctx, UInt64(length(v)))
+            for el in v
+                if el isa AbstractString && _looks_like_file_or_ref(el)
+                    dig = _dedup_input_digest(:handle, el, ctx)
+                    if dig !== nothing
+                        _sha_tag!(sha_ctx, 0x20); _sha_str!(sha_ctx, dig)
+                    elseif startswith(strip(String(el)), "\$")
+                        return nothing
+                    else
+                        _sha_val!(sha_ctx, el)
+                    end
+                else
+                    _sha_val!(sha_ctx, el)
+                end
+            end
         else
             _sha_val!(sha_ctx, v)
         end
@@ -251,6 +332,14 @@ end
 @inline _invoke_dedup_fn(f::Function, run_ctx::ExecutionContext) =
     applicable(f, run_ctx) ? f(run_ctx) : f()
 
+function _dedup_write_stderr!(ctx::ExecutionContext, text::String)::Nothing
+    isempty(text) && return nothing
+    lock(_stderr_lock_for(ctx.stderr_io)) do
+        write(ctx.stderr_io, text)
+    end
+    return nothing
+end
+
 function _run_dedup_flight!(
     dedup::ComputeDedupCache, key::String, flight::_ComputeFlight,
     f::Function, flight_ctx::ExecutionContext,
@@ -259,22 +348,24 @@ function _run_dedup_flight!(
         val = with_execution_context(flight_ctx) do
             return _invoke_dedup_fn(f, flight_ctx)
         end
+        stderr_text = take_stderr_string!(flight_ctx)
         is_err_env = (val isa Envelope && val.status == "error")
         should_cache = !is_err_env && !_is_cancel_error(val) && !is_cancelled(flight.flight_cancel)
-        sz = should_cache ? max(1, _estimate_bytes(val)) : 0
+        sz = should_cache ? max(1, _estimate_bytes(val) + sizeof(stderr_text)) : 0
         lock(dedup.state) do st
             get(st.inflight, key, nothing) === flight && delete!(st.inflight, key)
             if should_cache && flight.generation == st.generation && st.max_bytes > 0 && sz <= st.max_bytes
-                _dedup_insert_locked!(st, key, val, sz)
+                _dedup_insert_locked!(st, key, val, stderr_text, sz)
                 _dedup_evict_to_locked!(st, st.max_bytes)
             end
-            flight.result = val; flight.has_result = true
+            flight.result = val; flight.stderr_text = stderr_text; flight.has_result = true
             notify(flight.done)
         end
     catch ex
+        stderr_text = try take_stderr_string!(flight_ctx) catch; "" end
         lock(dedup.state) do st
             get(st.inflight, key, nothing) === flight && delete!(st.inflight, key)
-            flight.err = ex
+            flight.err = ex; flight.stderr_text = stderr_text
             notify(flight.done)
         end
     end
@@ -317,6 +408,7 @@ function _wait_for_flight(dedup::ComputeDedupCache, key::String, flight::_Comput
         end
         try wait(relay) catch; end
     end
+    _dedup_write_stderr!(ctx, flight.stderr_text)
     flight.err !== nothing && throw(flight.err)
     return flight.result
 end
@@ -336,7 +428,7 @@ function with_compute_dedup(
     key === nothing && return _invoke_dedup_fn(f, ctx)
     check_cancelled!(ctx.cancel)
 
-    status, cached_val, flight = lock(dedup.state) do st
+    status, cached_val, cached_stderr, flight = lock(dedup.state) do st
         entry = get(st.entries, key, nothing)
         if entry !== nothing
             now_ns = time_ns()
@@ -346,21 +438,24 @@ function with_compute_dedup(
             else
                 entry.hits += 1; entry.last_access_ns = now_ns
                 _dedup_move_front!(st, entry); st.hits += 1
-                return (:hit, entry.value, nothing)
+                return (:hit, entry.value, entry.stderr_text, nothing)
             end
         end
         existing = get(st.inflight, key, nothing)
         if existing !== nothing && existing.active_waiters > 0 && !is_cancelled(existing.flight_cancel)
             existing.active_waiters += 1; st.coalesced += 1; st.hits += 1
-            return (:join, nothing, existing)
+            return (:join, nothing, "", existing)
         end
         st.misses += 1
-        nf = _ComputeFlight(Base.Event(), 1, CancellationToken(), nothing, nothing, false, st.generation)
+        nf = _ComputeFlight(Base.Event(), 1, CancellationToken(), nothing, nothing, "", false, st.generation)
         st.inflight[key] = nf
-        return (:lead, nothing, nf)
+        return (:lead, nothing, "", nf)
     end
 
-    status === :hit && return cached_val
+    if status === :hit
+        _dedup_write_stderr!(ctx, cached_stderr)
+        return cached_val
+    end
     fl = flight::_ComputeFlight
     if status === :lead
         flight_ctx = child_context(ctx; cancel = fl.flight_cancel)

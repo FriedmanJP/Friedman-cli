@@ -1,4 +1,4 @@
-CORRESPONDING SOURCE OFFER — Friedman-cli (frdc) v2.0.0
+CORRESPONDING SOURCE OFFER — Friedman-cli (frdc) v2.0.1
 =======================================================
 
 License: GNU General Public License, version 3 (GPL-3.0-only)

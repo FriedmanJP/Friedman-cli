@@ -132,7 +132,8 @@ function _run_worker_exec(frame::IPCFrame, locked_io::Base.Lockable, tok::Cancel
     try
         req = isempty(frame.payload) ? Dict{String,Any}() : _dag_materialize(JSON3.read(String(frame.payload)))
         argv = String[string(a) for a in get(req, "argv", Any[])]
-        req_cwd = String(get(req, "cwd", pwd()))
+        req_cwd_raw = get(_safe_pwd, req, "cwd")
+        req_cwd = (req_cwd_raw isa AbstractString && !isempty(strip(String(req_cwd_raw)))) ? String(req_cwd_raw) : _safe_pwd()
         req_env, req_root = _extract_worker_env_root(req, true)
         req_seed = haskey(req, "seed") && req["seed"] !== nothing ? Int64(req["seed"]) : Int64(42)
         stdin_str = get(req, "stdin", nothing)
@@ -155,9 +156,10 @@ function _run_worker_exec(frame::IPCFrame, locked_io::Base.Lockable, tok::Cancel
         ))
     catch ex
         err = map_exception(ex)
+        err_ctx = ExecutionContext(; request_id = "ipc-" * string(frame.stream_id), cwd = _safe_pwd(), data_root = nothing, env = Dict{String,String}())
         _safe_worker_reply_json(locked_io, frame, MSG_EXEC_DONE, Dict{String,Any}(
             "exit_code" => err.exit_code,
-            "output" => JSON3.write(Dict{String,Any}("error" => error_to_dict(err))),
+            "output" => render_output(error_envelope("", err, err_ctx), err_ctx),
             "stderr" => err.message, "artifacts" => String[],
         ))
     end
@@ -263,7 +265,9 @@ function _handle_worker_control!(
         accepted = wpath isa AbstractString && !isempty(strip(String(wpath)))
         if accepted
             wroot_raw = get(ctrl, "data_root", get(ENV, "FRDC_DATA_ROOT", nothing))
-            _push_pruned!(tasks, _spawn_worker_warm(String(wpath), String(get(ctrl, "cwd", pwd())), wroot_raw === nothing ? nothing : String(wroot_raw)))
+            wcwd_raw = get(_safe_pwd, ctrl, "cwd")
+            wcwd = (wcwd_raw isa AbstractString && !isempty(strip(String(wcwd_raw)))) ? String(wcwd_raw) : _safe_pwd()
+            _push_pruned!(tasks, _spawn_worker_warm(String(wpath), wcwd, wroot_raw === nothing ? nothing : String(wroot_raw)))
         end
         _push_pruned!(tasks, _spawn_worker_reply(locked_io, _worker_reply_frame(frame, MSG_WORKER_CONTROL, _json_bytes(Dict{String,Any}("ok" => true, "action" => "warm_cache", "accepted" => accepted)))))
     else

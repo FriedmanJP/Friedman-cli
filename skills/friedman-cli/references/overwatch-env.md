@@ -1,10 +1,10 @@
-# Overwatch Pool, Async WAL & Environment Variables (`frdc` v2.0.0)
+# Overwatch Pool, Async WAL & Environment Variables (`frdc` v2.0.1)
 
 Operational reference for the C99 Overwatch supervisor (`frdc __overwatch`), `FRDIPC v3` worker pool, `--parallel distributed` guardrails, async `job.*` WAL, and all **26 user-configurable `FRDC_*` env vars**.
 
 ## 1. Overwatch Supervisor: Profiles, 5-Tier RSS, DRR & AIMD
 
-- **Transport & OS parity**: Multiplexes CLI compute, async jobs, and MCP calls over 24-byte big-endian `FRDIPC v3` frames (64-bit `stream_id`, `<= 64 MiB` payload, backward-compatible with `v2`) using native `epoll` (Linux), `kqueue` (macOS), and `IOCP` (Windows).
+- **Transport, CWD Isolation & Structured Status**: Multiplexes CLI compute, async jobs, and MCP calls over 24-byte big-endian `FRDIPC v3` frames (64-bit `stream_id`, `<= 64 MiB` payload, backward-compatible with `v2`) using native `epoll` (Linux), `kqueue` (macOS), and `IOCP` (Windows). Overwatch and spawned workers detach from transient caller CWDs on startup (`/` on POSIX; `%LOCALAPPDATA%`/`%WINDIR%` on Windows), and `frdc daemon status` emits structured multi-table views (`summary`, `workers`, `queues`, `scheduler`, plus `cache`/`compute_dedup` when present — zero stringified `Dict(...)`).
 - **Hardware-adaptive profiles** (auto-detected from host/cgroup RAM and CPU cores; override via `FRDC_PROFILE`):
   - `tiny` (`<= 4 GiB` or `<= 2` cores -> 1 worker), `small` (`<= 10 GiB`), `medium` (`<= 48 GiB`, asymmetric `4+2` threads for 4–7 cores & 11–25 GiB), `large` (`> 48 GiB`, up to `16` workers with automatic NUMA pinning when `numa_nodes >= 2 && w_max >= 2`).
   - Pool budget: `80% - 128 MiB` in containers, `min(50%, RAM - 2 GiB)` for `<= 32 GiB` hosts, `70%` for `> 32 GiB` hosts. Pooled workers enforce `OPENBLAS_NUM_THREADS=1` and `JULIA_OBJCACHE=0`.
@@ -39,7 +39,7 @@ Operational reference for the C99 Overwatch supervisor (`frdc __overwatch`), `FR
 
 | Variable | Default / Range | Purpose |
 |:---|:---|:---|
-| `FRDC_DATA_ROOT` | Unset (unconfined) | Confine all file reads, writes, spills, plots, and DAG `@file` paths (`realpath`) |
+| `FRDC_DATA_ROOT` | Unset (unconfined) | Confine all file reads, `--params @file` (resolved relative to caller CWD), writes, spills, plots, and DAG `@file` paths (`realpath`) |
 | `FRDC_AGENT_ID` | `"default"` | Caller agent ID for 40% queue quota, budgets, and `.frdc-spill/<agent_id>/` |
 | `FRDC_MAX_OUTPUT_BYTES` | CLI unlimited / MCP `65536` | Max inline JSON bytes before auto-spill (`0` disables spill) |
 | `FRDC_WORKER_MEM_BUDGET_MB` | Auto from pool | Per-worker RAM budget in MiB for guardrails and `--parallel distributed` |

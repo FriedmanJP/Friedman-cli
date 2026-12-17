@@ -57,7 +57,8 @@ end
 
 function _ow_build_wrapper(repo_root::String, out_dir::String)
     script = joinpath(repo_root, "tools", "build_thin_wrapper.jl")
-    cmd = `$(Base.julia_cmd()) --startup-file=no --project=$(repo_root) $(script) --output-dir $(out_dir) --strict`
+    jl_exe = Base.julia_cmd().exec[1]
+    cmd = `$(jl_exe) --startup-file=no --project=$(repo_root) $(script) --output-dir $(out_dir) --strict`
     out_buf, err_buf = IOBuffer(), IOBuffer()
     proc = run(pipeline(ignorestatus(cmd); stdin = devnull, stdout = out_buf, stderr = err_buf))
     return (exit_code = Int(proc.exitcode), termsignal = Int(proc.termsignal), stdout = String(take!(out_buf)), stderr = String(take!(err_buf)))
@@ -150,6 +151,21 @@ _ow_wait_pids_gone(pids::Vector{Int}; timeout_s::Float64 = 5.0)::Bool =
 _ow_spawn_worker(sock_path::String)::Task = Threads.@spawn Friedman.serve_worker(; pipe_path = sock_path)
 _ow_spawn_cli(exe::String, args::Vector{String}, env_pairs::Vector{Pair{String,String}})::Task =
     Threads.@spawn _ow_run_cmd(exe, args; env_pairs = env_pairs)
+
+function _ow_has_opaque_cell(env::AbstractDict)::Bool
+    for t in env["tables"]
+        cols = get(t, "columns", nothing)
+        cols isa AbstractDict || continue
+        for vec in values(cols)
+            vec isa AbstractVector || continue
+            for cell in vec
+                cell isa AbstractString || continue
+                (occursin("Dict(", cell) || occursin("Vector{Any}(", cell)) && return true
+            end
+        end
+    end
+    return false
+end
 
 function _ow_with_probe_ops(f::Function)
     solo_id, cancel_id = "core.ow-solo-probe", "core.ow-cancel-probe"
@@ -424,6 +440,49 @@ end
                     tracked_pids = _ow_extract_worker_pids(ready_ping)
 
                     ipc_env = Pair{String,String}["FRDC_SOCKET" => sock_path, "FRDC_DAEMON" => "1", "FRDC_NO_AUTOSTART" => "1"]
+
+                    # BUG-A8: Structured multi-table daemon.status parity across C99 & Julia (summary, workers, queues, scheduler)
+                    st_c99 = _ow_run_cmd(frdc_exe, String["daemon", "status", "--socket", sock_path]; env_pairs = ipc_env)
+                    @test st_c99.termsignal == 0 && st_c99.exit_code == 0
+                    st_c99_env = assert_envelope_v2(st_c99.stdout)
+                    st_jl_code, st_jl_out = Friedman.dispatch(String["daemon", "status", "--socket", sock_path])
+                    @test st_jl_code == 0
+                    st_jl_env = assert_envelope_v2(st_jl_out)
+
+                    c99_tnames = String[String(t["name"]) for t in st_c99_env["tables"]]
+                    jl_tnames = String[String(t["name"]) for t in st_jl_env["tables"]]
+                    @test c99_tnames == String["summary", "workers", "queues", "scheduler"]
+                    @test jl_tnames == c99_tnames
+                    for env_st in (st_c99_env, st_jl_env)
+                        @test env_st["status"] == "ok" && env_st["op"] == "daemon.status"
+                        @test !_ow_has_opaque_cell(env_st)
+                        by_name = Dict{String,Any}(String(t["name"]) => t for t in env_st["tables"])
+                        skv = Dict{String,Any}(String(k) => v for (k, v) in zip(by_name["summary"]["columns"]["key"], by_name["summary"]["columns"]["value"]))
+                        @test skv["running"] === true && skv["overwatch"] === true && Int(skv["pid"]) > 0 && Int(skv["workers_count"]) >= 1
+                        wcols = by_name["workers"]["columns"]
+                        @test Int(by_name["workers"]["nrows_returned"]) >= 1
+                        @test any(p -> p isa Integer && Int(p) > 0, wcols["pid"])
+                        @test any(r -> r isa Real && Float64(r) > 0.0, wcols["rss_mb"])
+                        @test "ready" in String[String(s) for s in wcols["state"]]
+                        qkeys = Set(String[String(m) for m in by_name["queues"]["columns"]["metric"]])
+                        @test qkeys == Set(["l1", "l2", "l3", "total", "buffered_bytes"])
+                        skeys = Set(String[String(m) for m in by_name["scheduler"]["columns"]["metric"]])
+                        @test "active_compute" in skeys && "max_concurrent" in skeys && "phi_mem" in skeys && "total_requests" in skeys
+                    end
+                    for (t_c, t_j) in zip(st_c99_env["tables"], st_jl_env["tables"])
+                        @test String[String(s["name"]) for s in t_c["schema"]] == String[String(s["name"]) for s in t_j["schema"]]
+                    end
+
+                    # Offline daemon.status emits clean summary table with running=false
+                    off_sock, off_extra = _ow_short_socket(dir, "offline")
+                    off_res = _ow_run_cmd(frdc_exe, String["daemon", "status", "--socket", off_sock]; env_pairs = ipc_env)
+                    @test off_res.termsignal == 0 && off_res.exit_code == 0
+                    off_env = assert_envelope_v2(off_res.stdout)
+                    @test String(off_env["tables"][1]["name"]) == "summary" && !_ow_has_opaque_cell(off_env)
+                    off_kv = Dict{String,Any}(String(k) => v for (k, v) in zip(off_env["tables"][1]["columns"]["key"], off_env["tables"][1]["columns"]["value"]))
+                    @test off_kv["running"] === false
+                    off_extra !== nothing && isdir(off_extra) && rm(off_extra; recursive = true, force = true)
+
                     denmark_path = joinpath(dir, "denmark.jld2")
                     prep = _ow_run_cmd(frdc_exe, String["data", "example", "--dataset", "denmark", "--save", denmark_path]; env_pairs = ipc_env)
                     @test prep.exit_code == 0 && isfile(denmark_path)

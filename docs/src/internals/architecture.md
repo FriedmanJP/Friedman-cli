@@ -8,7 +8,7 @@
              ▼
   ┌──────────────────────────────────────────────────────────────────┐
   │ bin/frdc (Pure C99, yyjson + miniz_tinfl)                        │
-  │  • Fast path (< 2 ms): --version, --help, schema, BM25, skill    │
+  │  • Fast path: <1ms --version/daemon.*/MCP; <10ms schema/skill    │
   │  • MCP Proxy v2: 128 slots, resources, progress, cancel, 64 KiB  │
   │  • Reads share/frdc/cli_cache.bin (FRDCACHE v3, zlib-compressed) │
   └──────────────────────────────┬───────────────────────────────────┘
@@ -50,11 +50,11 @@
 | `40` | `4` | `uint32_t` | `pillar_count` | Registered pillar count (`12`) |
 | `44` | `4` | `uint32_t` | `reserved` | Must be `0` |
 
-On startup, `packaging/thin_wrapper/frdc_thin.c` validates exact file size (`48 + comp_len`), `magic`, `version == 3`, `reserved == 0`, and CRC-32 before decompressing with `miniz_tinfl` and parsing with `yyjson`. Corrupt packs fail cleanly with exit `6` (`env/*`) and zero UB (verified under ASan + UBSan). BM25 search in C99 uses a pure-C99 `ln()` approximation matching `src/registry/registry.jl` weights. The embedded `mcp_instructions`, `mcp_resources`, and `skill_bundle` sections allow `mcp_proxy.c` (`initialize`, `resources/list`, `resources/templates/list`, `resources/read` for both `frdc://docs/*` and `frdc://schema/{op_id}`) and `frdc_thin.c` (`frdc skill print|install`) to serve offline docs and Agent Skills in `< 2 ms` with zero Julia startup and zero repo checkout; pure-Julia `src/engine/embedded_docs.jl` mirrors the same contract (reading repo files when present, or falling back to `FRDCACHE v3` in standalone sysimages).
+`packaging/thin_wrapper/frdc_thin.c` loads `FRDCACHE v3` **lazily**: `--version`, `daemon.*`, `job.*`, and daemon-routed compute skip `frdc_pack_load()` entirely (`< 1 ms`), while `schema`, `--help`, `skill`, and `serve --mcp` validate exact file size (`48 + comp_len`), `magic`, `version == 3`, `reserved == 0`, and CRC-32 before decompressing with `miniz_tinfl` and parsing with `yyjson` (`~6 ms`, `< 10 ms` cold CLI). Corrupt packs fail cleanly with exit `6` (`env/*`) and zero UB (verified under ASan + UBSan). BM25 search in C99 uses a pure-C99 `ln()` approximation matching `src/registry/registry.jl` weights. The embedded `mcp_instructions`, `mcp_resources`, and `skill_bundle` sections allow `mcp_proxy.c` (`initialize`, `resources/list`, `resources/templates/list`, `resources/read` for both `frdc://docs/*` and `frdc://schema/{op_id}`) to answer in `< 1 ms` in-process and `frdc_thin.c` (`frdc skill print|install`) to serve offline docs and Agent Skills in `< 10 ms` cold CLI with zero Julia startup and zero repo checkout; pure-Julia `src/engine/embedded_docs.jl` mirrors the same contract (reading repo files when present, or falling back to `FRDCACHE v3` in standalone sysimages).
 
 ## Zero-GC C99 Overwatch Supervisor (`__overwatch`)
 
-By default, `bin/frdc` auto-starts `<self_frdc> __overwatch --socket <sock> --engine <engine>` (`packaging/thin_wrapper/overwatch_core.c`, `overwatch_jobs.c`, `frdc_hw_detect.h`). Passing `--no-overwatch` (C99-only flag) or setting `FRDC_OVERWATCH=0` bypasses Overwatch and talks directly to a single-process `frdc-engine daemon`.
+By default, `bin/frdc` auto-starts `<self_frdc> __overwatch --socket <sock> --engine <engine>` (`packaging/thin_wrapper/overwatch_core.c`, `overwatch_jobs.c`, `frdc_hw_detect.h`), detaching both Overwatch and spawned workers from transient caller CWDs (`chdir("/")` on POSIX; `%LOCALAPPDATA%`/`%WINDIR%` on Windows) so deleting the boot directory never disrupts later requests. `frdc daemon status` emits structured multi-table views (`summary`, `workers`, `queues`, `scheduler`, plus `cache`/`compute_dedup` when present) in both C99 and Julia. Passing `--no-overwatch` (C99-only flag) or setting `FRDC_OVERWATCH=0` bypasses Overwatch and talks directly to a single-process `frdc-engine daemon`.
 
 ### Hardware-Adaptive Pool Sizing (`frdc_hw_detect.h`)
 
@@ -64,10 +64,10 @@ By default, `bin/frdc` auto-starts `<self_frdc> __overwatch --socket <sock> --en
 |:---|:---|:---|
 | `tiny` | `eff_ram_mb <= 4096` or `c_cores <= 2` | `w_min = 1, w_max = 1`, `t_def <= c_cores`, `t_int = 1`, `OPENBLAS_NUM_THREADS=1`, `JULIA_OBJCACHE=0` |
 | `small` | `eff_ram_mb <= 10240` | `w_min = 1`, RAM/CPU-bounded `w_max` (`<= 2` when forced), `t_def <= 4`, `t_int = 1` |
-| `medium` | `eff_ram_mb <= 49152` | Asymmetric elastic pool on 4–7C / 12–24 GiB (`w_min = 1, w_max = 2`; worker 0 `4+1` threads, worker 1 `2+1`); else `w_min = min(2, w_max)` |
+| `medium` | `eff_ram_mb <= 49152` | Asymmetric elastic pool on 4–7C / 11–25 GiB (`w_min = 1, w_max = 2`; worker 0 `4+1` threads, worker 1 `2+1`); else `w_min = min(2, w_max)` |
 | `large` | `eff_ram_mb > 49152` | Multi-worker pool sized via `FRDC_WORKERS` (clamped by compile-time C `#define FRDC_OW_MAX_WORKERS 16`), `w_min >= 2`, `t_def <= 4` (`<= 8` on `>= 64C / >= 192 GiB`), optional `FRDC_NUMA_PIN` |
 
-Every pooled worker pins `OPENBLAS_NUM_THREADS=1` (preventing BLAS oversubscription) and `JULIA_OBJCACHE=0` (avoiding shared object-cache lock corruption if hard-killed under `T4` OOM protection). Elastic scale-up triggers on queue wait `> 20 ms` or L1 queueing behind L3; idle workers scale down after `120 s` (`FRDC_IDLE_SECONDS`).
+Every pooled worker pins `OPENBLAS_NUM_THREADS=1` (preventing BLAS oversubscription) and `JULIA_OBJCACHE=0` (avoiding shared object-cache lock corruption if hard-killed under `T4` OOM protection). Elastic scale-up triggers on queue wait `> 20 ms` or L1 queueing behind L3; extra idle workers scale down after `120 s` (`OW_SCALEDOWN_IDLE_MS`), while whole-broker idle auto-shutdown defaults to `1800 s` (`FRDC_IDLE_SECONDS`).
 
 ### 4-Lane DRR Queueing, AIMD Limiter & 5-Tier RSS Governance
 

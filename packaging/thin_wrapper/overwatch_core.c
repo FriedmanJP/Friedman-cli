@@ -1856,7 +1856,7 @@ static char *ow_build_envelope_v2_error_str(
     yyjson_mut_val *root = yyjson_mut_obj(doc);
     yyjson_mut_doc_set_root(doc, root);
 
-    const char *cli_v = (ow->pack && ow->pack->cli_version) ? ow->pack->cli_version : "2.0.0";
+    const char *cli_v = (ow->pack && ow->pack->cli_version) ? ow->pack->cli_version : "2.0.1";
     const char *mems_v = (ow->pack && ow->pack->mems_version) ? ow->pack->mems_version : "2.1.3";
     const char *jl_v = (ow->pack && ow->pack->julia_version) ? ow->pack->julia_version : "1.13";
 
@@ -2794,7 +2794,7 @@ static void ow_handle_hello(
     yyjson_mut_doc_set_root(doc, root);
 
     uint32_t crc = ow->pack ? ow->pack->header.crc32 : 0U;
-    const char *cli_v = (ow->pack && ow->pack->cli_version) ? ow->pack->cli_version : "2.0.0";
+    const char *cli_v = (ow->pack && ow->pack->cli_version) ? ow->pack->cli_version : "2.0.1";
 
     yyjson_mut_obj_add_bool(doc, root, "ok", true);
     yyjson_mut_obj_add_int(doc, root, "protocol_version", (int)FRDIPC_VERSION_3);
@@ -2860,7 +2860,7 @@ static void ow_handle_ping(
         yyjson_mut_arr_append(w_arr, wo);
     }
 
-    const char *cli_v = (ow->pack && ow->pack->cli_version) ? ow->pack->cli_version : "2.0.0";
+    const char *cli_v = (ow->pack && ow->pack->cli_version) ? ow->pack->cli_version : "2.0.1";
 
     yyjson_mut_obj_add_bool(doc, root, "ok", true);
     yyjson_mut_obj_add_bool(doc, root, "overwatch", true);
@@ -4088,6 +4088,27 @@ static int ow_shutdown_complete(const ow_broker_t *ow, uint64_t now) {
             (now - ow->shutdown_start_ms) >= OW_SHUTDOWN_FLUSH_MIN_MS) ? 1 : 0;
 }
 
+#ifdef _WIN32
+static const wchar_t *ow_win_resolve_stable_cwd(wchar_t *buf, DWORD cap) {
+    if (!buf || cap < 4UL) return NULL;
+    DWORD n = GetEnvironmentVariableW(L"LOCALAPPDATA", buf, cap);
+    if (n > 0UL && n < cap) {
+        DWORD attr = GetFileAttributesW(buf);
+        if (attr != INVALID_FILE_ATTRIBUTES && (attr & FILE_ATTRIBUTE_DIRECTORY) != 0UL) {
+            return buf;
+        }
+    }
+    UINT wn = GetWindowsDirectoryW(buf, (UINT)cap);
+    if (wn > 0U && wn < (UINT)cap) {
+        DWORD attr = GetFileAttributesW(buf);
+        if (attr != INVALID_FILE_ATTRIBUTES && (attr & FILE_ATTRIBUTE_DIRECTORY) != 0UL) {
+            return buf;
+        }
+    }
+    return NULL;
+}
+#endif
+
 int frdc_overwatch_main(
     const frdc_pack_t *pack,
     const char *engine_path,
@@ -4174,6 +4195,19 @@ int frdc_overwatch_main(
         free(ow);
         return 6;
     }
+
+    /* Detach Overwatch and all spawned workers from any transient caller CWD */
+#ifdef _WIN32
+    {
+        wchar_t stable_cwd[FRDC_PATH_MAX];
+        const wchar_t *cwd_target = ow_win_resolve_stable_cwd(stable_cwd, (DWORD)FRDC_PATH_MAX);
+        if (cwd_target != NULL) {
+            (void)SetCurrentDirectoryW(cwd_target);
+        }
+    }
+#else
+    if (chdir("/") != 0) {}
+#endif
 
     /* Spawn initial w_min workers immediately */
     int init_workers = ow->plan.w_min;

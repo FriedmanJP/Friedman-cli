@@ -1,7 +1,7 @@
 # Microsoft Store MSIX Submission Runbook
 
 This document covers packaging, local certification, and submission of the unsigned
-Store MSIX package for **Friedman-cli v2.0.0** (`frdc`) to Microsoft Partner Center.
+Store MSIX package for **Friedman-cli v2.0.1** (`frdc`) to Microsoft Partner Center.
 
 ## Partner Center Identity
 
@@ -16,7 +16,8 @@ Store MSIX package for **Friedman-cli v2.0.0** (`frdc`) to Microsoft Partner Cen
 | Entry executable & alias | `bin\frdc.exe` (`AppExecutionAlias`: `frdc.exe`, `desktop4:Subsystem="console"`) |
 | Sibling engine binary | `bin\frdc-engine.exe` (with `share\frdc\cli_cache.bin`, `share\mems\data`, `share\mems\assets`) |
 | License | `GPL-3.0-only` |
-| Documentation & Privacy Policy URL | `https://api.friedman.jp/Friedman-cli/stable/` |
+| Documentation URL | `https://api.friedman.jp/Friedman-cli/stable/` |
+| Privacy Policy URL | `https://api.friedman.jp/Friedman-cli/privacy/` |
 
 > **Store `.msix` vs. GitHub sideload `.msix`:**
 > - **Store upload (`-Mode store`)** uses `CN=B2EE8C32-50BC-46BC-B4B2-3BA1AB9A6ECB` and is
@@ -106,15 +107,15 @@ Copy and paste the following text into Partner Center under **Submission options
      ```powershell
      julia +1.13 build_release.jl
      pwsh -File packaging/msix/pack_msix.ps1 `
-       -Version 2.0.0 `
-       -OutputPath build\frdc-v2.0.0-windows-x86_64-store.msix `
+       -Version 2.0.1 `
+       -OutputPath build\frdc-v2.0.1-windows-x86_64-store.msix `
        -Mode store
      ```
 
 2. **Pre-submission Windows App Certification Kit (`appcert.exe`) check (on Windows):**
    ```powershell
    & "C:\Program Files (x86)\Windows Kits\10\App Certification Kit\appcert.exe" `
-     test -appxpackagepath "build\frdc-v2.0.0-windows-x86_64-store.msix" `
+     test -appxpackagepath "build\frdc-v2.0.1-windows-x86_64-store.msix" `
      -reportoutputpath "appcert-report.xml"
    ```
    Confirm `OVERALL_RESULT="PASS"` in `appcert-report.xml`.
@@ -127,8 +128,9 @@ Copy and paste the following text into Partner Center under **Submission options
    - Under **Packages**, upload `frdc-vX.Y.Z-windows-x86_64-store.msix` (x64, unsigned).
    - Under **Store listings**, attach `packaging/msix/store-assets/StoreListing300x300.png` (300x300),
      terminal screenshots, `GPL-3.0-only` license & Corresponding Source link
-     (`https://github.com/FriedmanJP/Friedman-cli/releases`), and Documentation / Privacy Policy URL:
-     `https://api.friedman.jp/Friedman-cli/stable/`.
+     (`https://github.com/FriedmanJP/Friedman-cli/releases`), Documentation URL
+     (`https://api.friedman.jp/Friedman-cli/stable/`), and Privacy Policy URL
+     (`https://api.friedman.jp/Friedman-cli/privacy/`).
    - Include the `runFullTrust` justification above under **Notes for certification**.
 
 4. **Post-publication clean-machine verification (Julia-free Windows 11):**

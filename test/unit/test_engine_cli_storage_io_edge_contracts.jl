@@ -85,6 +85,19 @@ using Friedman
             ec_err, out_err = Friedman.dispatch(["-x"]; ctx = ctx_m)
             @test ec_err == 2 && occursin("usage/short-flag-unsupported", out_err)
 
+            # _safe_pwd & JSON parse error scrubbing edge contracts
+            @test !isempty(Friedman._safe_pwd())
+            san1 = Friedman._sanitize_json_parse_error(
+                ArgumentError("invalid JSON at byte position 4 while parsing type Any: InvalidChar\nSECRET_CANARY_SNIPPET\n"),
+            )
+            @test occursin("byte position 4", san1) && occursin("InvalidChar", san1) && !occursin("SECRET_CANARY_SNIPPET", san1)
+            san2 = Friedman._sanitize_json_parse_error(
+                ArgumentError("encountered invalid escape character in json string: \"\\qSECRET_CANARY\""),
+            )
+            @test !occursin("SECRET_CANARY", san2)
+            san3 = Friedman._sanitize_json_parse_error(ErrorException("raw SECRET_CANARY payload"))
+            @test san3 == "malformed JSON syntax" && !occursin("SECRET_CANARY", san3)
+
             # Top-level Friedman.main & julia_main entrypoints + worker arg errors
             @test Friedman.main(["--version"]) == Cint(0)
             @test Friedman.main(["-x"]) == Cint(2)
@@ -333,7 +346,14 @@ using Friedman
                 try
                     Friedman.write_frame(c, Friedman.IPCFrame(Friedman.MSG_EXEC_REQ, Vector{UInt8}(codeunits("{bad json"))))
                     rfr = Friedman.read_frame(c)
-                    @test rfr !== nothing
+                    @test rfr !== nothing && rfr.msg_type == Friedman.MSG_EXEC_DONE
+                    rbody = JSON3.read(String(rfr.payload))
+                    @test Int(rbody["exit_code"]) in 1:6
+                    renv = JSON3.read(String(rbody["output"]))
+                    @test Int(renv["schema_version"]) == 2
+                    @test renv["mode"] == "single" && renv["status"] == "error"
+                    @test renv["nodes"] === nothing && renv["error"] !== nothing
+                    @test haskey(renv, :meta) && haskey(renv, :tables) && haskey(renv, :reports) && haskey(renv, :artifacts) && haskey(renv, :warnings)
                 finally
                     close(c)
                 end
@@ -388,7 +408,7 @@ using Friedman
 
             # Envelope: horizon range, select vector, JSON control char escaping, Symbol/Table/Envelope write
             @test Friedman._parse_horizon_filter("0:3") == Set([0, 1, 2, 3])
-            @test Friedman._parse_horizon_filter(3.14) === nothing
+            @test_throws Friedman.FrdcError Friedman._parse_horizon_filter(3.14)
             @test Friedman._parse_select_list(["a", "b"]) == ["a", "b"]
             @test Friedman._parse_select_list(123) === nothing
             io = IOBuffer()
