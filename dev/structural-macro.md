@@ -26,7 +26,7 @@ For the auto-generated full tables of all **33 canonical presets**, **15 reusabl
 
 Mode A builds models strictly through `MacroEconometricModels` IR constructors with zero `eval`:
 
-- **48 Built-In Presets & Blocks (`structural.preset`)**: **33 canonical models** across **9 families** (`ct_olg`, `dsge`, `ge_ri`, `ha`, `macro_finance`, `ri`, `sam`, `sovereign`, `sticky_info`) plus **15 reusable blocks** (`7` `MEM.Presets` shared blocks + `8` top-level modular DMP/SAM blocks). List exact live ASCII kwargs via `frdc structural preset --list`, and instantiate with `--name <preset> --overrides '{...}' [--info '{...}'] --save econ.jld2`.
+- **48 Built-In Presets & Blocks (`structural.preset`)**: **33 canonical models** across **9 families** (`ct_olg`, `dsge`, `ge_ri`, `ha`, `macro_finance`, `ri`, `sam`, `sovereign`, `sticky_info`) plus **15 reusable blocks** (`7` `MEM.Presets` shared blocks + `8` top-level modular DMP/SAM blocks). List exact live ASCII kwargs via `frdc structural preset --list`, instantiate with `--name <preset> --overrides '{...}' [--info '{...}'] --save econ.jld2`, and inspect live parameters across all block-based presets and Mode A/B economies via `frdc handle show --handle econ.jld2 --view parameters`.
 - **Custom Economies (`structural.build --spec / --spec-file`)**: Backed by `build_economy_from_json`. Equations accept Unicode `𝔼[...]` **and** the **JSON-only ASCII rewrite `E_expect(...)`** (with optional conditioning vintage/channel args), smooth helpers (`expm1`, `expm1_div`, `clamp`, `ifelse`), `NoisyChannel` `signal` declarations, and multi-block composition combining custom blocks with `"preset_block"` entries (including all 8 DMP/SAM blocks):
 
 ```json
@@ -45,13 +45,13 @@ Mode A builds models strictly through `MacroEconometricModels` IR constructors w
 }
 ```
 
-- **Observations (`structural.observe`)**: Build an `ObservationModel` from `--observables`, `--measurement-error`, `--prefilter none|demean|hp|first_diff` (`--hp-lambda`), JSON `--spec`, or `@observe` `.jl` DSL.
-- **Priors (`structural.priors`)**: Supports moment-specified marginals (`NormalMS`, `BetaMS`, `GammaMS`, `InvGamma1MS`, `InvGamma2MS`, `UniformMS`), standard distributions (`Normal`, `Beta`, `Gamma`, `InverseGamma`, `InverseGamma1`, `Uniform`, `LogNormal`, `Exponential`, `TDist`), and multivariate `JointPrior` (`MvNormal`) in both JSON and `@priors` `.jl` DSL.
+- **Observations (`structural.observe`)**: Build an `ObservationModel` from `--observables`, `--measurement-error`, `--prefilter none|demean|first_diff|hp|hamilton|bk` (`--hp-lambda`), JSON `--spec`, or `@observe` `.jl` DSL. On `structural.estimate`, `--observe` uses `:handle_or_json` (accepting a handle/file path, comma-separated names, JSON string, or inline JSON object in `--params`/DAG/MCP).
+- **Priors (`structural.priors`)**: Supports moment-specified marginals (`NormalMS`, `BetaMS`, `GammaMS`, `InvGamma1MS`, `InvGamma2MS`, `UniformMS`), standard distributions (`Normal`, `Beta`, `Gamma`, `InverseGamma`, `InverseGamma1`, `Uniform`, `LogNormal`, `Exponential`, `TDist`), and multivariate `JointPrior` (`MvNormal`) in both JSON and `@priors` `.jl` DSL. On `structural.estimate`, `--priors` uses `:handle_or_json` (accepting a handle/file path, JSON string, or inline JSON object in `--params`/DAG/MCP).
 - **5 Information Structures (`structural.information` & `--info`)**: `full` (`FullInformation`), `shannon` (`Shannon`), `sticky` (`StickyInformation`), `cognitive` (`CognitiveDiscounting`), and `noisy` (`NoisyChannel`, accepting `precision`, `sigma_v`, or `H`/`Sigma_v`, plus optional `signal`).
 
 ## Mode B — Zero-`eval` 3-Stage AST DSL Sandbox
 
-Pass `.jl` structural definitions to `structural.build --dsl model.jl` (or inline `--code '...'`, with `--target <binding>` when a script defines multiple artifacts). `Friedman-cli` **never calls `Core.eval`, `Base.eval`, `Base.include`, or `Base.invokelatest`**, ensuring zero world-age increments and zero cross-request leakage inside resident workers.
+Pass `.jl` structural definitions to `structural.build --dsl model.jl` (or inline `--code '...'`, with `--target <binding>` when a script defines multiple artifacts). The DSL sandbox and core engine **never call `Core.eval`, `Base.eval`, `Base.include`, or `Base.invokelatest`** (`Base.invokelatest` is confined strictly to optional `src/engine/distributed_burst.jl` dynamic `Distributed` loading), ensuring zero world-age increments and zero cross-request leakage inside resident workers.
 
 ### Supported Macros & Pure-Data Primitives
 
@@ -107,8 +107,8 @@ end
 See [Presets, Blocks & Datasets](https://api.friedman.jp/Friedman-cli/stable/reference/presets-and-datasets.md) for the complete generated solver (`16`), estimator (`10`), and filter (`4`) tables. Key CLI contracts and option traps:
 
 - **Normative Hyphenated Estimator Choices (`structural.estimate --estimator`)**: `mle`, `rwmh`, `hmc`, `nuts`, `smc`, `smc2`, **`dsge-var`**, **`irf-matching`**, `smm`, **`analytical-gmm`** (always hyphenated on the CLI, never underscores).
-- **Constructor Option Traps (`--estimator-opts`)**:
-  - `hmc` / `nuts`: use **`burnin`** (rejects `n_warmup`, emits RFC 6902 patch).
+- **Constructor Option Traps (`--estimator-opts`)** *(all emit `retryable = true` with canonical two-op `remove`+`add` RFC 6902 patches under `/params/estimator_opts/...`)*:
+  - `hmc` / `nuts`: use **`burnin`** (rejects `n_warmup`).
   - `smc`: use **`n_smc`** (rejects `n_particles`).
   - `smc2`: accepts **both** `n_smc` (parameter particles) and `n_particles` (state particles), plus `--delayed-acceptance false|true|pf|kalman`, `--screen-method pf|kalman`, `--mutation rwmh|mala|hmc`, `--block-strategy random|partitioned`, and `--fixed-blocks`.
   - `dsge-var`: use **`n_particles`** (rejects `n_smc`).
@@ -119,7 +119,7 @@ See [Presets, Blocks & Datasets](https://api.friedman.jp/Friedman-cli/stable/ref
 
 ## Production Estimation: `--problem-only`, `--scout`, Checkpoints & Distributed Burst
 
-1. **Stage reusable problem**: `structural.estimate --economy econ.jld2 --data obs.csv --observe "y,pi_inf,r" --priors priors.json --problem-only --save prob.jld2` saves an `EstimationProblem` handle (downstream calls using `--economy prob.jld2` no longer need `--data`/`--observe`/`--priors`).
+1. **Stage reusable problem**: `structural.estimate --economy econ.jld2 --data obs.csv --observe "y,pi_inf,r" --priors priors.json --problem-only --save prob.jld2` saves an `EstimationProblem` handle (downstream calls using `--economy prob.jld2` no longer need `--data`/`--observe`/`--priors`). Posterior predictive checks (`structural.predictive --mode check`) support `--cols` and auto-subset multi-column `--data` by `obj.observables` when `--cols` is omitted.
 2. **Pilot with `--scout` before committing**: `--scout` clamps estimator budgets to a fast diagnostic run (`rwmh`/`hmc`/`nuts`: `n_draws <= 40, burnin <= 10, n_chains = 1`; `smc`: `n_smc <= 40, max_stages <= 8`; `smc2`: `n_smc <= 32, n_particles <= 64, max_stages <= 6`; `dsge-var`: `n_draws <= 40, n_particles <= 40`; `smm`: `max_iter <= 20, n_sim <= 2, T_sim <= 100`; `mle`: `max_iter <= 25`) and returns `{scout, estimator, n_params, n_obs, n_periods, loglik, finite_loglik, elapsed_ms, recommended_params}`.
 3. **Checkpoint & Resume**: Pass `--checkpoint-to ckpt.jld2` to atomically save warm-start state, and `--resume-from ckpt.jld2` on subsequent production runs (`BayesianDSGE`, `DSGEEstimation`, or `EstimationProblem` handles warm-start `theta0`).
 4. **Parallelism (`--parallel auto|threads|distributed`, `--dist-workers N`)**: Supported on `structural.estimate`, `structural.sovereign-moments`, and `structural.asset-pricing`.

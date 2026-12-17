@@ -8,11 +8,11 @@ Source: https://api.friedman.jp/Friedman-cli/stable/index.md
 
 # Friedman-cli (`frdc`)
 
-`Friedman-cli` (`frdc` **v2.0.0**) is an agent-native econometric and structural-macro CLI/MCP runtime over [MacroEconometricModels.jl](https://api.friedman.jp/MacroEconometricModels.jl/stable/) (`=2.1.3`) and Julia `1.13+`: **403** deterministic operations, pure JLD2 v2 storage, zero-GC C99 Overwatch (`FRDIPC v3`), **4** non-stdlib `[deps]` (`MacroEconometricModels`, `JLD2`, `JSON3`, `Tables`), and **`GPL-3.0-only`** licensing.
+`Friedman-cli` (`frdc` **v2.0.1**) is an agent-native econometric and structural-macro CLI/MCP runtime over [MacroEconometricModels.jl](https://api.friedman.jp/MacroEconometricModels.jl/stable/) (`=2.1.3`) and Julia `1.13+`: **403** deterministic operations, pure JLD2 v2 storage, zero-GC C99 Overwatch (`FRDIPC v3`), **4** non-stdlib `[deps]` (`MacroEconometricModels`, `JLD2`, `JSON3`, `Tables`), and **`GPL-3.0-only`** licensing.
 
 ## Progressive 3-Depth Discovery
 
-All 403 operation schemas total `~258k` tokens combined; never bulk-load them. Query Draft 2020-12 contracts on demand (`< 2 ms` in-process from C99 `FRDCACHE v3`):
+All 403 operation schemas total `~258k` tokens combined; never bulk-load them. Query Draft 2020-12 contracts on demand (`< 10 ms` cold C99 CLI; `< 1 ms` in-process MCP & `--version`/`daemon.*`):
 
 ```bash
 frdc schema                                  # Depth 0: 12 pillars & op counts (~148 tok)
@@ -35,12 +35,12 @@ Every op maps to a 12-bit `--pillars` bitmask (`0x0FFF` = all 403; `control` `0x
 | `0x0010` | `multivariate` | `83` | VAR/BVAR/TVP/MF-VAR, VECM, PVAR, SVAR (28 IDs), LP, factors, IRF/FEVD/HD | [multivariate](https://api.friedman.jp/MacroEconometricModels.jl/stable/api/multivariate/) |
 | `0x0020` | `regression` | `45` | OLS, IV/2SLS/LIML, quantile, RDD, logit/probit/count, panel FE/RE, DiD, GMM | [regression](https://api.friedman.jp/MacroEconometricModels.jl/stable/api/regression/) |
 | `0x0040` | `teststat` | `109` | Unit-root, cointegration, breaks, panel UR/coint, forecast & residual tests | [teststat](https://api.friedman.jp/MacroEconometricModels.jl/stable/api/teststat/) |
-| `0x0080` | `structural` | `34` | 33 presets + 15 blocks, zero-eval DSL, 16 solvers, 10 estimators, OPP | [structural](https://api.friedman.jp/MacroEconometricModels.jl/stable/api/structural/) |
+| `0x0080` | `structural` | `34` | 33 models + 15 blocks (48 total), zero-eval DSL, 16 solvers, 10 est, OPP | [structural](https://api.friedman.jp/MacroEconometricModels.jl/stable/api/structural/) |
 | `0x0100` | `io` | `24` | Leontief/Ghosh multipliers, RAS, linkages, SDA, Baqaee-Farhi networks | [io](https://api.friedman.jp/MacroEconometricModels.jl/stable/api/io/) |
 | `0x0200` | `reporting` | `2` | Polymorphic tri-backend report (text/latex/html) & citations | [reporting](https://api.friedman.jp/MacroEconometricModels.jl/stable/api/reporting/) |
 | `0x0400` | `plotting` | `1` | Headless SVG/PNG/PDF/HTML plotting (--describe, --var-labels, --batch) | [plotting](https://api.friedman.jp/MacroEconometricModels.jl/stable/api/plotting/) |
 | `0x0800` | `control` | `18` | schema, run (DAG), sweep, job.*, serve (MCP), daemon.*, cache.* | — |
-| `0x0FFF` | **Total** | **403** | `385` domain + `18` control (`frdc` v2.0.0 / MEMs v2.1.3) | [docs](https://api.friedman.jp/MacroEconometricModels.jl/stable/) |
+| `0x0FFF` | **Total** | **403** | `385` domain + `18` control (`frdc` v2.0.1 / MEMs v2.1.3) | [docs](https://api.friedman.jp/MacroEconometricModels.jl/stable/) |
 
 ## Guide Navigation Matrix
 
@@ -52,7 +52,7 @@ Every op maps to a 12-bit `--pillars` bitmask (`0x0FFF` = all 403; `control` `0x
 | [Structural Macro & DSL](https://api.friedman.jp/Friedman-cli/stable/structural-macro.md) | `core` | Mode A JSON vs Mode B AST DSL sandbox, solvers/estimators/filters, `--scout`, OPP |
 | [Canonical Recipes](https://api.friedman.jp/Friedman-cli/stable/recipes.md) | `core` | 13 verified copy-paste recipes across all 11 pillars, DAG, sweep, jobs & MCP |
 | [Footguns & Recovery](https://api.friedman.jp/Friedman-cli/stable/footguns-and-recovery.md) | `core` | Top-16 LLM agent footguns + symptom -> `error.code` -> RFC 6902 playbook |
-| [Presets & Datasets](https://api.friedman.jp/Friedman-cli/stable/reference/presets-and-datasets.md) | `core` | Auto-generated 33 presets, 15 blocks, 16 solvers, 10 estimators, 13 datasets, 36 DGPs |
+| [Presets & Datasets](https://api.friedman.jp/Friedman-cli/stable/reference/presets-and-datasets.md) | `core` | Auto-generated 48 presets/blocks (33 models + 15 blocks: 40 `MEM.Presets` + 8 DMP/SAM), 16 solvers, 10 est, 13 datasets, 36 DGPs |
 | [Errors & Env Vars](https://api.friedman.jp/Friedman-cli/stable/reference/errors-and-env.md) | `core` | Auto-generated canonical `FrdcError` codes by namespace & 32 `FRDC_*` env vars |
 | [Operations Index](https://api.friedman.jp/Friedman-cli/stable/reference/ops-index.md) | `optional` | Auto-generated 1-line index of all 403 operations by pillar |
 | [Runtime Architecture](https://api.friedman.jp/Friedman-cli/stable/internals/architecture.md) | `optional` | C99 `FRDCACHE v3`, Overwatch `T0`–`T4`/DRR/AIMD, `FRDIPC v3`, atomic JLD2, packaging |
@@ -65,7 +65,7 @@ Every op maps to a 12-bit `--pillars` bitmask (`0x0FFF` = all 403; `control` `0x
 | `llms-full.txt` | [stable/llms-full.txt](https://api.friedman.jp/Friedman-cli/stable/llms-full.txt) | Concatenated 9 `core` pages (`<= 32.5k tok`) |
 | `.md` Mirrors | `https://api.friedman.jp/Friedman-cli/stable/<page>.md` | Clean YAML-frontmatter Markdown per page |
 | JSON Schemas | [envelope-v2.json](https://api.friedman.jp/Friedman-cli/stable/schema/envelope-v2.json) & [dag-v2.json](https://api.friedman.jp/Friedman-cli/stable/schema/dag-v2.json) | Normative Draft 2020-12 wire & DAG schemas |
-| Agent Skill | `skills/friedman-cli/SKILL.md`, `frdc skill install\|print` | Offline `agentskills.io` bundle (`< 2 ms` C99, zero repo checkout) & `AGENTS.md` |
+| Agent Skill | `skills/friedman-cli/SKILL.md`, `frdc skill install\|print` | Offline `agentskills.io` bundle (`< 10 ms` C99 CLI / `< 1 ms` MCP, zero repo checkout) & `AGENTS.md` |
 | MCP Resources | `frdc://docs/{quickref,footguns,recipes,skill}`, `frdc://schema/{op_id}` | Zero-Julia `InitializeResult.instructions` + on-demand docs & live schemas |
 
 <!-- page: quickref.md -->
@@ -73,7 +73,7 @@ Source: https://api.friedman.jp/Friedman-cli/stable/quickref.md
 
 # Agent Quickref
 
-Single-page operational cheat sheet for LLM agents invoking `frdc` v2.0.0 (`MacroEconometricModels.jl` `=2.1.3`). For full normative rules, see [Agent Contract](https://api.friedman.jp/Friedman-cli/stable/agent-contract.md); for full catalogs, see [Presets, Blocks & Datasets](https://api.friedman.jp/Friedman-cli/stable/reference/presets-and-datasets.md) and [Error Codes & Environment Variables](https://api.friedman.jp/Friedman-cli/stable/reference/errors-and-env.md).
+Single-page operational cheat sheet for LLM agents invoking `frdc` v2.0.1 (`MacroEconometricModels.jl` `=2.1.3`). For full normative rules, see [Agent Contract](https://api.friedman.jp/Friedman-cli/stable/agent-contract.md); for full catalogs, see [Presets, Blocks & Datasets](https://api.friedman.jp/Friedman-cli/stable/reference/presets-and-datasets.md) and [Error Codes & Environment Variables](https://api.friedman.jp/Friedman-cli/stable/reference/errors-and-env.md).
 
 ## Invocation Grammar
 
@@ -83,20 +83,20 @@ frdc [leading-global-flags] <op-path> [op-flags | --params '{...}'|@file|-] [tra
 
 - **Operation path**: `1`–`3` space-separated tokens (`estimate multivariate var`) or dot-ID (`estimate.multivariate.var`).
 - **Long-only `--kebab-case`**: Zero single-letter short flags (`-f`, `-v`, `-h` -> exit `2`, `usage/short-flag-unsupported`). Negative numbers (`-1`, `-.25`) are parsed as values.
-- **Shadowing rule**: Trailing flags after `<op-path>` bind to the operation; **place colliding global flags BEFORE `<op-path>`** (notably `--horizons` on 27 ops, `--format` on `report.refs`, `--agent-id` on `job.submit`/`job.list`).
+- **Shadowing & collision-free aliases**: Trailing flags after `<op-path>` bind to the operation; **place colliding global flags BEFORE `<op-path>`** (`--horizons` on 27 ops, `--format` on `report.refs`, `--agent-id` on `job.submit`/`job.list`, `--view` on 4 ops, `--conditions` on `forecast.conditional`), or use the **7 collision-free global aliases** anywhere (leading or trailing): `--out-format`, `--slice-horizons`, `--slice-shocks`, `--slice-vars`, `--slice-view`, `--slice-max-rows`, `--caller-agent-id`.
 - **Positional shorthands (6 ops ONLY)**: `run <spec>`, `schema [<pillar>|<op>]`, `job status <id>`, `job result <id>`, `job cancel <id>`, `job wait <id1> [<id2>...]`. All other positionals fail (`usage/unexpected-positional`).
 - **Boolean & array flags**: Booleans accept `--flag`, `--flag=true|false`, `--no-<flag>`. Arrays accept CSV (`a,b`), repeated flags, or ranges (`0:4:20`). Passing the same key in both `--params` and a CLI flag throws `usage/conflicting-options`.
-- **Offline Skill & MCP Resources (`< 2 ms` C99)**: Run `frdc skill install [--agent generic|claude|codex|antigravity|cursor] [--target <dir>] [--force]` (or `frdc --format text skill print`) with zero repo checkout; `frdc serve --mcp` delivers `InitializeResult.instructions` plus zero-Julia `resources/read` for `frdc://docs/{quickref,footguns,recipes,skill}` and `frdc://schema/{op_id}`.
+- **Offline Skill & MCP Resources (`< 10 ms` C99 CLI / `< 1 ms` MCP)**: Run `frdc skill install [--agent generic|claude|codex|antigravity|cursor] [--target <dir>] [--force]` (or `frdc --format text skill print`) with zero repo checkout; `frdc serve --mcp` delivers `InitializeResult.instructions` plus zero-Julia `resources/read` for `frdc://docs/{quickref,footguns,recipes,skill}` and `frdc://schema/{op_id}`.
 
 ## Global & Meta Flags
 
 | Category | Flags & Defaults |
 |:---|:---|
-| **Output & Slicing** | `--format json\|ndjson\|csv\|text\|latex\|html` (`json`); `--table-layout columnar\|rows` (`columnar`); `--detail full\|summary` (`full`, head 5 + tail 5); `--view <name>`; `--select <cols>`; `--horizons <list\|a:s:b>`; `--shocks <list>`; `--vars <list>`; `--max-rows <n>`; `--precision exact\|0..16` (`exact`); `--max-output-bytes <B>` (CLI unlimited, MCP `65536`, `0` disables) |
+| **Output & Slicing** | `--format`/`--out-format json\|ndjson\|csv\|text\|latex\|html` (`json`); `--table-layout columnar\|rows` (`columnar`); `--detail full\|summary` (`full`, head 5 + tail 5); `--view`/`--slice-view <name>`; `--select <cols>`; `--horizons`/`--slice-horizons <list\|a:s:b>`; `--shocks`/`--slice-shocks <list>`; `--vars`/`--slice-vars <list>`; `--max-rows`/`--slice-max-rows <n>`; `--precision exact\|0..16` (`exact`); `--max-output-bytes <B>` (CLI unlimited, MCP `65536`, `0` disables). Frequentist JSON & text CIs default uniformly to `95%` (`--conf-level` overrides); VAR/LP IRF reports normalize to 0-based `h=0..H-1`. |
 | **Storage, Plot & Seed** | `--save <file.jld2\|ws.jld2#key>`; `--save-plot <out.svg\|png\|pdf\|html>`; `--plot-theme default\|dark` (`default`); `--seed <u64>` (`42`); `--params '{...}'\|@file\|-`; `--log-level debug\|info\|warn\|error` (`warn`, stderr only) |
-| **Async, Agent & Budget** | `--agent-id <id>` (`default`); `--async` (detached job); `--async-fallback` + `--wait-ms <ms>` (sync-to-async promotion); `--budget-wall-ms <ms>`; `--budget-ram-mb <MiB>` |
+| **Async, Agent & Budget** | `--agent-id`/`--caller-agent-id <id>` (`default`); `--async` (detached job); `--async-fallback` + `--wait-ms <ms>` (sync-to-async promotion); `--budget-wall-ms <ms>`; `--budget-ram-mb <MiB>` |
 | **Runtime & Safety** | `--no-daemon`; `--no-overwatch` *(C99 binary ONLY; sets `FRDC_OVERWATCH=0`)*; `--unsafe-allow-heavy` (bypass memory/distributed guardrails) |
-| **Meta (0-Julia C99)** | `--version`, `--help`, `--warranty`, `--conditions` |
+| **Meta** | `--version`, `--help` *(0-Julia C99)*; `--warranty`, `--conditions` *(invoke Julia; `--conditions` shadowed by `forecast.conditional`)* |
 
 ## Handle & Dataset URI Rules
 
@@ -127,7 +127,7 @@ frdc structural preset --name woodford_2003 --save wf.jld2
 frdc structural solve --handle wf.jld2 --save wf_sol.jld2
 
 # 5. Single-shot zero-copy DAG (VAR -> parallel IRF + Forecast)
-frdc run '{"schema_version":2,"seed":42,"nodes":[{"id":"fit","op":"estimate.multivariate.var","params":{"data":":denmark","cols":["LRM","LRY","IBO","IDE"],"lags":2},"persist":"ws.jld2#var2","emit":false},{"id":"irf","op":"irf","params":{"handle":"$fit","horizons":12,"method":"cholesky"},"plot":"irf.svg","emit":{"horizons":[0,1,4,8,12]}},{"id":"fc","op":"forecast.run","params":{"handle":"$fit","horizons":8},"report":"latex"}]}'
+frdc run '{"schema_version":2,"seed":42,"nodes":[{"id":"fit","op":"estimate.multivariate.var","params":{"data":":denmark","cols":["LRM","LRY","IBO","IDE"],"lags":2},"persist":"ws.jld2#var2","emit":false},{"id":"irf","op":"irf","params":{"handle":"$fit","horizons":20,"method":"cholesky"},"plot":"irf.svg","emit":{"horizons":[0,1,4,8,12]}},{"id":"fc","op":"forecast.run","params":{"handle":"$fit","horizons":8},"report":"latex"}]}'
 ```
 
 ## Exit Codes (`0..6` + `130`)
@@ -140,16 +140,16 @@ frdc run '{"schema_version":2,"seed":42,"nodes":[{"id":"fit","op":"estimate.mult
 | `3` | `data/*` | Missing file, non-`.jld2`, bundle mismatch, non-serializable type, `DataValidationError`, `SerializationError` |
 | `4` | `spec/*` | Specification error, dimension mismatch, wrong handle type (`SpecificationError`) |
 | `5` | `model/*` | Numerical/econometric failure (`ConvergenceError`, `IdentificationError`, `SingularSystemError`, `DSGESolveError`, `StochasticSingularityError`) |
-| `6` | `env/*` | Missing optional dep, IPC/Overwatch unavailable, queue/quota/RSS/OOM/budget rejection, cancelled, unsupported distributed ext |
-| `130` | — | Interrupted by `SIGINT` or cancelled async job |
+| `6` | `env/*` | Missing optional dep, IPC/Overwatch unavailable, queue/quota/RSS/OOM/budget rejection, `env/cancelled`, unsupported distributed ext |
+| `130` | — | C99 `SIGINT`/signal termination (Envelope v2 `env/cancelled` uses exit `6`) |
 
 ## Top-16 Footguns (Ultra-Dense Summary)
 
 Full code-grounded explanations and RFC 6902 recovery playbooks live in [Footguns & Automated Recovery](https://api.friedman.jp/Friedman-cli/stable/footguns-and-recovery.md).
 
-1. **Global flag shadowing**: Put colliding global flags (`--horizons`, `--format`, `--agent-id`) BEFORE `<op-path>`.
+1. **Global flag shadowing**: Put colliding global flags (`--horizons`, `--format`, `--agent-id`, `--conditions`) BEFORE `<op-path>`, or use collision-free aliases (`--out-format`, `--slice-*`, `--caller-agent-id`) anywhere. Cross-section/panel regressions require explicit `--depvar`.
 2. **`:array_string` rejects JSON ints**: Pass `{"policy_shocks": ["1"]}`, never `[1]`.
-3. **Unicode vs ASCII param names**: Presets use ASCII (`rho`, `beta`); custom DSL may use Unicode (`ρ`); check `handle.show --view parameters`.
+3. **Unicode vs ASCII param names**: Presets use ASCII (`rho`, `beta`); custom DSL may use Unicode (`ρ`); `handle.show --view parameters` works across all block-based presets and Mode A/B economies.
 4. **JSON vs `.jl` DSL syntax**: `E_expect(...)` is JSON-only (use `𝔼[...]` in `.jl` DSL); call the 8 SAM blocks bare at top level, never under `Presets.*`.
 5. **`:example` colon rule**: Use `:denmark` in `--data`/`--handle`; bare `denmark` ONLY in `data.example --dataset`.
 6. **Single `.jld2` vs bundle `#key`**: Never mix single-object files and `#key` bundles in the same file.
@@ -160,7 +160,7 @@ Full code-grounded explanations and RFC 6902 recovery playbooks live in [Footgun
 11. **Skip `--scout` at your own cost**: Always pilot Bayesian estimation with `--scout` before full SMC/MCMC.
 12. **`--parallel distributed` 32 GiB RAM gate**: Keep default `--parallel auto` on `< 32 GiB` hosts unless setting `FRDC_WORKER_MEM_BUDGET_MB` or `--unsafe-allow-heavy`.
 13. **Avoid sequential CLI chains**: Use `frdc run` DAG for pipelines and `frdc sweep` for grids; note `--save-bundle` disables `--shard broker`.
-14. **`FRDC_DATA_ROOT` & 64 KiB MCP spill**: Keep all paths inside `FRDC_DATA_ROOT`; read `artifacts[kind="spill"].path` or narrow MCP responses.
+14. **`FRDC_DATA_ROOT` & 64 KiB MCP spill**: Keep all paths (including `--params @file`) inside `FRDC_DATA_ROOT`; spill `.jld2` archives (including table-only fallback spills) are readable via `handle.show`/`data.export`, or narrow MCP responses.
 15. **Never guess op IDs or short flags**: Verify via `frdc schema --search` (e.g. `estimate.regression.reg`, `forecast.run`, `test.pesaran-cips`); Overwatch is required for `job.*`.
 16. **Silent `sweep` exit-0 trap**: `frdc sweep` exits `0` even if 100% of grid points error—always check `tables[1].columns.status` and `warnings[]`.
 
@@ -169,7 +169,7 @@ Source: https://api.friedman.jp/Friedman-cli/stable/agent-contract.md
 
 # Agent Contract
 
-Normative machine interface for invoking `frdc` v2.0.0 from scripts, LLM tool loops, and multi-agent pipelines. Responses conform to [envelope-v2.json](https://api.friedman.jp/Friedman-cli/stable/schema/envelope-v2.json) (Draft 2020-12).
+Normative machine interface for invoking `frdc` v2.0.1 from scripts, LLM tool loops, and multi-agent pipelines. Responses conform to [envelope-v2.json](https://api.friedman.jp/Friedman-cli/stable/schema/envelope-v2.json) (Draft 2020-12).
 
 ## Normative CLI Grammar
 
@@ -184,7 +184,8 @@ frdc [leading-global-flags] <op-path> [op-flags | --params <payload>] [trailing-
   - `--horizons` shadowed on **27** ops (`irf`, `fevd`, `hd`, `forecast.run`, `estimate.multivariate.lp`, etc.): `frdc --horizons 0,1,4,8,12 irf --handle m.jld2 --horizons 20`.
   - `--agent-id` shadowed on **2** ops (`job.submit`, `job.list`).
   - `--format` shadowed on `report.refs`: `frdc --format text report refs --key johansen --format bibtex`.
-  - Other shadowed flags: `--view` (4 ops), `--vars` (2), `--shocks` (2), `--max-rows` (`report`), `--params`/`--save`/`--budget-*` (`job.submit`).
+  - Other shadowed flags: `--view` (4 ops), `--vars` (2), `--shocks` (2), `--max-rows` (`report`), `--conditions` (`forecast.conditional`), `--params`/`--save`/`--budget-*` (`job.submit`).
+  - **7 collision-free global aliases** (valid leading OR trailing, never shadowed): `--out-format` (`--format`), `--slice-horizons` (`--horizons`), `--slice-shocks` (`--shocks`), `--slice-vars` (`--vars`), `--slice-view` (`--view`), `--slice-max-rows` (`--max-rows`), `--caller-agent-id` (`--agent-id`).
 - **All 6 Positional Shorthands** (all other positionals fail with `usage/unexpected-positional`, exit `2`):
   1. `frdc run <spec>` (`@file.json`, inline JSON, or `-`)
   2. `frdc schema [<pillar>|<op-tokens>]`
@@ -192,21 +193,21 @@ frdc [leading-global-flags] <op-path> [op-flags | --params <payload>] [trailing-
   4. `frdc job result <job_id>`
   5. `frdc job cancel <job_id>`
   6. `frdc job wait <job_id1> [<job_id2>...]`
-- **`--params` & Conflict Rule**: Accepts inline JSON `'{"data":":denmark","lags":2}'`, `@params.json`, or stdin `-`. Schemas enforce Draft 2020-12 (`additionalProperties: false`, `x-cli-flag`) across 11 types (`string`, `int`, `float`, `bool`, `symbol`, `handle`, `path`, `json`, `array_string`, `array_float`, `array_int`). Supplying the same key in both `--params` and a CLI flag throws `usage/conflicting-options` (exit `2`) with an RFC 6902 `remove` patch on `/params/<key>`.
+- **`--params`, Bounds & Conflict Rule**: Accepts inline JSON `'{"data":":denmark","lags":2}'`, `@params.json` (resolved relative to caller CWD and strictly confined by `FRDC_DATA_ROOT`, with sanitized JSON parse errors), or stdin `-`. Schemas enforce Draft 2020-12 (`additionalProperties: false`, `x-cli-flag`, numeric `minimum`/`exclusiveMinimum`/`maximum`/`exclusiveMaximum` bounds -> `usage/out-of-range`) across 12 types (`string`, `int`, `float`, `bool`, `symbol`, `handle`, `handle_or_json`, `path`, `json`, `array_string`, `array_float`, `array_int`; `handle_or_json` accepts a handle path, JSON string, or inline JSON object). Cross-section/panel regressions require explicit `--depvar`. Supplying the same key in both `--params` and a CLI flag throws `usage/conflicting-options` (exit `2`) with an RFC 6902 `remove` patch on `/params/<key>`.
 
-### Global (26) & Meta (4) Flags
+### Global (26 + 7 Collision-Free Aliases) & Meta (4) Flags
 
 | Flag | Default | Semantics |
 |:---|:---|:---|
-| `--format` | `json` | `json`, `ndjson`, `csv`, `text`, `latex`, `html` |
+| `--format` / `--out-format` | `json` | `json`, `ndjson`, `csv`, `text`, `latex`, `html` |
 | `--table-layout` | `columnar` | `columnar` (`columns: {...}`) or `rows` (2D row array) |
 | `--detail` | `full` | `full` or `summary` (head 5 + tail 5 when `> 10` rows & `--max-rows` unset) |
-| `--view` | *(all)* | Select one named table view |
+| `--view` / `--slice-view` | *(all)* | Select one named table view |
 | `--select` | *(all)* | Project column names (pair with `--view` on multi-table ops) |
-| `--horizons` | *(all)* | Filter `horizon` column (CSV, repeated, or `a:step:b`) |
-| `--shocks` | *(all)* | Filter `shock` / `shock_name` column |
-| `--vars` | *(all)* | Filter `variable` / `var` / `response` column |
-| `--max-rows` | *(none)* | Hard row cap (`>= 0`); sets `truncated: true` |
+| `--horizons` / `--slice-horizons` | *(all)* | Filter `horizon` column (CSV, repeated, or `a:step:b`) |
+| `--shocks` / `--slice-shocks` | *(all)* | Filter `shock` / `shock_name` column |
+| `--vars` / `--slice-vars` | *(all)* | Filter `variable` / `var` / `response` column |
+| `--max-rows` / `--slice-max-rows` | *(none)* | Hard row cap (`>= 0`); sets `truncated: true` |
 | `--precision` | `exact` | `exact` (IEEE-754) or decimal rounding `0..16` for wire JSON |
 | `--seed` | `42` | `UInt64` seeding task-local `Random.Xoshiro` |
 | `--save` | *(none)* | Persist handle atomically to `file.jld2` or `ws.jld2#key` |
@@ -215,7 +216,7 @@ frdc [leading-global-flags] <op-path> [op-flags | --params <payload>] [trailing-
 | `--log-level` | `warn` | `debug`, `info`, `warn`, `error` (strictly stderr) |
 | `--params` | *(none)* | JSON object payload (`'{...}'`, `@file.json`, `-`) |
 | `--max-output-bytes` | *(none / `65536` MCP)* | Inline JSON byte cap; oversized tables spill to `.frdc-spill/<agent>/` (`0` disables) |
-| `--agent-id` | `default` | Agent identity for DRR scheduling, quotas, budgets & spill isolation |
+| `--agent-id` / `--caller-agent-id` | `default` | Agent identity for DRR scheduling, quotas, budgets & spill isolation |
 | `--wait-ms` | *(none)* | Sync wait ceiling (ms) before async promotion with `--async-fallback` |
 | `--async` | `false` | Submit detached async job immediately (`FLAG_DETACHED`) |
 | `--async-fallback` | `false` | Promote slow call to async job (`FLAG_ASYNC_ALLOWED`) after `--wait-ms` |
@@ -224,7 +225,7 @@ frdc [leading-global-flags] <op-path> [op-flags | --params <payload>] [trailing-
 | `--no-daemon` | `false` | Bypass Overwatch and `frdc-engine` daemon |
 | `--no-overwatch` | `false` | **C99 binary ONLY**: sets `FRDC_OVERWATCH=0` and strips flag before Julia |
 | `--unsafe-allow-heavy` | `false` | Bypass pre-flight memory and `--parallel distributed` guardrails |
-| `--version` / `--help` / `--warranty` / `--conditions` | — | Meta flags (`--version`/`--help` serve in `< 5 ms` from C99 `FRDCACHE v3`) |
+| `--version` / `--help` / `--warranty` / `--conditions` | — | Meta flags: **only** `--version` (`< 1 ms`, skips pack load) and `--help` (`< 10 ms` from `FRDCACHE v3`) are 0-Julia C99; `--warranty` and `--conditions` invoke Julia |
 
 > **C99-only note**: `--no-overwatch` and `frdc job submit -- <op> <flags>` exist ONLY in compiled C99 `bin/frdc`. In dev/source shims, export `FRDC_OVERWATCH=0` and use portable `frdc job submit --op <id> --params '{...}'`.
 
@@ -235,7 +236,7 @@ Under `--format json`, stdout emits **one RFC-8259 JSON object** (`additionalPro
 ```json
 {
   "schema_version": 2, "mode": "single", "status": "ok", "op": "estimate.multivariate.var",
-  "meta": {"cli_version": "2.0.0", "mems_version": "2.1.3", "julia_version": "1.13.0", "request_id": "req-1", "elapsed_ms": 14.2, "seed": 42, "table_layout": "columnar", "detail": "full", "wire_precision": "exact", "repro_manifest": {"seed": 42, "rng_type": "Xoshiro", "n_threads": 4, "blas_threads": 1, "package_version": "2.1.3"}},
+  "meta": {"cli_version": "2.0.1", "mems_version": "2.1.3", "julia_version": "1.13.0", "request_id": "req-1", "elapsed_ms": 14.2, "seed": 42, "table_layout": "columnar", "detail": "full", "wire_precision": "exact", "repro_manifest": {"seed": 42, "rng_type": "Xoshiro", "n_threads": 4, "blas_threads": 1, "package_version": "2.1.3"}},
   "tables": [{"name": "result", "layout": "columnar", "schema": [{"name": "term", "type": "string"}, {"name": "estimate", "type": "float64"}], "nrows_total": 36, "nrows_returned": 36, "truncated": false, "columns": {"term": ["const"], "estimate": [0.1428]}}],
   "reports": {}, "artifacts": [], "nodes": null, "warnings": [], "error": null
 }
@@ -255,24 +256,24 @@ Under `--format json`, stdout emits **one RFC-8259 JSON object** (`additionalPro
 
 - **Columnar default**: `schema` (`float64`, `int64`, `bool`, `string`, `date`, `any`) + `columns: {"col": [...]}` (`--table-layout rows` for 2D arrays).
 - **Non-finite floats vs nulls**: `NaN` -> `"NaN"`, `+Inf` -> `"Inf"`, `-Inf` -> `"-Inf"`, `missing`/`nothing` -> `null`, `-0.0` -> `0.0`.
-- **Output formats**: `json` (Envelope v2), `ndjson` (row stream; adds `"_table"` when multi-table), `csv` (RFC-4180 primary table, or `code,exit_code,message` on error), `text`/`latex`/`html` (`env.reports[fmt]` verbatim via `MacroEconometricModels.report()`, else TSV).
+- **Output formats & CI/horizon parity**: `json` (Envelope v2), `ndjson` (row stream; adds `"_table"` when multi-table), `csv` (RFC-4180 single table; multi-table envelopes require `--view` or return `usage/ambiguous-view`), `text`/`latex`/`html` (`env.reports[fmt]` via `MacroEconometricModels.report()`, else TSV). Frequentist JSON & text CIs default uniformly to **`95%`** (`--conf-level` overrides), and VAR/LP IRF reports normalize to **0-based `h=0..H-1`** matching JSON `horizon`.
 - **Slicing & precision**: `--view`, `--select` (pair with `--view` on multi-table ops), `--horizons`, `--shocks`, `--vars`, `--detail`, `--max-rows`, `--precision` (rounds wire floats `abs(x) < 1e15`; `.jld2` stays exact).
-- **`--max-output-bytes` Spill**: Active on `format = json` when `> 0` (`status = "ok"`, non-empty `tables`). CLI default = unlimited; MCP default = **`65536` B (`64 KiB`)** (`0` disables). Oversized payloads atomically write `.frdc-spill/<agent>/spill_<pid>_<ns>_<seq>.jld2`, append `ArtifactPayload(kind="spill")` (SHA-256 + bytes), and narrow inline rows `(100, 50, 20, 10, 5, 3)` -> `spill_summary` -> 1-entry summary -> `[]` with a warning.
+- **`--max-output-bytes` Spill**: Active on `format = json` when `> 0` (`status = "ok"`, single or DAG mode). CLI default = unlimited; MCP default = **`65536` B (`64 KiB`)** (`0` disables). Oversized payloads atomically write `.frdc-spill/<agent>/spill_<pid>_<ns>_<seq>.jld2` (serializable handles OR table-only fallback spill archives readable via `handle.info`/`handle.keys`/`handle.show`/`data.export`), append `ArtifactPayload(kind="spill")` (SHA-256 + bytes), and narrow inline rows `(100, 50, 20, 10, 5, 3)` -> `spill_summary` -> 1-entry summary -> `[]` with a warning.
 
 ## Exit Codes (`0..6`, `130`), `ErrorPayload` & RFC 6902 Self-Heal
 
-Strictly exit codes **`0..6`** plus **`130`** (**no exit code `7`**). Full 161-code catalog: [Error Codes & Environment Variables](https://api.friedman.jp/Friedman-cli/stable/reference/errors-and-env.md).
+Strictly exit codes **`0..6`** plus **`130`** (**no exit code `7`**). Full 164-code catalog: [Error Codes & Environment Variables](https://api.friedman.jp/Friedman-cli/stable/reference/errors-and-env.md).
 
 | Exit | Namespace | Count | Scope |
 |:---|:---|:---|:---|
 | `0` | — | — | Success (`status = "ok"`) or `--async` accepted |
 | `1` | `internal/*` | `2` | Unexpected internal runtime error |
-| `2` | `usage/*` | `78` | Syntax, short flag, param/type/choice, pillar denial, path confinement, DAG/DSL sandbox, guardrails |
+| `2` | `usage/*` | `80` | Syntax, short flag, param/type/choice/bounds, pillar denial, path confinement, DAG/DSL sandbox, guardrails |
 | `3` | `data/*` | `30` | Missing file, non-`.jld2`, corrupt archive, bundle mismatch, non-serializable, `DataValidationError`, `SerializationError` |
-| `4` | `spec/*` | `18` | Specification, dimension mismatch, wrong handle type, unplottable target (`SpecificationError`) |
+| `4` | `spec/*` | `19` | Specification, dimension mismatch, wrong handle type, unplottable target (`SpecificationError`) |
 | `5` | `model/*` | `7` | Solver/estimation failure (`ConvergenceError`, `IdentificationError`, `SingularSystemError`, `DSGESolveError`, `StochasticSingularityError`) |
-| `6` | `env/*` | `26` | Missing optional dep, IPC/Overwatch unavailable, queue/quota/RSS/OOM/budget rejection, cancelled, unsupported distributed ext |
-| `130` | — | — | `SIGINT` or cancelled async job |
+| `6` | `env/*` | `26` | Missing optional dep, IPC/Overwatch unavailable, queue/quota/RSS/OOM/budget rejection, `env/cancelled`, unsupported distributed ext |
+| `130` | — | — | C99 `SIGINT`/signal termination (Envelope v2 `env/cancelled` uses exit `6`) |
 
 ### `MacroModelError` 1:1 Mapping (8 Subtypes)
 
@@ -281,7 +282,7 @@ Strictly exit codes **`0..6`** plus **`130`** (**no exit code `7`**). Full 161-c
 | `DataValidationError` | `data/validation` (`3`) | `false` | Extracts `columns` (`field`), `n_missing` (`got`); run `data.dropna`/`data.fix` |
 | `SerializationError` | `data/serialization` (`3`) | `false` | Verify JLD2 v2 integrity (`handle.info`) or re-save |
 | `SpecificationError` | `spec/invalid` (`4`) | `true` | Extracts `context`; inspect lags, sample size, or bounds |
-| `ConvergenceError` | `model/convergence` (`5`) | `true` | Reports `tol` vs `residual`/`iters`; emits RFC 6902 patch doubling `/max_iter` |
+| `ConvergenceError` | `model/convergence` (`5`) | `true` | Reports `tol` vs `residual`/`iters`; emits RFC 6902 patch doubling `/params/max_iter` |
 | `IdentificationError` | `model/identification` (`5`) | `true` | Reports `required_rank` vs `rank`; revise restrictions/instruments |
 | `SingularSystemError` | `model/singular` (`5`) | `true` | Lists `collinear_vars` & `cond`; drop collinear cols or cut lags |
 | `DSGESolveError` | `model/dsge-solve` (`5`) | `true` | Check steady state, Blanchard–Kahn determinacy, or solver opts |
@@ -292,7 +293,7 @@ Strictly exit codes **`0..6`** plus **`130`** (**no exit code `7`**). Full 161-c
 `error` carries `{code, exit_code, retryable, message, mems_exception?, field?, expected?, got?, fix_hint?, suggested_patch?, schema_ref?}`:
 
 - **Both live `schema_ref` formats**: Schema/parser validators emit `"frdc schema --op <id>"`; exception mapping and guardrails emit `"frdc://schema/<id>"`. Normalize both by extracting trailing `<id>`.
-- **RFC 6902 `suggested_patch`**: JSON Patch (`add`/`remove`/`replace`) emitted for typos (Levenshtein), missing required params, invalid types/choices/presets/solvers/estimators/filters, estimator option traps (`n_warmup`->`burnin`, `n_particles`<->`n_smc`), `--params` conflicts, `ConvergenceError`, and memory guardrail clamps.
+- **RFC 6902 `suggested_patch`**: JSON Patch (`add`/`remove`/`replace`) targeting canonical `/params/...` pointers with `retryable = true`, emitted for typos (Levenshtein), missing required params, invalid types/choices/presets/solvers/estimators/filters, two-op `remove`+`add` key renames (estimator option traps `n_warmup`->`burnin` and `n_particles`<->`n_smc`, preset overrides), `--params` conflicts, `ConvergenceError`, and memory guardrail clamps.
 - **Self-heal loop**: On `retryable == true`, apply `suggested_patch` to `--params` (or inspect `frdc schema --op <id>`) and retry once.
 
 ## JLD2 v2 Handles, Bundles & `FRDC_DATA_ROOT`
@@ -308,13 +309,13 @@ Persistence uses strictly `MacroEconometricModels` pure JLD2 v2 (`format_version
 
 The 8 `core` ops (`handle.info`, `handle.keys`, `handle.show`, `handle.compare`, `handle.manifest`, `handle.diff-manifests`, `handle.reproduce`, `handle.export-script`) inspect, compare, verify, and export handles.
 
-- **`FRDC_DATA_ROOT`**: Confines every read, `--save`, `--save-plot`, checkpoint, spill, and DAG `@file` via `realpath` on deepest existing ancestor (`usage/path-denied`, exit `2`).
+- **`FRDC_DATA_ROOT`**: Confines every read, `--params @file` (relative to caller CWD), `--save`, `--save-plot`, checkpoint, spill, and DAG `@file` via `realpath` on deepest existing ancestor (`usage/path-denied`, exit `2`).
 - **Non-serializable types**: `CompiledEconomy`, `LeontiefModel`, `GhoshModel`, `PlotOutput`, `PartitionedLikelihood`, solver/estimator/filter config structs, and sub-block primitives (`TwoStateEmployment`, sovereign cost/lender structs) fail with `data/not-serializable` (exit `3`); persist parent `Economy`/`IOData`, use DAG `$step_id`, or export via `plot --out`.
 
 ## Direct `report`, Headless `plot` & `GPL-3.0-only` Note
 
 - **`reporting`** ([MEMs reporting API](https://api.friedman.jp/MacroEconometricModels.jl/stable/api/reporting/)): `report --handle <ref> --backend text|latex|html [--conf-level] [--repro] [--max-rows]`; `report.refs` emits `text`/`bibtex`/`latex`/`html` (put global `--format text` before `report refs --format bibtex`).
-- **`plotting`** ([MEMs plotting API](https://api.friedman.jp/MacroEconometricModels.jl/stable/api/plotting/)): Headless `.svg`/`.png`/`.pdf`/`.html` via `plot --out`, `--batch`, or `--save-plot` (`--describe` inspects without writing; `--var-labels` sets labels; returns `ArtifactPayload(kind="plot")` with `dimensions_px` and panel metadata).
+- **`plotting`** ([MEMs plotting API](https://api.friedman.jp/MacroEconometricModels.jl/stable/api/plotting/)): Headless `.svg`/`.png`/`.pdf`/`.html` via `plot --out`, `--batch`, or `--save-plot` (`--describe` inspects without writing; `--var-labels` is supported only on handle types exposing `var_labels` — check `plot --describe`, e.g., `KalmanSmootherResult`, not `ImpulseResponse`; returns `ArtifactPayload(kind="plot")` with `dimensions_px` and panel metadata).
 - **`GPL-3.0-only` standalone note**: `LocalPreferences.toml` pins `[FFTW] provider = "fftw"` (zero MKL). `Ipopt` and `PATHSolver` are **excluded** from standalone bundles and appear solely as upstream optional-dependency error pass-throughs (`env/missing-optional-dep`, exit `6`) in custom source environments.
 
 <!-- page: orchestration.md -->
@@ -332,7 +333,7 @@ Source: https://api.friedman.jp/Friedman-cli/stable/orchestration.md
 | Multi-step dependent pipeline (`>= 2` ops, fan-out IRFs/forecasts/plots/reports) | **`frdc run`** (DAG v2) | Zero-copy `ObjectArena` (`$step`), automatic parallel waves, `emit: false` hides intermediates, 1 envelope |
 | Parameter grid across 1 preset, DSL, handle, or op | **`frdc sweep`** | Reuses `CompiledEconomy` IR cache (64-entry LRU), homotopy snake warm-start, 1 compact table + 1 atomic bundle |
 | Long-running MCMC/SMC/HANK/sweep (`> 10 s`) or concurrent agent batch | **`frdc job.*`** / `--async` / `--async-fallback` | Zero-polling `job wait --all\|--any`, durable NDJSON WAL, per-agent wall/RAM budgets (requires Overwatch) |
-| Interactive LLM tool loop (Claude/Cursor/Codex/custom agent) | **`frdc serve --mcp`** | `< 2 ms` C99 discovery, 128 concurrent slots, `_meta.progressToken`, `notifications/cancelled`, 64 KiB auto-spill |
+| Interactive LLM tool loop (Claude/Cursor/Codex/custom agent) | **`frdc serve --mcp`** | `< 1 ms` in-process MCP discovery, 128 concurrent slots, `_meta.progressToken`, `notifications/cancelled`, 64 KiB auto-spill |
 
 ## Single-Shot Parallel DAG v2 (`frdc run`)
 
@@ -378,7 +379,7 @@ cat pipeline.json | frdc run -    # Standard input
   "on_error": "continue_independent",
   "nodes": [
     {"id": "fit", "op": "estimate.multivariate.var", "params": {"data": ":denmark", "cols": ["LRM", "LRY", "IBO", "IDE"], "lags": 2}, "persist": "ws.jld2#var2", "emit": false},
-    {"id": "irf", "op": "irf", "params": {"handle": "$fit", "horizons": 12, "method": "cholesky"}, "plot": {"out": "irf.svg", "theme": "default", "var_labels": ["LRM", "LRY", "IBO", "IDE"]}, "emit": {"horizons": [0, 1, 4, 8, 12]}},
+    {"id": "irf", "op": "irf", "params": {"handle": "$fit", "horizons": 20, "method": "cholesky"}, "plot": {"out": "irf.svg", "theme": "default"}, "emit": {"horizons": [0, 1, 4, 8, 12]}},
     {"id": "fc", "op": "forecast.run", "params": {"handle": "$fit", "horizons": 8}, "report": "latex"}
   ]
 }
@@ -394,7 +395,7 @@ Long-running MCMC, SMC, HANK, or sweep jobs execute asynchronously under Overwat
 | `job.status` | `frdc job status <id>` | Inspect `state` (`queued\|running\|succeeded\|failed\|cancelled`), timestamps, `exit_code`, `error_code` (`< 1 ms`) |
 | `job.wait` | `frdc job wait <id1> [<id2>...]` | Zero-polling barrier with `--all` or `--any`, `--timeout-ms` (`30000`), and optional `--emit-result` |
 | `job.result` | `frdc job result <id>` | Fetch completed Envelope v2 from RAM or atomic `results/<job_id>.json` (`env/job-not-ready` if unfinished) |
-| `job.cancel` | `frdc job cancel <id>` | Cancel queued/running job (`MSG_CANCEL_REQ` to worker, exit `130`), log to WAL, wake parked waiters |
+| `job.cancel` | `frdc job cancel <id>` | Cancel queued/running job (`MSG_CANCEL_REQ` to worker; Envelope v2 `env/cancelled` exit `6`, C99 `SIGINT` `130`), log to WAL, wake waiters |
 | `job.list` | — | List recent jobs (up to `1024` tracked) filtered by `--status`, `--agent-id`, `--limit` |
 
 - **Overwatch Required**: `job.*` requires a live C99 Overwatch supervisor. Running against `--no-overwatch` or a standalone Julia daemon returns `env/overwatch-required` (exit `6`).
@@ -402,7 +403,7 @@ Long-running MCMC, SMC, HANK, or sweep jobs execute asynchronously under Overwat
   - **Portable** (works in C99 CLI, Julia source shim, and MCP `frdc_job`): `frdc job submit --op estimate.multivariate.bvar --params '{"data":":denmark","lags":2,"n_draws":2000}' --save bvar.jld2`
   - **C99-only shorthand**: `frdc job submit -- estimate multivariate bvar --data :denmark --lags 2 --n-draws 2000 --save bvar.jld2`
 - **Inline Async Flags**: Pass `--async` on any command to submit detached immediately, or `--async-fallback --wait-ms 5000` so fast calls return inline while slow calls promote seamlessly to a WAL-backed async job after `5000 ms` without interrupting the worker.
-- **WAL & Crash Recovery**: Overwatch persists `journal.wal` and atomic `results/<job_id>.json` (`<= 256 MiB` / `1 h` LRU retention; `256 KiB` inline result cap) under `FRDC_STATE_DIR` (default `$XDG_STATE_HOME/frdc/jobs` or `$HOME/.local/state/frdc/jobs`; Windows `%LOCALAPPDATA%\frdc\jobs`). On restart, WAL replay reconciles orphaned `queued`/`running` jobs to `state = "failed"`, `error_code = "env/broker-restarted"`.
+- **WAL, Structured Status & Crash Recovery**: Overwatch persists `journal.wal` and atomic `results/<job_id>.json` (`<= 256 MiB` / `1 h` LRU retention; `256 KiB` inline result cap) under `FRDC_STATE_DIR` (default `$XDG_STATE_HOME/frdc/jobs` or `$HOME/.local/state/frdc/jobs`; Windows `%LOCALAPPDATA%\frdc\jobs`). On restart, WAL replay reconciles orphaned `queued`/`running` jobs to `state = "failed"`, `error_code = "env/broker-restarted"`. `frdc daemon status` emits structured multi-table views (`summary`, `workers`, `queues`, `scheduler`, plus `cache`/`compute_dedup` when present; zero stringified `Dict(...)` cells), and Overwatch detaches from transient caller CWDs on startup.
 
 ## Homotopy Parameter Sweeps (`frdc sweep`)
 
@@ -419,7 +420,7 @@ Long-running MCMC, SMC, HANK, or sweep jobs execute asynchronously under Overwat
 
 ## Multiplexed Pillar-Scoped MCP Server (`frdc serve --mcp`)
 
-`frdc serve --mcp` serves Model Context Protocol **`protocolVersion: "2024-11-05"`** over newline-delimited JSON-RPC 2.0 on stdio. In standalone C99 builds (`bin/frdc`), `mcp_proxy.c` answers `initialize`, `ping`, `tools/list`, `resources/list`, `resources/templates/list`, `resources/read`, `frdc_discover`, and `frdc_schema` in `< 2 ms` from `FRDCACHE v3` with zero Julia spawn, and multiplexes up to **`128`** concurrent out-of-order `tools/call` streams over `FRDIPC v3` to Overwatch.
+`frdc serve --mcp` serves Model Context Protocol **`protocolVersion: "2024-11-05"`** over newline-delimited JSON-RPC 2.0 on stdio. In standalone C99 builds (`bin/frdc`), `mcp_proxy.c` loads `FRDCACHE v3` once at proxy start and answers `initialize`, `ping`, `tools/list`, `resources/list`, `resources/templates/list`, `resources/read`, `frdc_discover`, and `frdc_schema` in `< 1 ms` in-process with zero Julia spawn, multiplexing up to **`128`** concurrent out-of-order `tools/call` streams over `FRDIPC v3` to Overwatch.
 
 ### Orthogonal Mode × Pillar Tool Exposure
 
@@ -432,7 +433,7 @@ Long-running MCMC, SMC, HANK, or sweep jobs execute asynchronously under Overwat
 
 ### Self-Teaching Instructions & MCP Resources
 
-`frdc serve --mcp` teaches connecting LLM clients automatically with zero Julia startup (`< 2 ms` from embedded `FRDCACHE v3` in C99; identical payloads in pure-Julia `serve_mcp`):
+`frdc serve --mcp` teaches connecting LLM clients automatically with zero Julia startup (`< 1 ms` in-process from embedded `FRDCACHE v3` in C99; identical payloads in pure-Julia `serve_mcp`):
 
 - **`InitializeResult.instructions`**: Every `initialize` response emits a compact (`<= 350 tok`) bootstrap card under top-level `instructions` (progressive discovery, JLD2 v2 handle/bundle rules, `:example` colon rule, top footguns, and RFC 6902 self-heal) alongside `capabilities.resources = {"subscribe": false, "listChanged": false}`.
 - **`resources/list`**: Exposes four lowered `text/markdown` operational docs (stripped of Documenter `@id`/`@ref`/`@raw` syntax):
@@ -451,11 +452,12 @@ Long-running MCMC, SMC, HANK, or sweep jobs execute asynchronously under Overwat
 
 - **Progress & Cancellation**: Passing `_meta.progressToken` streams worker `MSG_PROGRESS` frames as MCP `notifications/progress` (throttled `>= 250 ms` per slot). Sending `notifications/cancelled` with `params.requestId` forwards `MSG_CANCEL_REQ` immediately to cancel the worker's `CancellationToken`.
 - **Detached MCP Calls**: Passing `_meta.detached: true` submits the tool call as a detached Overwatch async job returning `job_id` immediately (poll/wait via `frdc_job`).
-- **Runtime Option Precedence**:
+- **Runtime Option Precedence & Narrowing**:
   - `cwd`: Proxy process `getcwd()` (never `cd()` inside workers).
   - `data_root`: `FRDC_DATA_ROOT` environment variable forwarded per call over `FRDIPC v3`.
-  - `agent_id`: `args.agent_id` > `FRDC_AGENT_ID` > `initialize.params.clientInfo.name` > `"default"`.
-  - `max_output_bytes`: `args.max_output_bytes` > session flag > `FRDC_MAX_OUTPUT_BYTES` > **`65536`** (`0` disables auto-spill).
+  - `agent_id`: `args.agent_id` / `args.caller_agent_id` > `FRDC_AGENT_ID` > `initialize.params.clientInfo.name` > `"default"`.
+  - `max_output_bytes`: `args.max_output_bytes` > session flag > `FRDC_MAX_OUTPUT_BYTES` > **`65536`** (`0` disables auto-spill). Both single-op and DAG spills (including table-only fallback spills) are readable via `frdc_handle` (`handle.show`/`data.export`).
+  - **Inline narrowing args**: `frdc_exec` and pillar routers accept `format`/`out_format`, `table_layout`, `detail`, `precision`, `view`/`slice_view`, `select`, `horizons`/`slice_horizons`, `shocks`/`slice_shocks`, `vars`/`slice_vars`, and `max_rows`/`slice_max_rows`.
 
 ### Client JSON Templates
 
@@ -502,7 +504,7 @@ For the auto-generated full tables of all **33 canonical presets**, **15 reusabl
 
 Mode A builds models strictly through `MacroEconometricModels` IR constructors with zero `eval`:
 
-- **48 Built-In Presets & Blocks (`structural.preset`)**: **33 canonical models** across **9 families** (`ct_olg`, `dsge`, `ge_ri`, `ha`, `macro_finance`, `ri`, `sam`, `sovereign`, `sticky_info`) plus **15 reusable blocks** (`7` `MEM.Presets` shared blocks + `8` top-level modular DMP/SAM blocks). List exact live ASCII kwargs via `frdc structural preset --list`, and instantiate with `--name <preset> --overrides '{...}' [--info '{...}'] --save econ.jld2`.
+- **48 Built-In Presets & Blocks (`structural.preset`)**: **33 canonical models** across **9 families** (`ct_olg`, `dsge`, `ge_ri`, `ha`, `macro_finance`, `ri`, `sam`, `sovereign`, `sticky_info`) plus **15 reusable blocks** (`7` `MEM.Presets` shared blocks + `8` top-level modular DMP/SAM blocks). List exact live ASCII kwargs via `frdc structural preset --list`, instantiate with `--name <preset> --overrides '{...}' [--info '{...}'] --save econ.jld2`, and inspect live parameters across all block-based presets and Mode A/B economies via `frdc handle show --handle econ.jld2 --view parameters`.
 - **Custom Economies (`structural.build --spec / --spec-file`)**: Backed by `build_economy_from_json`. Equations accept Unicode `𝔼[...]` **and** the **JSON-only ASCII rewrite `E_expect(...)`** (with optional conditioning vintage/channel args), smooth helpers (`expm1`, `expm1_div`, `clamp`, `ifelse`), `NoisyChannel` `signal` declarations, and multi-block composition combining custom blocks with `"preset_block"` entries (including all 8 DMP/SAM blocks):
 
 ```json
@@ -521,13 +523,13 @@ Mode A builds models strictly through `MacroEconometricModels` IR constructors w
 }
 ```
 
-- **Observations (`structural.observe`)**: Build an `ObservationModel` from `--observables`, `--measurement-error`, `--prefilter none|demean|hp|first_diff` (`--hp-lambda`), JSON `--spec`, or `@observe` `.jl` DSL.
-- **Priors (`structural.priors`)**: Supports moment-specified marginals (`NormalMS`, `BetaMS`, `GammaMS`, `InvGamma1MS`, `InvGamma2MS`, `UniformMS`), standard distributions (`Normal`, `Beta`, `Gamma`, `InverseGamma`, `InverseGamma1`, `Uniform`, `LogNormal`, `Exponential`, `TDist`), and multivariate `JointPrior` (`MvNormal`) in both JSON and `@priors` `.jl` DSL.
+- **Observations (`structural.observe`)**: Build an `ObservationModel` from `--observables`, `--measurement-error`, `--prefilter none|demean|first_diff|hp|hamilton|bk` (`--hp-lambda`), JSON `--spec`, or `@observe` `.jl` DSL. On `structural.estimate`, `--observe` uses `:handle_or_json` (accepting a handle/file path, comma-separated names, JSON string, or inline JSON object in `--params`/DAG/MCP).
+- **Priors (`structural.priors`)**: Supports moment-specified marginals (`NormalMS`, `BetaMS`, `GammaMS`, `InvGamma1MS`, `InvGamma2MS`, `UniformMS`), standard distributions (`Normal`, `Beta`, `Gamma`, `InverseGamma`, `InverseGamma1`, `Uniform`, `LogNormal`, `Exponential`, `TDist`), and multivariate `JointPrior` (`MvNormal`) in both JSON and `@priors` `.jl` DSL. On `structural.estimate`, `--priors` uses `:handle_or_json` (accepting a handle/file path, JSON string, or inline JSON object in `--params`/DAG/MCP).
 - **5 Information Structures (`structural.information` & `--info`)**: `full` (`FullInformation`), `shannon` (`Shannon`), `sticky` (`StickyInformation`), `cognitive` (`CognitiveDiscounting`), and `noisy` (`NoisyChannel`, accepting `precision`, `sigma_v`, or `H`/`Sigma_v`, plus optional `signal`).
 
 ## Mode B — Zero-`eval` 3-Stage AST DSL Sandbox
 
-Pass `.jl` structural definitions to `structural.build --dsl model.jl` (or inline `--code '...'`, with `--target <binding>` when a script defines multiple artifacts). `Friedman-cli` **never calls `Core.eval`, `Base.eval`, `Base.include`, or `Base.invokelatest`**, ensuring zero world-age increments and zero cross-request leakage inside resident workers.
+Pass `.jl` structural definitions to `structural.build --dsl model.jl` (or inline `--code '...'`, with `--target <binding>` when a script defines multiple artifacts). The DSL sandbox and core engine **never call `Core.eval`, `Base.eval`, `Base.include`, or `Base.invokelatest`** (`Base.invokelatest` is confined strictly to optional `src/engine/distributed_burst.jl` dynamic `Distributed` loading), ensuring zero world-age increments and zero cross-request leakage inside resident workers.
 
 ### Supported Macros & Pure-Data Primitives
 
@@ -583,8 +585,8 @@ end
 See [Presets, Blocks & Datasets](https://api.friedman.jp/Friedman-cli/stable/reference/presets-and-datasets.md) for the complete generated solver (`16`), estimator (`10`), and filter (`4`) tables. Key CLI contracts and option traps:
 
 - **Normative Hyphenated Estimator Choices (`structural.estimate --estimator`)**: `mle`, `rwmh`, `hmc`, `nuts`, `smc`, `smc2`, **`dsge-var`**, **`irf-matching`**, `smm`, **`analytical-gmm`** (always hyphenated on the CLI, never underscores).
-- **Constructor Option Traps (`--estimator-opts`)**:
-  - `hmc` / `nuts`: use **`burnin`** (rejects `n_warmup`, emits RFC 6902 patch).
+- **Constructor Option Traps (`--estimator-opts`)** *(all emit `retryable = true` with canonical two-op `remove`+`add` RFC 6902 patches under `/params/estimator_opts/...`)*:
+  - `hmc` / `nuts`: use **`burnin`** (rejects `n_warmup`).
   - `smc`: use **`n_smc`** (rejects `n_particles`).
   - `smc2`: accepts **both** `n_smc` (parameter particles) and `n_particles` (state particles), plus `--delayed-acceptance false|true|pf|kalman`, `--screen-method pf|kalman`, `--mutation rwmh|mala|hmc`, `--block-strategy random|partitioned`, and `--fixed-blocks`.
   - `dsge-var`: use **`n_particles`** (rejects `n_smc`).
@@ -595,7 +597,7 @@ See [Presets, Blocks & Datasets](https://api.friedman.jp/Friedman-cli/stable/ref
 
 ## Production Estimation: `--problem-only`, `--scout`, Checkpoints & Distributed Burst
 
-1. **Stage reusable problem**: `structural.estimate --economy econ.jld2 --data obs.csv --observe "y,pi_inf,r" --priors priors.json --problem-only --save prob.jld2` saves an `EstimationProblem` handle (downstream calls using `--economy prob.jld2` no longer need `--data`/`--observe`/`--priors`).
+1. **Stage reusable problem**: `structural.estimate --economy econ.jld2 --data obs.csv --observe "y,pi_inf,r" --priors priors.json --problem-only --save prob.jld2` saves an `EstimationProblem` handle (downstream calls using `--economy prob.jld2` no longer need `--data`/`--observe`/`--priors`). Posterior predictive checks (`structural.predictive --mode check`) support `--cols` and auto-subset multi-column `--data` by `obj.observables` when `--cols` is omitted.
 2. **Pilot with `--scout` before committing**: `--scout` clamps estimator budgets to a fast diagnostic run (`rwmh`/`hmc`/`nuts`: `n_draws <= 40, burnin <= 10, n_chains = 1`; `smc`: `n_smc <= 40, max_stages <= 8`; `smc2`: `n_smc <= 32, n_particles <= 64, max_stages <= 6`; `dsge-var`: `n_draws <= 40, n_particles <= 40`; `smm`: `max_iter <= 20, n_sim <= 2, T_sim <= 100`; `mle`: `max_iter <= 25`) and returns `{scout, estimator, n_params, n_obs, n_periods, loglik, finite_loglik, elapsed_ms, recommended_params}`.
 3. **Checkpoint & Resume**: Pass `--checkpoint-to ckpt.jld2` to atomically save warm-start state, and `--resume-from ckpt.jld2` on subsequent production runs (`BayesianDSGE`, `DSGEEstimation`, or `EstimationProblem` handles warm-start `theta0`).
 4. **Parallelism (`--parallel auto|threads|distributed`, `--dist-workers N`)**: Supported on `structural.estimate`, `structural.sovereign-moments`, and `structural.asset-pricing`.
@@ -623,7 +625,7 @@ Thirteen empirically verified recipes covering all 11 econometric pillars plus D
 
 ## 1. Progressive Zero-Julia Discovery & Offline Skill (`control`)
 
-Query live contracts and embedded Agent Skill docs in `< 2 ms` from C99 `FRDCACHE v3` (zero repo checkout) before running unfamiliar operations:
+Query live contracts and embedded Agent Skill docs with zero Julia startup (`< 1 ms` for `--version`/`daemon.*` and in-process MCP; `< 10 ms` cold C99 CLI `schema`/`skill` from `FRDCACHE v3`, zero repo checkout) before running unfamiliar operations:
 
 ```bash
 frdc --version                                # frdc-c99-smoke
@@ -671,10 +673,10 @@ frdc estimate timeseries garch --data garch_data.jld2 --save garch.jld2         
 
 ## 5. Multivariate VAR, Shadowed-Flag IRF, Forecast & Local Projections (`multivariate`)
 
-Note leading global `--horizons 0,1,4,8,12` before `irf` (output slice) versus trailing `--horizons 12` (IRF computation horizon). Drop sample-boundary `NaN` rows from `:mp_shocks` before Local Projections ([MEMs multivariate API](https://api.friedman.jp/MacroEconometricModels.jl/stable/api/multivariate/)):
+Note leading global `--horizons 0,1,4,8,12` before `irf` (output slice) versus trailing `--horizons 20` (VAR `irf` computes `H` horizons indexed `0..H-1`, so `--horizons 20` covers `0..19` including horizon `12`). Drop sample-boundary `NaN` rows from `:mp_shocks` before Local Projections ([MEMs multivariate API](https://api.friedman.jp/MacroEconometricModels.jl/stable/api/multivariate/)):
 
 ```bash
-frdc --horizons 0,1,4,8,12 irf --handle ws.jld2#var2 --horizons 12 --method cholesky --save ws.jld2#irf            # frdc-op-smoke
+frdc --horizons 0,1,4,8,12 irf --handle ws.jld2#var2 --horizons 20 --method cholesky --save ws.jld2#irf            # frdc-op-smoke
 frdc forecast run --handle ws.jld2#var2 --horizons 8                                                               # frdc-op-smoke
 frdc data dropna --handle :mp_shocks --vars ygap,infl,ffr,rr --save mp_clean.jld2                                  # frdc-op-smoke
 frdc estimate multivariate lp --data mp_clean.jld2 --cols ygap,infl,ffr,rr --shock rr --horizons 8 --save lp.jld2  # frdc-op-smoke
@@ -752,7 +754,7 @@ Execute VAR estimation -> parallel IRF (with headless `.svg` plot) + Forecast (w
     {
       "id": "irf",
       "op": "irf",
-      "params": {"handle": "$fit", "horizons": 12, "method": "cholesky"},
+      "params": {"handle": "$fit", "horizons": 20, "method": "cholesky"},
       "plot": "dag_irf.svg",
       "emit": {"horizons": [0, 1, 4, 8, 12]}
     },
@@ -825,26 +827,26 @@ Source: https://api.friedman.jp/Friedman-cli/stable/footguns-and-recovery.md
 
 # Footguns & Automated Recovery
 
-Code-grounded failure catalog and symptom -> `error.code` -> RFC 6902 recovery playbook. Full 161-code and 32-env-var catalog: [Error Codes & Environment Variables](https://api.friedman.jp/Friedman-cli/stable/reference/errors-and-env.md).
+Code-grounded failure catalog and symptom -> `error.code` -> RFC 6902 recovery playbook. Full 164-code and 32-env-var catalog: [Error Codes & Environment Variables](https://api.friedman.jp/Friedman-cli/stable/reference/errors-and-env.md).
 
 ## Top-16 LLM Agent Footguns
 
 | # | Footgun | Failure Mode | Exact Fix |
 |:---|:---|:---|:---|
-| 1 | **Op flags shadow global flags** (`--horizons` on **27** ops, `--agent-id` on **2**, `--format` on `report.refs`) | Trailing `irf --horizons 0,1,4` fails (`:int` expected) or `report refs --format bibtex` still outputs JSON | Put colliding **global** flags **BEFORE** `<op-path>`: `frdc --horizons 0,1,4 irf --handle m.jld2 --horizons 20`; `frdc --format text report refs --key johansen --format bibtex`. |
+| 1 | **Op flags shadow global flags & VAR IRF `0..H-1` indexing** (`--horizons` on **27** ops, `--agent-id` on **2**, `--format` on `report.refs`, `--conditions` on `forecast.conditional`) | Trailing `irf --horizons 0,1,4` fails (`:int` expected); `irf --horizons 12` computes `0..11` (missing `12`); `report refs --format bibtex` still outputs JSON | Put colliding **global** flags **BEFORE** `<op-path>` (or use the 7 collision-free aliases `--out-format`, `--slice-horizons`, `--slice-shocks`, `--slice-vars`, `--slice-view`, `--slice-max-rows`, `--caller-agent-id` anywhere) and pass `--horizons 20` for `0..19` (`h=0..19` in JSON & text). |
 | 2 | **`:array_string` rejects JSON ints** | `{"policy_shocks": [1]}` throws `usage/invalid-type` (exit `2`) | Pass string arrays `{"policy_shocks": ["1"]}` or CSV `--policy-shocks 1`. |
-| 3 | **Unicode vs ASCII param names** (`ρ` vs `rho`) | Presets take **ASCII** kwargs (`rho`, `beta`); custom `@model` DSL may use Unicode (`ρ`) | Inspect live IR via `handle.show --view parameters` and preset kwargs via `structural.preset --list`. |
+| 3 | **Unicode vs ASCII param names** (`ρ` vs `rho`) | Presets take **ASCII** kwargs (`rho`, `beta`); custom `@model` DSL may use Unicode (`ρ`) | Inspect live IR via `handle.show --view parameters` (works across all block-based presets and Mode A/B economies) and preset kwargs via `structural.preset --list`. |
 | 4 | **`E_expect(...)` JSON-only; bare SAM blocks vs `Presets.*`** | `E_expect(...)` or `Presets.nash_wage_block()` in `.jl` DSL throws `usage/dsl-sandbox-denied` | In `.jl` DSL use Unicode `𝔼[...]` and call the 8 SAM blocks bare (`nash_wage_block()`); reserve `Presets.*` for the 40 `MEM.Presets` exports. |
 | 5 | **`:example` colon rule** | `--data denmark` fails (`data/unsupported-format`); `data.example --dataset :denmark` fails choice check | Use `:denmark` in `--data`/`--handle` on all compute ops; bare `denmark` ONLY in `data.example --dataset`. |
 | 6 | **Single `.jld2` vs bundle `ws.jld2#key`** | Bundle without `#key` -> `data/bundle-key-required`; `#key` on single file -> `data/not-a-bundle` | Keep single files and keyed bundles separate; list keys with `handle.keys`. |
 | 7 | **Non-serializable types** (`CompiledEconomy`, `LeontiefModel`, `GhoshModel`, `PlotOutput`) | `--save` throws `data/not-serializable` (exit `3`); `structural.compile` returns a table, not a handle | Persist parent `Economy`/`IOData`, keep intermediates in DAG `$step`, or export plots via `plot --out`. |
-| 8 | **`--select` without `--view` on multi-table ops** | `--select` filters every view, throwing `usage/unknown-column` on non-matching tables | Pair `--view <name> --select <cols>` (discover names via `handle.show`). |
-| 9 | **Structural handle types** | Passing `Economy` to `structural.posterior-summary` or `structural.sovereign-moments` -> `spec/wrong-handle-type` | Distinguish `Economy`, `EstimationProblem` (`--problem-only`), `BayesianDSGE`, and solution handles. |
+| 8 | **`--select` without `--view` & unsupported `--var-labels`** | `--select` filters every view (`usage/unknown-column`); `--var-labels` on `ImpulseResponse` fails | Pair `--view <name> --select <cols>` (discover via `handle.show`); check `plot --describe` before `--var-labels` (e.g., `KalmanSmootherResult`, not `ImpulseResponse`). |
+| 9 | **Structural handle types & empirical inputs** | Passing `Economy` to `structural.posterior-summary` or `structural.sovereign-moments` -> `spec/wrong-handle-type` | Distinguish `Economy`, `EstimationProblem` (`--problem-only`), `BayesianDSGE`, and solution handles. `--priors`/`--observe` accept handles, JSON strings, or inline objects (`:handle_or_json`); `structural.predictive --mode check` supports `--cols` and auto-subsets by `obj.observables`. |
 | 10 | **Estimator & filter option traps** | `hmc`/`nuts` reject `n_warmup`; `smc` rejects `n_particles`; `dsge-var` rejects `n_smc`; `tpf` rejects missing measurement error | Use `burnin` (`hmc`/`nuts`), `n_smc` (`smc`), `n_smc`+`n_particles` (`smc2`), `n_particles` (`dsge-var`), `--measurement-error` (`tpf`). |
 | 11 | **Skipping `--scout` on Bayesian runs** | Direct full SMC/NUTS wastes minutes on bad likelihoods or trips `usage/resource-limit-exceeded` | Pilot with `structural.estimate --scout` first; launch production with `--checkpoint-to` + `--async`. |
 | 12 | **`--parallel distributed` 32 GiB RAM gate** | Fails on `< 32 GiB` hosts (`usage/resource-limit-exceeded`, exit `2`) or without ext (`env/distributed-unsupported`, exit `6`) | Keep default `--parallel auto` (threads); use `distributed` only on `>= 32 GiB` hosts or with `FRDC_WORKER_MEM_BUDGET_MB >= 750*N`. |
 | 13 | **Sequential CLI chains & `--save-bundle` sharding** | Repeated disk JLD2 I/O + IR rebuild; `sweep --shard broker --save-bundle` silently runs locally | Use `frdc run` DAG (`$step`, `emit: false`) for pipelines and `frdc sweep` for grids (omit `--save-bundle` for broker sharding). |
-| 14 | **`FRDC_DATA_ROOT` & MCP `64 KiB` auto-spill** | Paths outside `FRDC_DATA_ROOT` -> `usage/path-denied`; MCP spills `> 64 KiB` JSON tables | Keep all paths confined; on spill read `artifacts[kind="spill"].path`, narrow query, or pass `max_output_bytes: 0`. |
+| 14 | **`FRDC_DATA_ROOT` & MCP `64 KiB` auto-spill** | Paths (including `--params @file`, resolved relative to caller CWD) outside `FRDC_DATA_ROOT` -> `usage/path-denied`; MCP spills `> 64 KiB` JSON tables | Keep all paths confined; spill `.jld2` archives (including table-only fallback & DAG spills) are readable via `handle.show`/`data.export`, or narrow via MCP args (`select`/`max_rows`/`slice_*`) or `max_output_bytes: 0`. |
 | 15 | **Guessed op IDs, short flags & `--no-overwatch` `job.*`** | Wrong guess like `estimate.regression.ols`, `forecast`, or `test.panel.cips` fails; `-f json` fails; `job.*` without Overwatch fails (`env/overwatch-required`) | Verify via `frdc schema --search` (real: `estimate.regression.reg`, `forecast.run`, `test.pesaran-cips`); never use short flags; keep Overwatch active for `job.*`. |
 | 16 | **Silent `sweep` exit-0 trap** | `frdc sweep` exits **`0`** (`status = "ok"`) even when 100% of grid points error | ALWAYS inspect `tables[1].columns.status` (`"ok"` vs `"error"`) and `warnings[]` (`"point i: ..."`) on every sweep. |
 
@@ -854,17 +856,17 @@ Code-grounded failure catalog and symptom -> `error.code` -> RFC 6902 recovery p
 |:---|:---|:---|:---|
 | Short flag rejected | `usage/short-flag-unsupported` (`2`) | `true` | Rewrite to canonical `--kebab-case`. |
 | Param in both `--params` & CLI | `usage/conflicting-options` (`2`) | `true` | Apply RFC 6902 `suggested_patch` (`remove` `/params/<key>`). |
-| Flag/key typo | `usage/unknown-param` (`2`) | `true` | Apply Levenshtein `suggested_patch` (`remove` + `add`) and retry. |
-| Missing param / bad type or enum | `usage/missing-required`, `usage/invalid-type`, `usage/invalid-choice` (`2`) | `true` | Apply `suggested_patch` or select from `error.expected`. |
-| Multi-table `--select` error | `usage/unknown-column` (`2`) | `true` | Re-run with `--view <name> --select <cols>`. |
+| Flag/key typo or option trap | `usage/unknown-param`, `usage/invalid-estimator-option`, `usage/invalid-preset-override` (`2`) | `true` | Apply canonical two-op `/params/...` `suggested_patch` (`remove` + `add`) verbatim and retry. |
+| Missing param (`--depvar`) / bad type, enum, or bound | `usage/missing-required`, `usage/invalid-type`, `usage/invalid-choice`, `usage/out-of-range` (`2`) | `true` | Apply `suggested_patch`, supply required target, or select within `error.expected` bounds. |
+| Multi-table `--select` or CSV error | `usage/unknown-column`, `usage/ambiguous-view` (`2`) | `true` | Re-run with `--view <name>` (and `--select <cols>`). |
 | Path escape | `usage/path-denied` (`2`) | `false` | Rewrite path inside `FRDC_DATA_ROOT` without `..` or external symlinks. |
 | DSL blocked construct | `usage/dsl-sandbox-denied` (`2`) | `false` | Remove banned syntax (`function`, `->`, `for`, `E_expect`, `MarkovTransition`, `Presets.<sam>`). |
 | Memory / worker cap exceeded | `usage/resource-limit-exceeded` (`2`) | `true` | Apply `suggested_patch` clamps, use `--parallel threads`, or add `--unsafe-allow-heavy` + `--async`. |
-| MCP flat > 64 tools | `usage/mcp-flat-cap` (`2`) | `false` | Narrow `--pillars`/`--ops` to `<= 59` leaf ops or use `--mode all`/`minimal`. |
+| MCP flat > 64 tools | `usage/mcp-flat-cap` (`2`) | `true` | Narrow `--pillars`/`--ops` to `<= 59` leaf ops or use `--mode all`/`minimal`. |
 | Bad format / bundle / non-serializable | `data/unsupported-format`, `data/bundle-key-required`, `data/not-a-bundle`, `data/not-serializable` (`3`) | `false` | Use `.jld2` / `ws.jld2#key` consistently; persist parent `Economy`/`IOData` or use DAG `$step`. |
 | Missing/NaN/Inf values | `data/validation` (`3`) | `false` | Run `data.dropna` or `data.fix` on `error.field` columns first. |
 | Wrong handle class | `spec/wrong-handle-type` (`4`) | `false` | Inspect via `handle.info` and pass `error.expected` class. |
-| Optimizer non-convergence | `model/convergence` (`5`) | `true` | Apply `suggested_patch` (`2x /max_iter`) or run `--scout`. |
+| Optimizer non-convergence | `model/convergence` (`5`) | `true` | Apply `suggested_patch` (`2x /params/max_iter`) or run `--scout`. |
 | DSGE / singularity fault | `model/dsge-solve`, `model/stochastic-singularity` (`5`) | `true`/`false` | Verify steady state & determinacy; add `--measurement-error` or reduce observables. |
 | Overwatch unavailable | `env/overwatch-required` (`6`) | `true` | Drop `--no-overwatch` / `FRDC_OVERWATCH=0` and invoke compiled C99 `frdc`. |
 | Queue / quota / RSS pressure | `env/queue-full`, `env/agent-quota-exceeded`, `env/memory-pressure` (`6`) | `true` | Wait via `frdc job wait --any`, back off, or submit via `frdc job submit`. |
@@ -879,7 +881,7 @@ Code-grounded failure catalog and symptom -> `error.code` -> RFC 6902 recovery p
 ```text
 1. Invoke op with structured `--params` JSON (or MCP args).
 2. On exit 0: if op == "sweep", assert every tables[1].columns.status == "ok"; if artifacts has kind == "spill", follow path or narrow query.
-3. On exit != 0 with error.retryable == true: apply RFC 6902 error.suggested_patch and retry once; else normalize error.schema_ref ("frdc schema --op <id>" or "frdc://schema/<id>") -> inspect schema -> repair and retry once.
+3. On exit != 0 with error.retryable == true: apply canonical /params/... RFC 6902 error.suggested_patch verbatim to {"params": ...} and retry once; else normalize error.schema_ref ("frdc schema --op <id>" or "frdc://schema/<id>") -> inspect schema -> repair and retry once.
 4. On retryable == false or retry exhausted: surface error.code, error.field, and error.fix_hint without blind retry loops.
 ```
 
@@ -888,11 +890,11 @@ Source: https://api.friedman.jp/Friedman-cli/stable/reference/presets-and-datase
 
 # Presets, Datasets & Structural Catalog
 
-Auto-generated from live `Friedman` v2.0.0 / `MacroEconometricModels.jl` v2.1.3 (`docs/generate_reference.jl`). Covers **33** structural presets (**9** families), **15** blocks, **16** solvers, **10** estimators, **13** datasets, **36** DGPs, and **8** truth oracles.
+Auto-generated from live `Friedman` v2.0.1 / `MacroEconometricModels.jl` v2.1.3 (`docs/generate_reference.jl`). Covers **33** structural presets (**9** families), **15** blocks, **16** solvers, **10** estimators, **13** datasets, **36** DGPs, and **8** truth oracles.
 
 ## Structural Model Presets (33 Models, 9 Families)
 
-Inspect live override kwargs via `frdc structural.preset --list --kind model`.
+Inspect live override kwargs via `frdc structural.preset --list`.
 
 | Preset (`--name`) | Family | Summary |
 | :--- | :--- | :--- |
@@ -1045,7 +1047,7 @@ Source: https://api.friedman.jp/Friedman-cli/stable/reference/errors-and-env.md
 
 # Error Codes & Environment Variables
 
-Auto-generated from live `Friedman` v2.0.0 (`src/` + `packaging/` + scripts via `docs/generate_reference.jl`). Enumerates all **161** canonical error codes across **6** exit-code namespaces (`0..6`, `130`) and all **32** `FRDC_*` environment variables.
+Auto-generated from live `Friedman` v2.0.1 (`src/` + `packaging/` + scripts via `docs/generate_reference.jl`). Enumerates all **164** canonical error codes across **6** exit-code namespaces (`0..6`, `130`) and all **32** `FRDC_*` environment variables.
 
 ## Deterministic Exit Code Classes
 
@@ -1053,14 +1055,14 @@ Auto-generated from live `Friedman` v2.0.0 (`src/` + `packaging/` + scripts via 
 | :--- | :--- | :--- |
 | `0` | — | Success (`status="ok"`; check `columns.status` + `warnings[]` on `sweep`) |
 | `1` | `internal/*` (`2`) | Unexpected runtime or internal invariant error (non-retryable) |
-| `2` | `usage/*` (`78`) | CLI grammar, unknown op/param, invalid choice/type, pillar/path denial, DSL sandbox, guardrails (usually retryable with `suggested_patch`) |
+| `2` | `usage/*` (`80`) | CLI grammar, unknown op/param, invalid choice/type, pillar/path denial, DSL sandbox, guardrails (usually retryable with `suggested_patch`) |
 | `3` | `data/*` (`30`) | Missing file, CSV/JSON parse failure, corrupt/missing JLD2 handle, `DataValidationError`, `SerializationError` |
-| `4` | `spec/*` (`18`) | Invalid model specification, wrong handle type, non-plottable object, `SpecificationError`, dimension mismatch |
+| `4` | `spec/*` (`19`) | Invalid model specification, wrong handle type, non-plottable object, `SpecificationError`, dimension mismatch |
 | `5` | `model/*` (`7`) | Numerical convergence, identification rank, singularity, DSGE solve, stochastic singularity, domain errors |
 | `6` | `env/*` (`26`) | Daemon/Overwatch IPC, job queue, cancellation, budget exceeded, missing optional dep, distributed unsupported |
-| `130` | — | Interrupted by `SIGINT` / cooperative cancellation |
+| `130` | — | C99 `SIGINT` / signal termination (Envelope v2 `env/cancelled` uses exit `6`) |
 
-## Canonical Error Codes (161 Codes)
+## Canonical Error Codes (164 Codes)
 
 Every error envelope carries `error.code`, `error.exit_code`, `error.retryable`, `error.fix_hint`, and optional RFC 6902 `error.suggested_patch`.
 
@@ -1068,17 +1070,17 @@ Every error envelope carries `error.code`, `error.exit_code`, `error.retryable`,
 
 `internal/arena-refcount`, `internal/unexpected`
 
-### `usage/*` (exit `2`, 78 codes)
+### `usage/*` (exit `2`, 80 codes)
 
-`usage/conflicting-options`, `usage/dag-cycle`, `usage/dag-duplicate-id`, `usage/dag-ref`, `usage/dsl-eval-error`, `usage/dsl-sandbox-denied`, `usage/dsl-syntax-error`, `usage/empty-dsl`, `usage/invalid-backend`, `usage/invalid-blocks`, `usage/invalid-boolean`, `usage/invalid-bounds`, `usage/invalid-bundle-spec`, `usage/invalid-calibration`, `usage/invalid-choice`, `usage/invalid-constraint`, `usage/invalid-dag`, `usage/invalid-equation`, `usage/invalid-estimator-option`, `usage/invalid-expression`, `usage/invalid-format`, `usage/invalid-frequency`, `usage/invalid-handle`, `usage/invalid-handle-key`, `usage/invalid-info`, `usage/invalid-info-type`, `usage/invalid-input`, `usage/invalid-integer`, `usage/invalid-json`, `usage/invalid-length`, `usage/invalid-matrix`, `usage/invalid-mode`, `usage/invalid-number`, `usage/invalid-observables`, `usage/invalid-observation`, `usage/invalid-param`, `usage/invalid-parameter`, `usage/invalid-path`, `usage/invalid-pillar`, `usage/invalid-preset-kind`, `usage/invalid-preset-override`, `usage/invalid-prior`, `usage/invalid-prior-dist`, `usage/invalid-query`, `usage/invalid-schema`, `usage/invalid-schema-query`, `usage/invalid-shock`, `usage/invalid-steady-state`, `usage/invalid-theme`, `usage/invalid-type`, `usage/invalid-variable`, `usage/job-not-found`, `usage/mcp-flat-cap`, `usage/missing-command`, `usage/missing-field`, `usage/missing-required`, `usage/missing-required-param`, `usage/missing-value`, `usage/path-denied`, `usage/pillar-denied`, `usage/resource-limit-exceeded`, `usage/short-flag-unsupported`, `usage/unexpected-positional`, `usage/unknown-column`, `usage/unknown-command`, `usage/unknown-estimator`, `usage/unknown-filter`, `usage/unknown-flag`, `usage/unknown-op`, `usage/unknown-param`, `usage/unknown-preset`, `usage/unknown-solver`, `usage/unknown-target`, `usage/unknown-tool`, `usage/unknown-view`, `usage/unsupported-option`, `usage/unsupported-plot-format`, `usage/unsupported-plot-option`
+`usage/ambiguous-view`, `usage/conflicting-options`, `usage/dag-cycle`, `usage/dag-duplicate-id`, `usage/dag-ref`, `usage/dsl-eval-error`, `usage/dsl-sandbox-denied`, `usage/dsl-syntax-error`, `usage/empty-dsl`, `usage/invalid-backend`, `usage/invalid-blocks`, `usage/invalid-boolean`, `usage/invalid-bounds`, `usage/invalid-bundle-spec`, `usage/invalid-calibration`, `usage/invalid-choice`, `usage/invalid-constraint`, `usage/invalid-dag`, `usage/invalid-equation`, `usage/invalid-estimator-option`, `usage/invalid-expression`, `usage/invalid-format`, `usage/invalid-frequency`, `usage/invalid-handle`, `usage/invalid-handle-key`, `usage/invalid-info`, `usage/invalid-info-type`, `usage/invalid-input`, `usage/invalid-integer`, `usage/invalid-json`, `usage/invalid-length`, `usage/invalid-matrix`, `usage/invalid-mode`, `usage/invalid-number`, `usage/invalid-observables`, `usage/invalid-observation`, `usage/invalid-param`, `usage/invalid-parameter`, `usage/invalid-path`, `usage/invalid-pillar`, `usage/invalid-preset-kind`, `usage/invalid-preset-override`, `usage/invalid-prior`, `usage/invalid-prior-dist`, `usage/invalid-query`, `usage/invalid-schema`, `usage/invalid-schema-query`, `usage/invalid-shock`, `usage/invalid-steady-state`, `usage/invalid-theme`, `usage/invalid-type`, `usage/invalid-variable`, `usage/job-not-found`, `usage/mcp-flat-cap`, `usage/missing-command`, `usage/missing-field`, `usage/missing-required`, `usage/missing-required-param`, `usage/missing-value`, `usage/out-of-range`, `usage/path-denied`, `usage/pillar-denied`, `usage/resource-limit-exceeded`, `usage/short-flag-unsupported`, `usage/unexpected-positional`, `usage/unknown-column`, `usage/unknown-command`, `usage/unknown-estimator`, `usage/unknown-filter`, `usage/unknown-flag`, `usage/unknown-op`, `usage/unknown-param`, `usage/unknown-preset`, `usage/unknown-solver`, `usage/unknown-target`, `usage/unknown-tool`, `usage/unknown-view`, `usage/unsupported-option`, `usage/unsupported-plot-format`, `usage/unsupported-plot-option`
 
 ### `data/*` (exit `3`, 30 codes)
 
 `data/already-exists`, `data/bundle-key-required`, `data/corrupt-handle`, `data/duplicate-panel-key`, `data/empty-csv`, `data/empty-json`, `data/empty-table`, `data/file-exists`, `data/file-not-found`, `data/insufficient-columns`, `data/insufficient-obs`, `data/integrity-failed`, `data/invalid-json-table`, `data/invalid-matrix`, `data/io-error`, `data/key-exists`, `data/key-not-found`, `data/malformed-csv`, `data/missing-column`, `data/no-numeric-columns`, `data/non-numeric-column`, `data/not-a-bundle`, `data/not-found`, `data/not-serializable`, `data/serialization`, `data/unknown-ref`, `data/unsupported-format`, `data/validation`, `data/version-mismatch`, `data/wrong-kind`
 
-### `spec/*` (exit `4`, 18 codes)
+### `spec/*` (exit `4`, 19 codes)
 
-`spec/dimension-mismatch`, `spec/duplicate-op`, `spec/duplicate-param`, `spec/empty-dsl`, `spec/invalid`, `spec/invalid-block`, `spec/invalid-equation`, `spec/invalid-expression`, `spec/invalid-info`, `spec/invalid-info-target`, `spec/invalid-observation`, `spec/invalid-op`, `spec/invalid-priors`, `spec/missing-variables`, `spec/no-ri-channel`, `spec/not-plottable`, `spec/unsupported-model`, `spec/wrong-handle-type`
+`spec/dimension-mismatch`, `spec/duplicate-op`, `spec/duplicate-param`, `spec/empty-dsl`, `spec/invalid`, `spec/invalid-block`, `spec/invalid-equation`, `spec/invalid-expression`, `spec/invalid-info`, `spec/invalid-info-target`, `spec/invalid-observation`, `spec/invalid-op`, `spec/invalid-prior`, `spec/invalid-priors`, `spec/missing-variables`, `spec/no-ri-channel`, `spec/not-plottable`, `spec/unsupported-model`, `spec/wrong-handle-type`
 
 ### `model/*` (exit `5`, 7 codes)
 
@@ -1120,7 +1122,7 @@ Every error envelope carries `error.code`, `error.exit_code`, `error.retryable`,
 | `FRDC_SOCKET` | Runtime | `OS runtime dir` | Override Unix socket or Windows Named Pipe endpoint for Overwatch/daemon IPC |
 | `FRDC_STATE_DIR` | Overwatch | `OS state dir` | Override directory for Overwatch async job NDJSON WAL and result JSONs |
 | `FRDC_THREADS` | Runtime | `auto (<=4/8)` | Override default Julia threads per worker (Overwatch and standalone driver) |
-| `FRDC_VERSION` | Install | `latest release` | Pin release version downloaded by Windows install.ps1 (e.g. 2.0.0) |
+| `FRDC_VERSION` | Install | `latest release` | Pin release version downloaded by Windows install.ps1 (e.g. 2.0.1) |
 | `FRDC_WORKERS` | Overwatch | `auto (1..16)` | Fixed Overwatch worker count override (clamped to 1..16) |
 | `FRDC_WORKER_MEM_BUDGET_MB` | Overwatch | `auto-derived` | Per-worker RAM budget in MiB governing guardrails and distributed burst gate |
 | `FRDC_WORKER_PIPE` | Internal | `broker-set` | Internal IPC pipe/socket path passed from Overwatch to frdc __worker |
