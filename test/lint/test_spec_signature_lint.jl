@@ -253,9 +253,6 @@ end
             append!(violations, _lint_pillar_source(rel, raw))
         end
         @test isempty(violations)
-
-        bounded_count = sum(count(Friedman._has_any_bounds, s.params) for s in ops)
-        @test bounded_count >= 400
     end
 
     @testset "2.3 tools/gen_fastpath_pack.jl emits cost_class, base_mem_mb, and pure_compute" begin

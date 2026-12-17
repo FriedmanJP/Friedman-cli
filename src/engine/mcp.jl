@@ -17,11 +17,14 @@ const _MCP_COLLISION_ALIASES = (
     "format" => "out_format",
     "agent_id" => "caller_agent_id",
 )
-const _MCP_ALIAS_KEYS = Set{String}(last.(collect(_MCP_COLLISION_ALIASES)))
-const _MCP_GLOBAL_KEYS = Set{String}([
+const _MCP_ALIAS_KEYS = (
+    "slice_horizons", "slice_shocks", "slice_vars", "slice_view",
+    "slice_max_rows", "out_format", "caller_agent_id",
+)
+const _MCP_GLOBAL_KEYS = (
     "save", "save_plot", "format", "seed", "max_output_bytes", "unsafe_allow_heavy", "agent_id",
     "view", "select", "horizons", "shocks", "vars", "max_rows", "detail", "table_layout", "precision", "plot_theme",
-])
+)
 
 function _mcp_display_props()::Dict{String,Any}
     return Dict{String,Any}(
