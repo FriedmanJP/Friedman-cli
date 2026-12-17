@@ -581,17 +581,28 @@ function _handle_structural_predictive(params::Dict{Symbol,Any}, ctx::ExecutionC
             else
                 M, vnames = load_matrix_input(params[:data]; ctx = ctx)
                 if !isempty(obj.observables)
+                    obs_names = String[string(s) for s in obj.observables]
                     idxs = Int[]
-                    all_found = true
-                    for os in String[string(s) for s in obj.observables]
+                    missing_obs = String[]
+                    for os in obs_names
                         pos = findfirst(==(os), vnames)
                         if pos === nothing
-                            all_found = false
-                            break
+                            push!(missing_obs, os)
+                        else
+                            push!(idxs, pos)
                         end
-                        push!(idxs, pos)
                     end
-                    all_found && (M = Matrix{Float64}(M[:, idxs]))
+                    if isempty(missing_obs)
+                        M = Matrix{Float64}(M[:, idxs])
+                    else
+                        is_auto = (vnames == String["x$(j)" for j in eachindex(vnames)] ||
+                                   vnames == String["col_$(j)" for j in eachindex(vnames)] ||
+                                   vnames == String["c$(j)" for j in eachindex(vnames)]) &&
+                                  size(M, 2) == length(obs_names)
+                        is_auto || _se_err("data/missing-column",
+                            "Dataset is missing model observables: $(join(missing_obs, ", ")). Available columns: $(join(vnames, ", ")).",
+                            "cols"; exit_code = 3, expected = join(obs_names, ", "), got = join(vnames, ", "))
+                    end
                 end
                 M
             end

@@ -34,9 +34,7 @@ function _ss_load_json_dict(spec_val, spec_file, ctx::ExecutionContext, field::S
     (spec_file === nothing || isempty(strip(String(spec_file)))) && return _ss_json_dict(spec_val, field)
     fpath = resolve_confined_path(String(spec_file), ctx)
     isfile(fpath) || _ss_err("data/io-error", "JSON spec file not found: '$(spec_file)'.", field; exit_code = 3, got = String(spec_file))
-    parsed = try _materialize_json(JSON3.read(read(fpath, String))) catch ex
-        _ss_err("usage/invalid-json", "Invalid JSON in '$(spec_file)': $(sprint(showerror, ex))", field)
-    end
+    parsed = try _materialize_json(JSON3.read(read(fpath, String))) catch ex; _ss_err("usage/invalid-json", "Invalid JSON in '$(spec_file)': $(sprint(showerror, ex))", field) end
     return _ss_json_dict(parsed, field)
 end
 
@@ -73,9 +71,7 @@ _ss_parse_shock_id(raw::String) = (s = strip(raw); p = tryparse(Int, s); p === n
 
 function _ss_parse_num_arr(raw, field::String; matrix_only::Bool = false)
     raw isa AbstractVector && !isempty(raw) || _ss_err("usage/invalid-type", "Parameter '--$(replace(field, "_" => "-"))' must be a non-empty numeric JSON array.", field)
-    if raw[1] isa AbstractVector
-        return Float64[Float64(raw[i][j]) for i in 1:length(raw), j in 1:length(raw[1])]
-    end
+    raw[1] isa AbstractVector && return Float64[Float64(raw[i][j]) for i in 1:length(raw), j in 1:length(raw[1])]
     matrix_only && _ss_err("usage/invalid-type", "Parameter '--$(replace(field, "_" => "-"))' must be a non-empty 2D numeric array.", field)
     return Float64[Float64(x) for x in raw]
 end
@@ -126,9 +122,7 @@ _ss_is_sovereign_econ(obj) = obj isa MEM.Economy && any(b -> b isa MEM.Endogenou
 function _ss_parse_initial_path(raw::String, ctx::ExecutionContext)::Matrix{Float64}
     s = strip(raw)
     if startswith(s, "[")
-        arr = try _materialize_json(JSON3.read(s)) catch ex
-            _ss_err("usage/invalid-json", "Invalid JSON for '--initial-path': $(sprint(showerror, ex))", "initial_path")
-        end
+        arr = try _materialize_json(JSON3.read(s)) catch ex; _ss_err("usage/invalid-json", "Invalid JSON for '--initial-path': $(sprint(showerror, ex))", "initial_path") end
         return _ss_parse_num_arr(arr, "initial_path"; matrix_only = true)
     end
     obj = load_handle(s; ctx = ctx)
@@ -244,10 +238,8 @@ function _ss_append_opts!(kws::Vector{Pair{Symbol,Any}}, opts::Dict{String,Any};
             Symbol[Symbol(x) for x in v]
         elseif ks in (:exogenous, :params) && v isa AbstractDict
             Dict{Symbol,Float64}(Symbol(ek) => Float64(ev) for (ek, ev) in pairs(v))
-        elseif ks === :mode && v isa AbstractString
-            Symbol(lowercase(strip(startswith(v, ":") ? v[2:end] : v)))
-        else
-            (v isa AbstractString && startswith(v, ":") ? Symbol(v[2:end]) : v)
+        elseif ks === :mode && v isa AbstractString; Symbol(lowercase(strip(startswith(v, ":") ? v[2:end] : v)))
+        else; (v isa AbstractString && startswith(v, ":") ? Symbol(v[2:end]) : v)
         end
         push!(kws, ks => val)
     end
@@ -376,6 +368,12 @@ function _handle_structural_simulate(params::Dict{Symbol,Any}, ctx::ExecutionCon
     n_per >= 1 || _ss_err("usage/invalid-type", "Parameter '--periods' must be >= 1.", "periods"; got = string(n_per))
     burn >= 0 || _ss_err("usage/invalid-type", "Parameter '--burn' must be >= 0.", "burn"; got = string(burn))
     n_paths >= 1 || _ss_err("usage/invalid-type", "Parameter '--n-paths' must be >= 1.", "n_paths"; got = string(n_paths))
+    is_single_path = obj isa Union{MEM.SimsKalmanSolution,MEM.MultiBlockRISolution,MEM.DynamicRISolution,MEM.BayesianDSGE,
+        MEM.StickyInfoSolution,MEM.DispersedInfoSolution,MEM.GERISolution,MEM.PerturbationSolution,MEM.DSGESolution,
+        MEM.ProjectionSolution,MEM.HADSGESolution,MEM.SSJEconomySolution,MEM.Economy}
+    n_paths > 1 && is_single_path && _ss_err("usage/conflicting-options",
+        "--n-paths > 1 is only supported for sovereign/discrete-choice Monte Carlo simulation (got $(nameof(typeof(obj)))); omit --n-paths or pass --n-paths 1.",
+        "n_paths"; exit_code = 2, got = string(n_paths))
     (obj isa MEM.SimsKalmanSolution || obj isa MEM.MultiBlockRISolution) && return _ss_ri_sim_to_ts(MEM.simulate(obj, n_per; burn = burn, rng = ctx.rng))
     obj isa MEM.DynamicRISolution && return _ss_ri_sim_to_ts(MEM.simulate(obj; rng = ctx.rng))
     obj isa MEM.BayesianDSGE && return MEM.simulate(obj, n_per; rng = ctx.rng)
@@ -385,9 +383,7 @@ function _handle_structural_simulate(params::Dict{Symbol,Any}, ctx::ExecutionCon
     elseif obj isa MEM.SovereignDefaultSolution
         return _ss_sov_sim_table(MEM.simulate(obj; T_sim = n_per, burnin = burn, n_paths = n_paths, rng = ctx.rng))
     elseif obj isa MEM.PerturbationSolution || obj isa MEM.DSGESolution || obj isa MEM.ProjectionSolution || obj isa MEM.HADSGESolution || obj isa MEM.SSJEconomySolution || obj isa MEM.Economy
-        raw = obj isa MEM.PerturbationSolution ?
-            MEM.simulate(obj, n_per + burn; rng = ctx.rng, antithetic = params[:antithetic]) :
-            MEM.simulate(obj, n_per + burn; rng = ctx.rng)
+        raw = obj isa MEM.PerturbationSolution ? MEM.simulate(obj, n_per + burn; rng = ctx.rng, antithetic = params[:antithetic]) : MEM.simulate(obj, n_per + burn; rng = ctx.rng)
         mat = burn > 0 ? Matrix{Float64}(raw[(burn + 1):end, :]) : Matrix{Float64}(raw)
         return MEM.TimeSeriesData(mat; varnames = _ss_solution_varnames(obj, size(mat, 2)))
     end
@@ -453,7 +449,7 @@ function _handle_structural_information(params::Dict{Symbol,Any}, ctx::Execution
         if obj isa MEM.Economy
             params[:block] !== nothing && !isempty(strip(params[:block])) && return MEM.with_information(obj, Symbol(strip(params[:block])) => build_info_structure(info_d))
             if !haskey(info_d, "type") && !haskey(info_d, "kind") && !isempty(info_d) && all(v -> v isa AbstractDict, values(info_d))
-                return MEM.with_information(obj, Pair{Symbol,MEM.AbstractInformationStructure}[Symbol(k) => build_info_structure(_ss_json_dict(v, "info.$(k)")) for (k, v) in pairs(info_d)]...)
+                return MEM.with_information(obj, Pair{Symbol,MEM.AbstractInformationStructure}[Symbol(k) => build_info_structure(_ss_json_dict(v, "info.$(k)"); pointer_prefix = "/params/info/" * _escape_json_pointer_token(string(k))) for (k, v) in pairs(info_d)]...)
             end
             info_s = build_info_structure(info_d)
             return MEM.with_information(obj, Pair{Symbol,MEM.AbstractInformationStructure}[MEM.block_name(b) => info_s for b in obj.blocks]...)
@@ -505,12 +501,9 @@ function _handle_structural_information(params::Dict{Symbol,Any}, ctx::Execution
         (y_vec, f_now_raw, first(load_vector_input(params[:forecast_lag]; ctx = ctx))) :
         (length(f_now_raw) >= 5 ? (y_vec[2:end], f_now_raw[2:end], f_now_raw[1:(end - 1)]) : _ss_err("data/insufficient-obs", "Need >= 5 observations to infer lagged forecasts.", "forecast"; exit_code = 3))
     hac_raw = lowercase(strip(params[:hac_lags]))
-    hac_val = if hac_raw == "auto"
-        :auto
-    else
+    hac_val = hac_raw == "auto" ? :auto : begin
         p = tryparse(Int, hac_raw)
-        (p === nothing || p < 0) && _ss_err("usage/invalid-type", "Parameter '--hac-lags' must be 'auto' or integer >= 0.", "hac_lags"; got = params[:hac_lags])
-        p
+        (p === nothing || p < 0) && _ss_err("usage/invalid-type", "Parameter '--hac-lags' must be 'auto' or integer >= 0.", "hac_lags"; got = params[:hac_lags]); p
     end
     return MEM.test_coibion_gorodnichenko(y_use, f_now, f_lag; hac_lags = hac_val)
 end
@@ -612,9 +605,7 @@ function _handle_structural_ha_diagnostics(params::Dict{Symbol,Any}, ctx::Execut
         obj isa MEM.HADSGESolution && return MEM.test_den_haan(obj; T_sim = t_sim, burnin = burn, rng = ctx.rng)
         _ss_err("spec/wrong-handle-type", "Action 'den-haan' requires KrusellSmithSolution or HADSGESolution.", "handle"; exit_code = 4)
     end
-    d = if obj isa MEM.HADSGESolution
-        MEM.inequality_irf(obj, params[:periods]; shock = _ss_parse_shock_id(params[:shock]), shock_size = params[:shock_size])
-    else
+    d = obj isa MEM.HADSGESolution ? MEM.inequality_irf(obj, params[:periods]; shock = _ss_parse_shock_id(params[:shock]), shock_size = params[:shock_size]) : begin
         ha_ss = _ss_extract_ha_ss(obj)
         ha_ss === nothing && _ss_err("spec/wrong-handle-type", "Action 'ineq-irf' requires HADSGESolution or HASteadyState.", "handle"; exit_code = 4)
         MEM.inequality_irf(ha_ss; n_periods = params[:periods])
@@ -626,12 +617,12 @@ end
 
 function register_structural_solve_ops!()::Nothing
     _ss_reg!("structural.preset", _handle_structural_preset,
-        "Instantiate any of the 40 MEM.Presets models/blocks or 8 modular DMP/SAM blocks, or list all 48.",
+        "Instantiate any of the 48 structural presets and blocks (33 full models + 15 composable blocks: 40 MEM.Presets + 8 DMP/SAM blocks), or list all 48.",
         ParamSpec[
             _ss_p(:name, :string; desc = "Preset model or block name (required unless --list is passed)."),
             _ss_p(:overrides, :json; desc = "Optional JSON object of preset keyword overrides."),
             _ss_p(:info, :json; desc = "Optional JSON object specifying an information structure to attach."),
-            _ss_p(:list, :bool; default = false, desc = "List all 48 presets and blocks (40 MEM.Presets + 8 DMP/SAM blocks) with accepted kwargs."),
+            _ss_p(:list, :bool; default = false, desc = "List all 48 structural presets and blocks (33 full models + 15 composable blocks: 40 MEM.Presets + 8 DMP/SAM blocks) with accepted kwargs."),
         ], nothing, Symbol[], ["structural", "preset", "dsge", "hank", "ri"]; accepts = false)
 
     _ss_reg!("structural.build", _handle_structural_build,

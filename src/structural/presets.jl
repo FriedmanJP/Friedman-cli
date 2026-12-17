@@ -208,6 +208,7 @@ const _PRESET_BOOL_KWARGS = (
 
 _jhas(d::AbstractDict, k::Symbol)::Bool = haskey(d, k) || haskey(d, string(k))
 _jget(d::AbstractDict, k::Symbol, default = nothing) = haskey(d, k) ? d[k] : get(d, string(k), default)
+_escape_json_pointer_token(s::AbstractString)::String = replace(String(s), "~" => "~0", "/" => "~1")
 
 function _jreq_sym(d::AbstractDict, ks::Tuple, field::AbstractString)::Symbol
     for k in ks
@@ -331,7 +332,7 @@ function _coerce_preset_kwarg(preset_sym::Symbol, ksym::Symbol, val)
         if val isa MEM.AbstractInformationStructure
             return val
         elseif val isa AbstractDict || val isa AbstractString
-            return build_info_structure(val)
+            return build_info_structure(val; pointer_prefix = "/params/overrides/info")
         end
         throw(FrdcError(
             "usage/invalid-preset-override",
@@ -373,7 +374,19 @@ function _coerce_preset_kwarg(preset_sym::Symbol, ksym::Symbol, val)
             exit_code = 2, field = "overrides.$(ksym)", expected = "boolean", got = string(val),
         ))
     elseif val isa AbstractVector
-        return Float64[Float64(x) for x in val]
+        out = Vector{Float64}(undef, length(val))
+        for (i, x) in enumerate(val)
+            if x isa Real && !(x isa Bool)
+                out[i] = Float64(x)
+            else
+                throw(FrdcError(
+                    "usage/invalid-type",
+                    "Override ':$(ksym)' for preset '$(preset_sym)' expects numeric array elements, got $(repr(x)).";
+                    exit_code = 2, retryable = true, field = "overrides.$(ksym)", expected = "number[]", got = string(x),
+                ))
+            end
+        end
+        return out
     elseif val isa Integer && !(val isa Bool)
         return Int(val)
     elseif val isa Real && !(val isa Bool)
@@ -397,9 +410,15 @@ function _attach_info_to_object(obj, info)
         if obj isa MEM.AbstractBlock
             return MEM.with_information(obj, info)
         elseif obj isa MEM.Economy && !isempty(obj.blocks)
-            target_idx = findfirst(b -> b isa MEM.AbstractAgentBlock, obj.blocks)
-            blk = obj.blocks[target_idx === nothing ? 1 : target_idx]
-            return MEM.with_information(obj, MEM.block_name(blk) => info)
+            agent_blks = [b for b in obj.blocks if b isa MEM.AbstractAgentBlock]
+            targets = if !isempty(agent_blks)
+                agent_blks
+            else
+                eq_blks = [b for b in obj.blocks if b isa MEM.EquationBlock || (hasproperty(b, :block) && getproperty(b, :block) isa MEM.EquationBlock)]
+                isempty(eq_blks) ? collect(obj.blocks) : eq_blks
+            end
+            pairs = Pair{Symbol,MEM.AbstractInformationStructure}[MEM.block_name(b) => info for b in targets]
+            return MEM.with_information(obj, pairs...)
         end
         throw(FrdcError(
             "spec/invalid-info-target",
@@ -423,7 +442,8 @@ function _attach_info_to_object(obj, info)
         end
         isempty(info) && return obj
         pairs = Pair{Symbol,MEM.AbstractInformationStructure}[
-            Symbol(strip(string(k))) => (v isa MEM.AbstractInformationStructure ? v : build_info_structure(v))
+            Symbol(strip(string(k))) => (v isa MEM.AbstractInformationStructure ? v :
+                build_info_structure(v; pointer_prefix = "/params/info/" * _escape_json_pointer_token(string(k))))
             for (k, v) in info
         ]
         return MEM.with_information(obj, pairs...)
@@ -518,14 +538,14 @@ function build_preset(
     for (raw_k, raw_v) in overrides
         ksym = Symbol(strip(string(raw_k)))
         if !(ksym in valid_kws)
-            bad_key = string(raw_k)
+            bad_key = _escape_json_pointer_token(string(raw_k))
             best_kw = _closest_candidate(string(ksym), valid_kws)
             patch = if best_kw === nothing
                 Dict{String,Any}[Dict{String,Any}("op" => "remove", "path" => "/params/overrides/$(bad_key)")]
             else
                 Dict{String,Any}[
                     Dict{String,Any}("op" => "remove", "path" => "/params/overrides/$(bad_key)"),
-                    Dict{String,Any}("op" => "add", "path" => "/params/overrides/$(best_kw)", "value" => raw_v),
+                    Dict{String,Any}("op" => "add", "path" => "/params/overrides/$(_escape_json_pointer_token(best_kw))", "value" => raw_v),
                 ]
             end
             throw(FrdcError(
@@ -545,7 +565,19 @@ function build_preset(
         kw_map[ksym] = _coerce_preset_kwarg(sym, ksym, raw_v)
     end
 
-    post_info = (info isa AbstractString && startswith(strip(String(info)), "{")) ? JSON3.read(strip(String(info))) : info
+    post_info = if info isa AbstractString && startswith(strip(String(info)), "{")
+        try
+            JSON3.read(strip(String(info)))
+        catch ex
+            throw(FrdcError(
+                "usage/invalid-json",
+                "Invalid JSON for '--info': $(sprint(showerror, ex))";
+                exit_code = 2, retryable = true, field = "info",
+            ))
+        end
+    else
+        info
+    end
     if post_info !== nothing && (:info in valid_kws) && !haskey(kw_map, :info)
         if post_info isa MEM.AbstractInformationStructure
             kw_map[:info] = post_info
@@ -564,6 +596,14 @@ function build_preset(
         isempty(kw_map) ? fn() : fn(; (k => v for (k, v) in kw_map)...)
     catch ex
         ex isa FrdcError && rethrow()
+        if ex isa TypeError || ex isa MethodError || ex isa InexactError
+            throw(FrdcError(
+                "usage/invalid-type",
+                "Invalid override value type for preset '$(sym)': $(sprint(showerror, ex))";
+                exit_code = 2, retryable = true, field = "overrides",
+                fix_hint = "Verify override value types for preset '$(sym)' (numeric parameters require finite numbers).",
+            ))
+        end
         throw(map_exception(ex; op = "structural.preset"))
     end
 

@@ -49,9 +49,17 @@ function _build_univariate_prior(item::AbstractDict, field::AbstractString)
         return MEM.NormalMS(m, s; lower = lo_raw === nothing ? -Inf : _jfloat(lo_raw, "$(field).lower"), upper = hi_raw === nothing ? Inf : _jfloat(hi_raw, "$(field).upper"))
     elseif dkey in ("betams", "beta_ms")
         m, s = _jprior_num(item, (:mean,), pvec, 1, "$(field).mean"), _jprior_num(item, (:std,), pvec, 2, "$(field).std")
+        has_explicit = (lo_raw !== nothing || hi_raw !== nothing)
         lo_v = lo_raw === nothing ? 0.0 : _jfloat(lo_raw, "$(field).lower")
         hi_v = hi_raw === nothing ? 1.0 : _jfloat(hi_raw, "$(field).upper")
-        return (isfinite(lo_v) && isfinite(hi_v) && lo_v < m < hi_v) ? MEM.BetaMS(m, s; lower = lo_v, upper = hi_v) : MEM.BetaMS(m, s)
+        if has_explicit && !(isfinite(lo_v) && isfinite(hi_v) && lo_v < hi_v && lo_v < m < hi_v)
+            throw(FrdcError(
+                "spec/invalid-prior",
+                "BetaMS mean=$(m) must lie strictly inside (lower=$(lo_v), upper=$(hi_v)).";
+                exit_code = 4, field = "priors",
+            ))
+        end
+        return has_explicit ? MEM.BetaMS(m, s; lower = lo_v, upper = hi_v) : MEM.BetaMS(m, s)
     elseif dkey in ("gammams", "gamma_ms")
         m, s = _jprior_num(item, (:mean,), pvec, 1, "$(field).mean"), _jprior_num(item, (:std,), pvec, 2, "$(field).std")
         lo_v = (lo_raw === nothing || !isfinite(_jfloat(lo_raw, "$(field).lower"))) ? 0.0 : _jfloat(lo_raw, "$(field).lower")
@@ -163,12 +171,12 @@ function _validate_and_coerce_opts(
     for (raw_k, raw_v) in opts
         ksym = Symbol(strip(string(raw_k)))
         if !(ksym in valid_kws)
-            bad_key = string(raw_k)
+            bad_key = _escape_json_pointer_token(string(raw_k))
             if haskey(custom_hints, ksym)
                 target_kw, hint_msg = custom_hints[ksym]
                 patch = Dict{String,Any}[
                     Dict{String,Any}("op" => "remove", "path" => "/params/$(prefix)_opts/$(bad_key)"),
-                    Dict{String,Any}("op" => "add", "path" => "/params/$(prefix)_opts/$(target_kw)", "value" => raw_v),
+                    Dict{String,Any}("op" => "add", "path" => "/params/$(prefix)_opts/$(_escape_json_pointer_token(target_kw))", "value" => raw_v),
                 ]
                 throw(FrdcError("usage/invalid-$(prefix)-option", hint_msg; exit_code = 2, retryable = true, field = "$(prefix)_opts.$(ksym)", expected = target_kw, got = string(ksym), fix_hint = hint_msg, suggested_patch = patch))
             end
@@ -178,7 +186,7 @@ function _validate_and_coerce_opts(
             else
                 Dict{String,Any}[
                     Dict{String,Any}("op" => "remove", "path" => "/params/$(prefix)_opts/$(bad_key)"),
-                    Dict{String,Any}("op" => "add", "path" => "/params/$(prefix)_opts/$(best)", "value" => raw_v),
+                    Dict{String,Any}("op" => "add", "path" => "/params/$(prefix)_opts/$(_escape_json_pointer_token(best))", "value" => raw_v),
                 ]
             end
             throw(FrdcError("usage/invalid-$(prefix)-option", "Unsupported $(prefix) option ':$(ksym)'."; exit_code = 2, retryable = true, field = "$(prefix)_opts.$(ksym)", expected = join(string.(valid_kws), ", "), got = string(ksym), fix_hint = best === nothing ? "Valid options: $(join(string.(valid_kws), ", "))." : "Did you mean '$(best)'? Valid options: $(join(string.(valid_kws), ", ")).", suggested_patch = patch))
