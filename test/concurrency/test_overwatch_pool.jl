@@ -57,7 +57,8 @@ end
 
 function _ow_build_wrapper(repo_root::String, out_dir::String)
     script = joinpath(repo_root, "tools", "build_thin_wrapper.jl")
-    cmd = `$(Base.julia_cmd()) --startup-file=no --project=$(repo_root) $(script) --output-dir $(out_dir) --strict`
+    jl_exe = Base.julia_cmd().exec[1]
+    cmd = `$(jl_exe) --startup-file=no --project=$(repo_root) $(script) --output-dir $(out_dir) --strict`
     out_buf, err_buf = IOBuffer(), IOBuffer()
     proc = run(pipeline(ignorestatus(cmd); stdin = devnull, stdout = out_buf, stderr = err_buf))
     return (exit_code = Int(proc.exitcode), termsignal = Int(proc.termsignal), stdout = String(take!(out_buf)), stderr = String(take!(err_buf)))

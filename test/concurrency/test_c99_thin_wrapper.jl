@@ -72,7 +72,8 @@ function _c99_generate_pack(
     source_stamp::UInt64,
 )
     gen_script = joinpath(repo_root, "tools", "gen_fastpath_pack.jl")
-    jl_cmd = `$(Base.julia_cmd()) --startup-file=no --project=$(repo_root) $(gen_script) --output $(out_path) --source-stamp $(string(source_stamp))`
+    jl_exe = Base.julia_cmd().exec[1]
+    jl_cmd = `$(jl_exe) --startup-file=no --project=$(repo_root) $(gen_script) --output $(out_path) --source-stamp $(string(source_stamp))`
     out_buf = IOBuffer()
     err_buf = IOBuffer()
     proc = run(pipeline(ignorestatus(jl_cmd); stdin = devnull, stdout = out_buf, stderr = err_buf))

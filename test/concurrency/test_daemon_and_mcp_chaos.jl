@@ -689,8 +689,9 @@ end
                 c_acc = Threads.@spawn Sockets.accept(c_srv)
                 repo_root = normpath(joinpath(@__DIR__, "..", ".."))
                 child_script = "using Friedman; td = Threads.@spawn Friedman.serve_daemon(; socket = ARGS[1], idle_seconds = 0, soft_rss_mb = 32768, hard_rss_mb = 65536); tw = Threads.@spawn Friedman.serve_worker(; pipe_path = ARGS[2]); wait(td); wait(tw)"
+                jl_exe = Base.julia_cmd().exec[1]
                 child_cmd = addenv(Cmd(
-                    `$(Base.julia_cmd()) --startup-file=no --project=$(repo_root) -e $(child_script) -- $(cd_sock) $(cw_sock)`;
+                    `$(jl_exe) --startup-file=no --project=$(repo_root) -e $(child_script) -- $(cd_sock) $(cw_sock)`;
                     dir = boot_dir,
                 ), "OPENBLAS_NUM_THREADS" => "1")
                 child_out, child_err = IOBuffer(), IOBuffer()
