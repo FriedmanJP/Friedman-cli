@@ -36,7 +36,7 @@ Every op maps to a 12-bit `--pillars` bitmask (`0x0FFF` = all 403; `control` `0x
 | `0x0010` | `multivariate` | `83` | VAR/BVAR/TVP/MF-VAR, VECM, PVAR, SVAR (28 IDs), LP, factors, IRF/FEVD/HD | [multivariate](https://api.friedman.jp/MacroEconometricModels.jl/stable/api/multivariate/) |
 | `0x0020` | `regression` | `45` | OLS, IV/2SLS/LIML, quantile, RDD, logit/probit/count, panel FE/RE, DiD, GMM | [regression](https://api.friedman.jp/MacroEconometricModels.jl/stable/api/regression/) |
 | `0x0040` | `teststat` | `109` | Unit-root, cointegration, breaks, panel UR/coint, forecast & residual tests | [teststat](https://api.friedman.jp/MacroEconometricModels.jl/stable/api/teststat/) |
-| `0x0080` | `structural` | `34` | 33 presets + 15 blocks, zero-eval DSL, 16 solvers, 10 estimators, OPP | [structural](https://api.friedman.jp/MacroEconometricModels.jl/stable/api/structural/) |
+| `0x0080` | `structural` | `34` | 33 models + 15 blocks (48 total), zero-eval DSL, 16 solvers, 10 est, OPP | [structural](https://api.friedman.jp/MacroEconometricModels.jl/stable/api/structural/) |
 | `0x0100` | `io` | `24` | Leontief/Ghosh multipliers, RAS, linkages, SDA, Baqaee-Farhi networks | [io](https://api.friedman.jp/MacroEconometricModels.jl/stable/api/io/) |
 | `0x0200` | `reporting` | `2` | Polymorphic tri-backend report (text/latex/html) & citations | [reporting](https://api.friedman.jp/MacroEconometricModels.jl/stable/api/reporting/) |
 | `0x0400` | `plotting` | `1` | Headless SVG/PNG/PDF/HTML plotting (--describe, --var-labels, --batch) | [plotting](https://api.friedman.jp/MacroEconometricModels.jl/stable/api/plotting/) |
@@ -53,7 +53,7 @@ Every op maps to a 12-bit `--pillars` bitmask (`0x0FFF` = all 403; `control` `0x
 | [Structural Macro & DSL](https://api.friedman.jp/Friedman-cli/stable/structural-macro.md) | `core` | Mode A JSON vs Mode B AST DSL sandbox, solvers/estimators/filters, `--scout`, OPP |
 | [Canonical Recipes](https://api.friedman.jp/Friedman-cli/stable/recipes.md) | `core` | 13 verified copy-paste recipes across all 11 pillars, DAG, sweep, jobs & MCP |
 | [Footguns & Recovery](https://api.friedman.jp/Friedman-cli/stable/footguns-and-recovery.md) | `core` | Top-16 LLM agent footguns + symptom -> `error.code` -> RFC 6902 playbook |
-| [Presets & Datasets](https://api.friedman.jp/Friedman-cli/stable/reference/presets-and-datasets.md) | `core` | Auto-generated 33 presets, 15 blocks, 16 solvers, 10 estimators, 13 datasets, 36 DGPs |
+| [Presets & Datasets](https://api.friedman.jp/Friedman-cli/stable/reference/presets-and-datasets.md) | `core` | Auto-generated 48 presets/blocks (33 models + 15 blocks: 40 `MEM.Presets` + 8 DMP/SAM), 16 solvers, 10 est, 13 datasets, 36 DGPs |
 | [Errors & Env Vars](https://api.friedman.jp/Friedman-cli/stable/reference/errors-and-env.md) | `core` | Auto-generated canonical `FrdcError` codes by namespace & 32 `FRDC_*` env vars |
 | [Operations Index](https://api.friedman.jp/Friedman-cli/stable/reference/ops-index.md) | `optional` | Auto-generated 1-line index of all 403 operations by pillar |
 | [Runtime Architecture](https://api.friedman.jp/Friedman-cli/stable/internals/architecture.md) | `optional` | C99 `FRDCACHE v3`, Overwatch `T0`–`T4`/DRR/AIMD, `FRDIPC v3`, atomic JLD2, packaging |

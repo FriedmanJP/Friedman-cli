@@ -73,10 +73,10 @@ By default, `bin/frdc` auto-starts `<self_frdc> __overwatch --socket <sock> --en
 |:---|:---|:---|
 | `tiny` | `eff_ram_mb <= 4096` or `c_cores <= 2` | `w_min = 1, w_max = 1`, `t_def <= c_cores`, `t_int = 1`, `OPENBLAS_NUM_THREADS=1`, `JULIA_OBJCACHE=0` |
 | `small` | `eff_ram_mb <= 10240` | `w_min = 1`, RAM/CPU-bounded `w_max` (`<= 2` when forced), `t_def <= 4`, `t_int = 1` |
-| `medium` | `eff_ram_mb <= 49152` | Asymmetric elastic pool on 4–7C / 12–24 GiB (`w_min = 1, w_max = 2`; worker 0 `4+1` threads, worker 1 `2+1`); else `w_min = min(2, w_max)` |
+| `medium` | `eff_ram_mb <= 49152` | Asymmetric elastic pool on 4–7C / 11–25 GiB (`w_min = 1, w_max = 2`; worker 0 `4+1` threads, worker 1 `2+1`); else `w_min = min(2, w_max)` |
 | `large` | `eff_ram_mb > 49152` | Multi-worker pool sized via `FRDC_WORKERS` (clamped by compile-time C `#define FRDC_OW_MAX_WORKERS 16`), `w_min >= 2`, `t_def <= 4` (`<= 8` on `>= 64C / >= 192 GiB`), optional `FRDC_NUMA_PIN` |
 
-Every pooled worker pins `OPENBLAS_NUM_THREADS=1` (preventing BLAS oversubscription) and `JULIA_OBJCACHE=0` (avoiding shared object-cache lock corruption if hard-killed under `T4` OOM protection). Elastic scale-up triggers on queue wait `> 20 ms` or L1 queueing behind L3; idle workers scale down after `120 s` (`FRDC_IDLE_SECONDS`).
+Every pooled worker pins `OPENBLAS_NUM_THREADS=1` (preventing BLAS oversubscription) and `JULIA_OBJCACHE=0` (avoiding shared object-cache lock corruption if hard-killed under `T4` OOM protection). Elastic scale-up triggers on queue wait `> 20 ms` or L1 queueing behind L3; extra idle workers scale down after `120 s` (`OW_SCALEDOWN_IDLE_MS`), while whole-broker idle auto-shutdown defaults to `1800 s` (`FRDC_IDLE_SECONDS`).
 
 ### 4-Lane DRR Queueing, AIMD Limiter & 5-Tier RSS Governance
 

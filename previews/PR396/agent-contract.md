@@ -24,7 +24,8 @@ frdc [leading-global-flags] <op-path> [op-flags | --params <payload>] [trailing-
   - `--horizons` shadowed on **27** ops (`irf`, `fevd`, `hd`, `forecast.run`, `estimate.multivariate.lp`, etc.): `frdc --horizons 0,1,4,8,12 irf --handle m.jld2 --horizons 20`.
   - `--agent-id` shadowed on **2** ops (`job.submit`, `job.list`).
   - `--format` shadowed on `report.refs`: `frdc --format text report refs --key johansen --format bibtex`.
-  - Other shadowed flags: `--view` (4 ops), `--vars` (2), `--shocks` (2), `--max-rows` (`report`), `--params`/`--save`/`--budget-*` (`job.submit`).
+  - Other shadowed flags: `--view` (4 ops), `--vars` (2), `--shocks` (2), `--max-rows` (`report`), `--conditions` (`forecast.conditional`), `--params`/`--save`/`--budget-*` (`job.submit`).
+  - **7 collision-free global aliases** (valid leading OR trailing, never shadowed): `--out-format` (`--format`), `--slice-horizons` (`--horizons`), `--slice-shocks` (`--shocks`), `--slice-vars` (`--vars`), `--slice-view` (`--view`), `--slice-max-rows` (`--max-rows`), `--caller-agent-id` (`--agent-id`).
 - **All 6 Positional Shorthands** (all other positionals fail with `usage/unexpected-positional`, exit `2`):
   1. `frdc run <spec>` (`@file.json`, inline JSON, or `-`)
   2. `frdc schema [<pillar>|<op-tokens>]`
@@ -32,21 +33,21 @@ frdc [leading-global-flags] <op-path> [op-flags | --params <payload>] [trailing-
   4. `frdc job result <job_id>`
   5. `frdc job cancel <job_id>`
   6. `frdc job wait <job_id1> [<job_id2>...]`
-- **`--params` & Conflict Rule**: Accepts inline JSON `'{"data":":denmark","lags":2}'`, `@params.json` (resolved relative to caller CWD and strictly confined by `FRDC_DATA_ROOT`, with sanitized JSON parse errors), or stdin `-`. Schemas enforce Draft 2020-12 (`additionalProperties: false`, `x-cli-flag`) across 12 types (`string`, `int`, `float`, `bool`, `symbol`, `handle`, `handle_or_json`, `path`, `json`, `array_string`, `array_float`, `array_int`; `handle_or_json` accepts a handle path, JSON string, or inline JSON object). Supplying the same key in both `--params` and a CLI flag throws `usage/conflicting-options` (exit `2`) with an RFC 6902 `remove` patch on `/params/<key>`.
+- **`--params`, Bounds & Conflict Rule**: Accepts inline JSON `'{"data":":denmark","lags":2}'`, `@params.json` (resolved relative to caller CWD and strictly confined by `FRDC_DATA_ROOT`, with sanitized JSON parse errors), or stdin `-`. Schemas enforce Draft 2020-12 (`additionalProperties: false`, `x-cli-flag`, numeric `minimum`/`exclusiveMinimum`/`maximum`/`exclusiveMaximum` bounds -> `usage/out-of-range`) across 12 types (`string`, `int`, `float`, `bool`, `symbol`, `handle`, `handle_or_json`, `path`, `json`, `array_string`, `array_float`, `array_int`; `handle_or_json` accepts a handle path, JSON string, or inline JSON object). Cross-section/panel regressions require explicit `--depvar`. Supplying the same key in both `--params` and a CLI flag throws `usage/conflicting-options` (exit `2`) with an RFC 6902 `remove` patch on `/params/<key>`.
 
-### Global (26) & Meta (4) Flags
+### Global (26 + 7 Collision-Free Aliases) & Meta (4) Flags
 
 | Flag | Default | Semantics |
 |:---|:---|:---|
-| `--format` | `json` | `json`, `ndjson`, `csv`, `text`, `latex`, `html` |
+| `--format` / `--out-format` | `json` | `json`, `ndjson`, `csv`, `text`, `latex`, `html` |
 | `--table-layout` | `columnar` | `columnar` (`columns: {...}`) or `rows` (2D row array) |
 | `--detail` | `full` | `full` or `summary` (head 5 + tail 5 when `> 10` rows & `--max-rows` unset) |
-| `--view` | *(all)* | Select one named table view |
+| `--view` / `--slice-view` | *(all)* | Select one named table view |
 | `--select` | *(all)* | Project column names (pair with `--view` on multi-table ops) |
-| `--horizons` | *(all)* | Filter `horizon` column (CSV, repeated, or `a:step:b`) |
-| `--shocks` | *(all)* | Filter `shock` / `shock_name` column |
-| `--vars` | *(all)* | Filter `variable` / `var` / `response` column |
-| `--max-rows` | *(none)* | Hard row cap (`>= 0`); sets `truncated: true` |
+| `--horizons` / `--slice-horizons` | *(all)* | Filter `horizon` column (CSV, repeated, or `a:step:b`) |
+| `--shocks` / `--slice-shocks` | *(all)* | Filter `shock` / `shock_name` column |
+| `--vars` / `--slice-vars` | *(all)* | Filter `variable` / `var` / `response` column |
+| `--max-rows` / `--slice-max-rows` | *(none)* | Hard row cap (`>= 0`); sets `truncated: true` |
 | `--precision` | `exact` | `exact` (IEEE-754) or decimal rounding `0..16` for wire JSON |
 | `--seed` | `42` | `UInt64` seeding task-local `Random.Xoshiro` |
 | `--save` | *(none)* | Persist handle atomically to `file.jld2` or `ws.jld2#key` |
@@ -55,7 +56,7 @@ frdc [leading-global-flags] <op-path> [op-flags | --params <payload>] [trailing-
 | `--log-level` | `warn` | `debug`, `info`, `warn`, `error` (strictly stderr) |
 | `--params` | *(none)* | JSON object payload (`'{...}'`, `@file.json`, `-`) |
 | `--max-output-bytes` | *(none / `65536` MCP)* | Inline JSON byte cap; oversized tables spill to `.frdc-spill/<agent>/` (`0` disables) |
-| `--agent-id` | `default` | Agent identity for DRR scheduling, quotas, budgets & spill isolation |
+| `--agent-id` / `--caller-agent-id` | `default` | Agent identity for DRR scheduling, quotas, budgets & spill isolation |
 | `--wait-ms` | *(none)* | Sync wait ceiling (ms) before async promotion with `--async-fallback` |
 | `--async` | `false` | Submit detached async job immediately (`FLAG_DETACHED`) |
 | `--async-fallback` | `false` | Promote slow call to async job (`FLAG_ASYNC_ALLOWED`) after `--wait-ms` |
@@ -64,7 +65,7 @@ frdc [leading-global-flags] <op-path> [op-flags | --params <payload>] [trailing-
 | `--no-daemon` | `false` | Bypass Overwatch and `frdc-engine` daemon |
 | `--no-overwatch` | `false` | **C99 binary ONLY**: sets `FRDC_OVERWATCH=0` and strips flag before Julia |
 | `--unsafe-allow-heavy` | `false` | Bypass pre-flight memory and `--parallel distributed` guardrails |
-| `--version` / `--help` / `--warranty` / `--conditions` | — | Meta flags (`--version` skips pack load in `< 1 ms`; `--help` serves in `< 10 ms` from C99 `FRDCACHE v3`) |
+| `--version` / `--help` / `--warranty` / `--conditions` | — | Meta flags: **only** `--version` (`< 1 ms`, skips pack load) and `--help` (`< 10 ms` from `FRDCACHE v3`) are 0-Julia C99; `--warranty` and `--conditions` invoke Julia |
 
 > **C99-only note**: `--no-overwatch` and `frdc job submit -- <op> <flags>` exist ONLY in compiled C99 `bin/frdc`. In dev/source shims, export `FRDC_OVERWATCH=0` and use portable `frdc job submit --op <id> --params '{...}'`.
 
@@ -95,24 +96,24 @@ Under `--format json`, stdout emits **one RFC-8259 JSON object** (`additionalPro
 
 - **Columnar default**: `schema` (`float64`, `int64`, `bool`, `string`, `date`, `any`) + `columns: {"col": [...]}` (`--table-layout rows` for 2D arrays).
 - **Non-finite floats vs nulls**: `NaN` -> `"NaN"`, `+Inf` -> `"Inf"`, `-Inf` -> `"-Inf"`, `missing`/`nothing` -> `null`, `-0.0` -> `0.0`.
-- **Output formats**: `json` (Envelope v2), `ndjson` (row stream; adds `"_table"` when multi-table), `csv` (RFC-4180 primary table, or `code,exit_code,message` on error), `text`/`latex`/`html` (`env.reports[fmt]` verbatim via `MacroEconometricModels.report()`, else TSV).
+- **Output formats & CI/horizon parity**: `json` (Envelope v2), `ndjson` (row stream; adds `"_table"` when multi-table), `csv` (RFC-4180 single table; multi-table envelopes require `--view` or return `usage/ambiguous-view`), `text`/`latex`/`html` (`env.reports[fmt]` via `MacroEconometricModels.report()`, else TSV). Frequentist JSON & text CIs default uniformly to **`95%`** (`--conf-level` overrides), and VAR/LP IRF reports normalize to **0-based `h=0..H-1`** matching JSON `horizon`.
 - **Slicing & precision**: `--view`, `--select` (pair with `--view` on multi-table ops), `--horizons`, `--shocks`, `--vars`, `--detail`, `--max-rows`, `--precision` (rounds wire floats `abs(x) < 1e15`; `.jld2` stays exact).
-- **`--max-output-bytes` Spill**: Active on `format = json` when `> 0` (`status = "ok"`, non-empty `tables`). CLI default = unlimited; MCP default = **`65536` B (`64 KiB`)** (`0` disables). Oversized payloads atomically write `.frdc-spill/<agent>/spill_<pid>_<ns>_<seq>.jld2`, append `ArtifactPayload(kind="spill")` (SHA-256 + bytes), and narrow inline rows `(100, 50, 20, 10, 5, 3)` -> `spill_summary` -> 1-entry summary -> `[]` with a warning.
+- **`--max-output-bytes` Spill**: Active on `format = json` when `> 0` (`status = "ok"`, single or DAG mode). CLI default = unlimited; MCP default = **`65536` B (`64 KiB`)** (`0` disables). Oversized payloads atomically write `.frdc-spill/<agent>/spill_<pid>_<ns>_<seq>.jld2` (serializable handles OR table-only fallback spill archives readable via `handle.info`/`handle.keys`/`handle.show`/`data.export`), append `ArtifactPayload(kind="spill")` (SHA-256 + bytes), and narrow inline rows `(100, 50, 20, 10, 5, 3)` -> `spill_summary` -> 1-entry summary -> `[]` with a warning.
 
 ## Exit Codes (`0..6`, `130`), `ErrorPayload` & RFC 6902 Self-Heal
 
-Strictly exit codes **`0..6`** plus **`130`** (**no exit code `7`**). Full 161-code catalog: [Error Codes & Environment Variables](https://api.friedman.jp/Friedman-cli/stable/reference/errors-and-env.md).
+Strictly exit codes **`0..6`** plus **`130`** (**no exit code `7`**). Full 164-code catalog: [Error Codes & Environment Variables](https://api.friedman.jp/Friedman-cli/stable/reference/errors-and-env.md).
 
 | Exit | Namespace | Count | Scope |
 |:---|:---|:---|:---|
 | `0` | — | — | Success (`status = "ok"`) or `--async` accepted |
 | `1` | `internal/*` | `2` | Unexpected internal runtime error |
-| `2` | `usage/*` | `78` | Syntax, short flag, param/type/choice, pillar denial, path confinement, DAG/DSL sandbox, guardrails |
+| `2` | `usage/*` | `80` | Syntax, short flag, param/type/choice/bounds, pillar denial, path confinement, DAG/DSL sandbox, guardrails |
 | `3` | `data/*` | `30` | Missing file, non-`.jld2`, corrupt archive, bundle mismatch, non-serializable, `DataValidationError`, `SerializationError` |
-| `4` | `spec/*` | `18` | Specification, dimension mismatch, wrong handle type, unplottable target (`SpecificationError`) |
+| `4` | `spec/*` | `19` | Specification, dimension mismatch, wrong handle type, unplottable target (`SpecificationError`) |
 | `5` | `model/*` | `7` | Solver/estimation failure (`ConvergenceError`, `IdentificationError`, `SingularSystemError`, `DSGESolveError`, `StochasticSingularityError`) |
-| `6` | `env/*` | `26` | Missing optional dep, IPC/Overwatch unavailable, queue/quota/RSS/OOM/budget rejection, cancelled, unsupported distributed ext |
-| `130` | — | — | `SIGINT` or cancelled async job |
+| `6` | `env/*` | `26` | Missing optional dep, IPC/Overwatch unavailable, queue/quota/RSS/OOM/budget rejection, `env/cancelled`, unsupported distributed ext |
+| `130` | — | — | C99 `SIGINT`/signal termination (Envelope v2 `env/cancelled` uses exit `6`) |
 
 ### `MacroModelError` 1:1 Mapping (8 Subtypes)
 
