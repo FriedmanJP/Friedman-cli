@@ -391,7 +391,7 @@ end
             # VAR Granger causality
             _rt_exec_ok(
                 "test.granger",
-                Dict{String,Any}("handle" => "var_fit.jld2", "cause" => [1], "effect" => 2),
+                Dict{String,Any}("handle" => "var_fit.jld2", "cause" => ["1"], "effect" => "2"),
                 ctx,
             )
 
