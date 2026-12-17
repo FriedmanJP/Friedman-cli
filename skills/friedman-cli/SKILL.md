@@ -12,7 +12,8 @@ Drive `frdc` **v2.0.1** (`MacroEconometricModels.jl` `=2.1.3`) reliably on shot 
 
 - **Form**: `frdc [leading global flags] <op (1..3 tokens OR dot-ID)> [--kebab-flag val | --flag=val | --params '{...}'|@file|-] [trailing global flags]`.
 - **Long-only**: Short flags fail (`usage/short-flag-unsupported`, exit `2`); negative numbers (`-1`, `-.5`) are valid; bool op flags accept `--no-<flag>`.
-- **Shadowing**: Trailing op flags shadow global flags (`--horizons` on 27 ops, `--agent-id` on `job.submit`/`job.list`, `--format` on `report.refs`, `--view` on 4 ops). Put colliding global flags **before** the op: `frdc --horizons 0,1,4 irf --handle ws.jld2#var2 --horizons 20`.
+- **Shadowing & Aliases**: Trailing op flags shadow globals (`--horizons` 27 ops, `--agent-id` 2, `--format` `report.refs`, `--view` 4, `--conditions` `forecast.conditional`). Put colliding globals **before** op or use 7 collision-free aliases anywhere (`--out-format`, `--slice-{horizons,shocks,vars,view,max-rows}`, `--caller-agent-id`).
+- **Targets, CIs & Bounds**: Regressions require `--depvar`; frequentist JSON/text CIs default to `95%` (`--conf-level` overrides); VAR/LP IRF reports use 0-based `h=0..H-1`; Draft 2020-12 bounds enforce valid ranges (`usage/out-of-range`).
 - **`--params` conflict**: Same key in `--params` and CLI fails (`usage/conflicting-options` + `suggested_patch`).
 - **6 positional shorthands only**: `run <spec>`, `schema [<pillar>|<op>]`, `job.{status,result,cancel} <id>`, `job.wait <id>...`.
 - **Handles (JLD2 v2)**: `m.jld2` (single; rejects `#key`), `ws.jld2#key` (bundle; requires `#key`, list via `handle.keys`), `$step_id` / `$step_id.field` (DAG arena), 13 colon-prefixed `:example` sets (`:denmark`, `:stackloss`, `:grunfeld`, `:mpdta`, `:mp_shocks`, `:gnp_hamilton`, `:nile`, `:pwt`, `:wiot`, `:ddcg`, `:fred_md`, `:fred_qd`, `:mroz`; bare name only on `data.example --dataset`), confined to `FRDC_DATA_ROOT` (including `--params @file` resolved relative to caller CWD).
@@ -31,7 +32,7 @@ Drive `frdc` **v2.0.1** (`MacroEconometricModels.jl` `=2.1.3`) reliably on shot 
 | `0x0010` | `multivariate` | `83` | VAR/BVAR/TVP/MF-VAR, VECM, PVAR, SVAR (28 IDs), LP, factors, IRF/FEVD/HD | [multivariate](https://api.friedman.jp/MacroEconometricModels.jl/stable/api/multivariate/) |
 | `0x0020` | `regression` | `45` | OLS, IV/2SLS/LIML, quantile, RDD, logit/probit/count, panel FE/RE, DiD, GMM | [regression](https://api.friedman.jp/MacroEconometricModels.jl/stable/api/regression/) |
 | `0x0040` | `teststat` | `109` | Unit-root, cointegration, breaks, panel UR/coint, forecast & residual tests | [teststat](https://api.friedman.jp/MacroEconometricModels.jl/stable/api/teststat/) |
-| `0x0080` | `structural` | `34` | 33 presets + 15 blocks, zero-eval DSL, 16 solvers, 10 estimators, OPP | [structural](https://api.friedman.jp/MacroEconometricModels.jl/stable/api/structural/) |
+| `0x0080` | `structural` | `34` | 33 models + 15 blocks (48 total), zero-eval DSL, 16 solvers, 10 est, OPP | [structural](https://api.friedman.jp/MacroEconometricModels.jl/stable/api/structural/) |
 | `0x0100` | `io` | `24` | Leontief/Ghosh multipliers, RAS, linkages, SDA, Baqaee-Farhi networks | [io](https://api.friedman.jp/MacroEconometricModels.jl/stable/api/io/) |
 | `0x0200` | `reporting` | `2` | Polymorphic tri-backend report (text/latex/html) & citations | [reporting](https://api.friedman.jp/MacroEconometricModels.jl/stable/api/reporting/) |
 | `0x0400` | `plotting` | `1` | Headless SVG/PNG/PDF/HTML plotting (--describe, --var-labels, --batch) | [plotting](https://api.friedman.jp/MacroEconometricModels.jl/stable/api/plotting/) |
@@ -51,7 +52,7 @@ Drive `frdc` **v2.0.1** (`MacroEconometricModels.jl` `=2.1.3`) reliably on shot 
 
 ## 4. Top-16 Footguns (Condensed)
 
-1. **Shadowed flags & IRF `0..H-1`**: Put global `--horizons`/`--format`/`--agent-id`/`--view` **before** op; VAR `irf --horizons H` indexes `0..H-1`.
+1. **Shadowed flags & IRF `0..H-1`**: Put global `--horizons`/`--format`/`--agent-id`/`--view` **before** op (or use `--slice-*`/`--out-format`/`--caller-agent-id`); VAR `irf --horizons H` indexes `0..H-1` in JSON and reports.
 2. **String arrays**: `array_string` rejects JSON ints (`{"policy_shocks": ["1"]}`, never `[1]`).
 3. **Unicode vs ASCII**: 48 presets take ASCII kwargs; custom DSL matches exact codepoints (`ρ` != `rho`); `handle.show --view parameters` works across all block-based presets and Mode A/B economies.
 4. **DSL vs JSON**: `E_expect(...)` is JSON-only (`𝔼[...]` in `.jl`); 8 SAM blocks are bare in DSL, not `Presets.*`.
@@ -64,7 +65,7 @@ Drive `frdc` **v2.0.1** (`MacroEconometricModels.jl` `=2.1.3`) reliably on shot 
 11. **Heavy Bayesian**: Run `structural.estimate --scout` first; apply `suggested_patch` or `--unsafe-allow-heavy --async`.
 12. **`--parallel distributed`**: Keep default `auto`; `distributed` requires `>= 32 GiB` RAM (or `FRDC_WORKER_MEM_BUDGET_MB >= 750*N`).
 13. **DAG vs disk & sweep sharding**: Use `frdc run` for chains; `--save-bundle` disables broker sharding in `sweep`.
-14. **`FRDC_DATA_ROOT` & spill**: Keep paths inside `FRDC_DATA_ROOT`; read `artifacts[kind="spill"].path` or pass `max_output_bytes: 0`.
+14. **`FRDC_DATA_ROOT` & spill**: Keep paths inside `FRDC_DATA_ROOT`; spill `.jld2` archives (including table-only fallback spills) are readable via `handle.show`/`data.export`, or narrow via MCP args / `max_output_bytes: 0`.
 15. **Op names & Overwatch**: Never guess op IDs or short flags (`frdc schema --search`); `job.*` needs Overwatch.
 16. **Silent `sweep` exit `0`**: `sweep` exits `0` even if all grid points fail; inspect `tables[1].columns.status` and `warnings[]`.
 

@@ -48,7 +48,7 @@ Executes via a 3-stage capability-bound AST interpreter with zero `Core.eval` an
   - `smc2`: uses both **`n_smc`** and **`n_particles`**.
   - `dsge-var`: uses **`n_particles`** (never `n_smc`).
   - `irf-matching` / `smm` / `analytical-gmm`: valid `weighting` values are `identity`, `diagonal`, `two_step`, `optimal`, `efficient`.
-- **4 nonlinear DSGE filters (`structural.likelihood` / `structural.smoother`)**: `inversion`, `qkf`, `ckf`, `tpf` (**`tpf` requires `--measurement-error`**).
+- **4 nonlinear DSGE filters (`structural.likelihood --method` / `structural.estimate --filter`)**: `inversion`, `qkf`, `ckf`, `tpf` (**`tpf` requires `--measurement-error`**); `structural.smoother` is the linear Durbin–Koopman RTS Kalman smoother.
 
 ## 4. `--problem-only`, `--scout`, Checkpoints & Parallel Execution
 
@@ -63,6 +63,6 @@ Executes via a 3-stage capability-bound AST interpreter with zero `Core.eval` an
 
 - **Structural news matrix**: `structural.policy.news-matrix --handle econ.jld2 --policy-shock eps_r --outcomes '{"pi":"pi","y":"y"}' --horizon 40` -> `PolicyCausalEffects`.
 - **Empirical causal effects**: `structural.policy.causal-effects --handle ws.jld2#irf --policy-shocks 1 --outcomes '{"pi":"IBO","y":"LRY"}' --instruments '["IDE"]'` (in JSON `--params`/DAG, pass `"policy_shocks": ["1"]`).
-- **McKay–Wolf counterfactuals**: `structural.policy.counterfactual-rule --action rule|forecast|history|moments --causal-effects ce.jld2 --rule '{"kind":"taylor",...}'`.
-- **Barnichon–Mesters OPP**: `structural.policy.opp --action opp|constrained|sensitivity|loss --causal-effects ce.jld2 --forecast fc.jld2 --loss '{"kind":"quadratic",...}'` (ZLB floors via `--action constrained --constraints '[...]'`).
+- **McKay–Wolf counterfactuals**: `structural.policy.counterfactual-rule --action rule|forecast|history|moments --causal-effects ce.jld2 --rule '{"type":"taylor",...}'`.
+- **Barnichon–Mesters OPP**: `structural.policy.opp --action opp|constrained|sensitivity|loss --causal-effects ce.jld2 --forecast fc.jld2 --loss '{"type":"quadratic",...}'` (ZLB floors via `--action constrained --constraints '[...]'`).
 - **Model averaging & DSGE-vs-SVAR audit**: `structural.policy.model-average --action average|compare-svar`.

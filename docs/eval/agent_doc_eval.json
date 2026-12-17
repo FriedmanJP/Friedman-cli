@@ -134,6 +134,18 @@
             "min_tables": 1,
             "table1_col_values_subset": { "horizon": [0, 1, 4] }
           }
+        },
+        {
+          "args": ["irf", "--handle", "var_denmark.jld2", "--horizons", "8", "--method", "cholesky", "--slice-horizons", "0,1,4"],
+          "expect_exit": 0,
+          "output_kind": "envelope",
+          "assert": {
+            "status": "ok",
+            "mode": "single",
+            "op": "irf",
+            "min_tables": 1,
+            "table1_col_values_subset": { "horizon": [0, 1, 4] }
+          }
         }
       ]
     },
@@ -472,7 +484,7 @@
     {
       "id": "T18_error_self_heal_contract",
       "pillar": "control",
-      "prompt": "Pass invalid --method cs to estimate.regression.did and verify exit 2, usage/invalid-choice, retryable=true, expected listing callaway_santanna, and RFC 6902 suggested_patch.",
+      "prompt": "Pass invalid --method cs to estimate.regression.did (exit 2, usage/invalid-choice + RFC 6902 patch) and invalid --lags -1 to estimate.multivariate.var (exit 2, usage/out-of-range).",
       "steps": [
         {
           "args": ["estimate.regression.did", "--data", ":mpdta", "--outcome", "lemp", "--treatment", "first_treat", "--method", "cs"],
@@ -489,6 +501,22 @@
               "field": "method",
               "expected_contains": "callaway_santanna",
               "has_suggested_patch": true
+            }
+          }
+        },
+        {
+          "args": ["estimate.multivariate.var", "--data", ":denmark", "--lags", "-1"],
+          "expect_exit": 2,
+          "output_kind": "envelope",
+          "assert": {
+            "status": "error",
+            "mode": "single",
+            "op": "estimate.multivariate.var",
+            "error": {
+              "code": "usage/out-of-range",
+              "exit_code": 2,
+              "retryable": true,
+              "field": "lags"
             }
           }
         }
@@ -740,15 +768,24 @@
     {
       "id": "T23_skill_structural_dsl_economy_flag",
       "pillar": "control",
-      "prompt": "Verify embedded structural-dsl skill reference documents --economy prob.jld2 and never stale --handle prob.jld2.",
+      "prompt": "Verify embedded structural-dsl and recipes skill references reflect synced CLI contracts (--economy prob.jld2, \"type\" rule/loss specs, :mp_shocks dropna before LP, frdc_discover MCP names).",
       "steps": [
         {
           "args": ["--format", "text", "skill", "print", "--file", "structural-dsl"],
           "expect_exit": 0,
           "output_kind": "raw_text",
           "assert": {
-            "text_contains": ["--economy prob.jld2"],
-            "text_not_contains": ["--handle prob.jld2"]
+            "text_contains": ["--economy prob.jld2", "\"type\":\"taylor\"", "\"type\":\"quadratic\""],
+            "text_not_contains": ["--handle prob.jld2", "\"kind\":\"taylor\"", "\"kind\":\"quadratic\""]
+          }
+        },
+        {
+          "args": ["--format", "text", "skill", "print", "--file", "recipes"],
+          "expect_exit": 0,
+          "output_kind": "raw_text",
+          "assert": {
+            "text_contains": ["data dropna --handle :mp_shocks", "frdc_discover"],
+            "text_not_contains": ["estimate multivariate lp --data :mp_shocks"]
           }
         }
       ]

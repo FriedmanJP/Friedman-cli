@@ -55,7 +55,7 @@ frdc schema --op estimate.multivariate.var # Depth 2: Draft 2020-12 JSON Schema 
 | `0x0010` | `multivariate` | `83` | VAR/BVAR/TVP/MF-VAR, VECM, PVAR, SVAR (28 IDs), LP, factors, IRF/FEVD/HD | [multivariate](https://api.friedman.jp/MacroEconometricModels.jl/stable/api/multivariate/) |
 | `0x0020` | `regression` | `45` | OLS, IV/2SLS/LIML, quantile, RDD, logit/probit/count, panel FE/RE, DiD, GMM | [regression](https://api.friedman.jp/MacroEconometricModels.jl/stable/api/regression/) |
 | `0x0040` | `teststat` | `109` | Unit-root, cointegration, breaks, panel UR/coint, forecast & residual tests | [teststat](https://api.friedman.jp/MacroEconometricModels.jl/stable/api/teststat/) |
-| `0x0080` | `structural` | `34` | 33 presets + 15 blocks, zero-eval DSL, 16 solvers, 10 estimators, OPP | [structural](https://api.friedman.jp/MacroEconometricModels.jl/stable/api/structural/) |
+| `0x0080` | `structural` | `34` | 33 models + 15 blocks (48 total), zero-eval DSL, 16 solvers, 10 est, OPP | [structural](https://api.friedman.jp/MacroEconometricModels.jl/stable/api/structural/) |
 | `0x0100` | `io` | `24` | Leontief/Ghosh multipliers, RAS, linkages, SDA, Baqaee-Farhi networks | [io](https://api.friedman.jp/MacroEconometricModels.jl/stable/api/io/) |
 | `0x0200` | `reporting` | `2` | Polymorphic tri-backend report (text/latex/html) & citations | [reporting](https://api.friedman.jp/MacroEconometricModels.jl/stable/api/reporting/) |
 | `0x0400` | `plotting` | `1` | Headless SVG/PNG/PDF/HTML plotting (--describe, --var-labels, --batch) | [plotting](https://api.friedman.jp/MacroEconometricModels.jl/stable/api/plotting/) |
@@ -91,7 +91,7 @@ Multiplexed stdio JSON-RPC `2.0` (`2024-11-05`, `128` slots, `64 KiB` auto-spill
 
 | Mode & Scoping | Tools | Use |
 |:---|:---|:---|
-| `--mode minimal` | `6` | Minimal (`discover`, `exec`, `run_dag`, `handle`, `job`, `sweep`) |
+| `--mode minimal` | `6` | Minimal (`frdc_discover`, `frdc_exec`, `frdc_run_dag`, `frdc_handle`, `frdc_job`, `frdc_sweep`) |
 | `--mode all --pillars all` *(default)* | `18` | `7` control + `11` pillar routers (403 ops) |
 | `--mode all --pillars multivariate,structural` | `7` | `5` core control + `k` pillar routers (`5 + k`) |
 | `--mode flat --pillars structural` | `39` | `5` control + leaf tools (`<= 64` cap; or `--ops`) |
@@ -108,8 +108,8 @@ Stdout emits one [Envelope v2](schema/envelope-v2.json) JSON object (`"NaN"`/`"I
 | `3` | `data/*` | Missing file, `DataValidationError`, `SerializationError`, bundle key |
 | `4` | `spec/*` | `SpecificationError`, dimension mismatch, wrong handle type |
 | `5` | `model/*` | `ConvergenceError`, `IdentificationError`, `SingularSystemError`, `DSGESolveError`, `StochasticSingularityError` |
-| `6` | `env/*` | Missing weak dep, Overwatch RSS/queue/budget/restart, `env/distributed-unsupported` |
-| `130` | `env/cancelled` | `SIGINT` or cancelled async job |
+| `6` | `env/*` | Missing weak dep, Overwatch RSS/queue/budget/restart, `env/cancelled`, `env/distributed-unsupported` |
+| `130` | — | C99 `SIGINT`/signal termination (Envelope v2 `env/cancelled` uses exit `6`) |
 
 ## Agent Docs & Skill Endpoints
 

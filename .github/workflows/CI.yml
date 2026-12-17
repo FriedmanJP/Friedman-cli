@@ -107,7 +107,7 @@ jobs:
             arch: x64
             version: "1.13"
             suite: contracts-core
-            test_args: "--jobs=2 contracts/test_contracts_data_math_io contracts/test_contracts_data_math_io_full contracts/test_contracts_timeseries contracts/test_contracts_timeseries_full contracts/test_jobs_sweep_distributed"
+            test_args: "--jobs=2 contracts/test_contracts_data_math_io contracts/test_contracts_data_math_io_full contracts/test_contracts_timeseries contracts/test_contracts_timeseries_full contracts/test_jobs_sweep_distributed contracts/test_golden_values"
           - os: ubuntu-latest
             arch: x64
             version: "1.13"

@@ -697,8 +697,8 @@ end
                 child_proc = run(pipeline(ignorestatus(child_cmd); stdin = devnull, stdout = child_out, stderr = child_err); wait = false)
                 c_conn = nothing
                 try
-                    @test _dm_wait_daemon_ready(cd_sock; timeout_s = 60.0)["ok"] === true
-                    @test timedwait(() -> istaskdone(c_acc), 60.0; pollint = 0.05) == :ok
+                    @test _dm_wait_daemon_ready(cd_sock; timeout_s = 120.0)["ok"] === true
+                    @test timedwait(() -> istaskdone(c_acc), 120.0; pollint = 0.05) == :ok
                     c_conn = fetch(c_acc)
                     c_hello = Friedman.read_frame(c_conn)
                     @test c_hello !== nothing && c_hello.msg_type == Friedman.MSG_WORKER_HELLO

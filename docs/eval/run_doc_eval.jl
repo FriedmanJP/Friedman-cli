@@ -14,7 +14,7 @@ _C99_BIN_ARG === nothing && (import Friedman)
 
 const ROOT = normpath(joinpath(@__DIR__, "..", ".."))
 const EVAL_JSON_PATH = joinpath(@__DIR__, "agent_doc_eval.json")
-const SMOKE_DOC_FILES = ("README.md", "docs/src/recipes.md", "docs/src/orchestration.md", "docs/src/structural-macro.md")
+const SMOKE_DOC_FILES = ("README.md", "docs/src/recipes.md", "docs/src/orchestration.md", "docs/src/structural-macro.md", "skills/friedman-cli/references/recipes.md")
 const _MCP_RESOURCES_PROBE_NDJSON = join((
     "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2024-11-05\",\"capabilities\":{},\"clientInfo\":{\"name\":\"eval-agent\",\"version\":\"1.0\"}}}",
     "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"resources/list\",\"params\":{}}",

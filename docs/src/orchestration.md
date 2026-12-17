@@ -76,7 +76,7 @@ Long-running MCMC, SMC, HANK, or sweep jobs execute asynchronously under Overwat
 | `job.status` | `frdc job status <id>` | Inspect `state` (`queued\|running\|succeeded\|failed\|cancelled`), timestamps, `exit_code`, `error_code` (`< 1 ms`) |
 | `job.wait` | `frdc job wait <id1> [<id2>...]` | Zero-polling barrier with `--all` or `--any`, `--timeout-ms` (`30000`), and optional `--emit-result` |
 | `job.result` | `frdc job result <id>` | Fetch completed Envelope v2 from RAM or atomic `results/<job_id>.json` (`env/job-not-ready` if unfinished) |
-| `job.cancel` | `frdc job cancel <id>` | Cancel queued/running job (`MSG_CANCEL_REQ` to worker, exit `130`), log to WAL, wake parked waiters |
+| `job.cancel` | `frdc job cancel <id>` | Cancel queued/running job (`MSG_CANCEL_REQ` to worker; Envelope v2 `env/cancelled` exit `6`, C99 `SIGINT` `130`), log to WAL, wake waiters |
 | `job.list` | — | List recent jobs (up to `1024` tracked) filtered by `--status`, `--agent-id`, `--limit` |
 
 - **Overwatch Required**: `job.*` requires a live C99 Overwatch supervisor. Running against `--no-overwatch` or a standalone Julia daemon returns `env/overwatch-required` (exit `6`).
@@ -133,11 +133,12 @@ Long-running MCMC, SMC, HANK, or sweep jobs execute asynchronously under Overwat
 
 - **Progress & Cancellation**: Passing `_meta.progressToken` streams worker `MSG_PROGRESS` frames as MCP `notifications/progress` (throttled `>= 250 ms` per slot). Sending `notifications/cancelled` with `params.requestId` forwards `MSG_CANCEL_REQ` immediately to cancel the worker's `CancellationToken`.
 - **Detached MCP Calls**: Passing `_meta.detached: true` submits the tool call as a detached Overwatch async job returning `job_id` immediately (poll/wait via `frdc_job`).
-- **Runtime Option Precedence**:
+- **Runtime Option Precedence & Narrowing**:
   - `cwd`: Proxy process `getcwd()` (never `cd()` inside workers).
   - `data_root`: `FRDC_DATA_ROOT` environment variable forwarded per call over `FRDIPC v3`.
-  - `agent_id`: `args.agent_id` > `FRDC_AGENT_ID` > `initialize.params.clientInfo.name` > `"default"`.
-  - `max_output_bytes`: `args.max_output_bytes` > session flag > `FRDC_MAX_OUTPUT_BYTES` > **`65536`** (`0` disables auto-spill).
+  - `agent_id`: `args.agent_id` / `args.caller_agent_id` > `FRDC_AGENT_ID` > `initialize.params.clientInfo.name` > `"default"`.
+  - `max_output_bytes`: `args.max_output_bytes` > session flag > `FRDC_MAX_OUTPUT_BYTES` > **`65536`** (`0` disables auto-spill). Both single-op and DAG spills (including table-only fallback spills) are readable via `frdc_handle` (`handle.show`/`data.export`).
+  - **Inline narrowing args**: `frdc_exec` and pillar routers accept `format`/`out_format`, `table_layout`, `detail`, `precision`, `view`/`slice_view`, `select`, `horizons`/`slice_horizons`, `shocks`/`slice_shocks`, `vars`/`slice_vars`, and `max_rows`/`slice_max_rows`.
 
 ### Client JSON Templates
 

@@ -23,7 +23,7 @@ const _GEN_PILLAR_SCOPE = Dict{Symbol,String}(
     :multivariate => "VAR/BVAR/TVP/MF-VAR, VECM, PVAR, SVAR (28 IDs), LP, factors, IRF/FEVD/HD",
     :regression => "OLS, IV/2SLS/LIML, quantile, RDD, logit/probit/count, panel FE/RE, DiD, GMM",
     :teststat => "Unit-root, cointegration, breaks, panel UR/coint, forecast & residual tests",
-    :structural => "33 presets + 15 blocks, zero-eval DSL, 16 solvers, 10 estimators, OPP",
+    :structural => "33 models + 15 blocks (48 total), zero-eval DSL, 16 solvers, 10 est, OPP",
     :io => "Leontief/Ghosh multipliers, RAS, linkages, SDA, Baqaee-Farhi networks",
     :reporting => "Polymorphic tri-backend report (text/latex/html) & citations",
     :plotting => "Headless SVG/PNG/PDF/HTML plotting (--describe, --var-labels, --batch)",
@@ -238,7 +238,7 @@ function _gen_render_presets_and_datasets()::String
     # 1. Structural model presets
     println(io, "## Structural Model Presets ($(length(preset_syms)) Models, $(length(families)) Families)")
     println(io)
-    println(io, "Inspect live override kwargs via `frdc structural.preset --list --kind model`.")
+    println(io, "Inspect live override kwargs via `frdc structural.preset --list`.")
     println(io)
     println(io, "| Preset (`--name`) | Family | Summary |")
     println(io, "| :--- | :--- | :--- |")
@@ -362,7 +362,7 @@ function _gen_render_errors_and_env(root::AbstractString)::String
         cnt = length(get(by_ns, ns, String[]))
         println(io, "| `$(ec)` | `$(ns)/*` (`$(cnt)`) | $(desc) |")
     end
-    println(io, "| `130` | — | Interrupted by `SIGINT` / cooperative cancellation |")
+    println(io, "| `130` | — | C99 `SIGINT` / signal termination (Envelope v2 `env/cancelled` uses exit `6`) |")
     println(io)
 
     println(io, "## Canonical Error Codes ($(length(codes)) Codes)")

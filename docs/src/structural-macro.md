@@ -36,13 +36,13 @@ Mode A builds models strictly through `MacroEconometricModels` IR constructors w
 }
 ```
 
-- **Observations (`structural.observe`)**: Build an `ObservationModel` from `--observables`, `--measurement-error`, `--prefilter none|demean|hp|first_diff` (`--hp-lambda`), JSON `--spec`, or `@observe` `.jl` DSL. On `structural.estimate`, `--observe` uses `:handle_or_json` (accepting a handle/file path, comma-separated names, JSON string, or inline JSON object in `--params`/DAG/MCP).
+- **Observations (`structural.observe`)**: Build an `ObservationModel` from `--observables`, `--measurement-error`, `--prefilter none|demean|first_diff|hp|hamilton|bk` (`--hp-lambda`), JSON `--spec`, or `@observe` `.jl` DSL. On `structural.estimate`, `--observe` uses `:handle_or_json` (accepting a handle/file path, comma-separated names, JSON string, or inline JSON object in `--params`/DAG/MCP).
 - **Priors (`structural.priors`)**: Supports moment-specified marginals (`NormalMS`, `BetaMS`, `GammaMS`, `InvGamma1MS`, `InvGamma2MS`, `UniformMS`), standard distributions (`Normal`, `Beta`, `Gamma`, `InverseGamma`, `InverseGamma1`, `Uniform`, `LogNormal`, `Exponential`, `TDist`), and multivariate `JointPrior` (`MvNormal`) in both JSON and `@priors` `.jl` DSL. On `structural.estimate`, `--priors` uses `:handle_or_json` (accepting a handle/file path, JSON string, or inline JSON object in `--params`/DAG/MCP).
 - **5 Information Structures (`structural.information` & `--info`)**: `full` (`FullInformation`), `shannon` (`Shannon`), `sticky` (`StickyInformation`), `cognitive` (`CognitiveDiscounting`), and `noisy` (`NoisyChannel`, accepting `precision`, `sigma_v`, or `H`/`Sigma_v`, plus optional `signal`).
 
 ## Mode B — Zero-`eval` 3-Stage AST DSL Sandbox
 
-Pass `.jl` structural definitions to `structural.build --dsl model.jl` (or inline `--code '...'`, with `--target <binding>` when a script defines multiple artifacts). `Friedman-cli` **never calls `Core.eval`, `Base.eval`, `Base.include`, or `Base.invokelatest`**, ensuring zero world-age increments and zero cross-request leakage inside resident workers.
+Pass `.jl` structural definitions to `structural.build --dsl model.jl` (or inline `--code '...'`, with `--target <binding>` when a script defines multiple artifacts). The DSL sandbox and core engine **never call `Core.eval`, `Base.eval`, `Base.include`, or `Base.invokelatest`** (`Base.invokelatest` is confined strictly to optional `src/engine/distributed_burst.jl` dynamic `Distributed` loading), ensuring zero world-age increments and zero cross-request leakage inside resident workers.
 
 ### Supported Macros & Pure-Data Primitives
 
