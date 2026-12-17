@@ -79,7 +79,7 @@ _is_nested_dict_entry(v)::Bool =
     (v isa AbstractDict && !isempty(v)) ||
     (v isa AbstractVector && !isempty(v) && all(el -> el isa AbstractDict, v))
 
-function _push_unique_view!(views::Vector{_TableView}, seen::Set{String}, tv::_TableView)::Nothing
+function _push_unique_view!(views::Vector{_TableView}, seen::Set{String}, tv::NamedTuple)::Nothing
     nm = tv.name
     if nm in seen
         idx = 2

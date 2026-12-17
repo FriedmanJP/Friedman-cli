@@ -203,13 +203,13 @@ Verify that `envelope_tables` faithfully stream `Tables.columntable(obj)` column
 row counts, and cell values (including lossless `"NaN"`/`"Inf"`/`"-Inf"` float encoding
 and `null` for `missing`).
 """
-function assert_tables_stream(obj, envelope_tables)
+function assert_tables_stream(obj, envelope_tables; conf_level::Union{Nothing,Real} = nothing)
     @test envelope_tables isa AbstractVector
     @test !isempty(envelope_tables)
     first_tbl = envelope_tables[1]
 
     if Tables.istable(obj)
-        ct = Friedman.reconcile_table_confint(obj, Tables.columntable(obj), nothing)
+        ct = Friedman.reconcile_table_confint(obj, Tables.columntable(obj), conf_level)
         ref_cols = keys(ct)
         ref_nrows = isempty(ref_cols) ? 0 : length(first(values(ct)))
 

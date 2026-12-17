@@ -408,7 +408,7 @@ using Friedman
 
             # Envelope: horizon range, select vector, JSON control char escaping, Symbol/Table/Envelope write
             @test Friedman._parse_horizon_filter("0:3") == Set([0, 1, 2, 3])
-            @test Friedman._parse_horizon_filter(3.14) === nothing
+            @test_throws Friedman.FrdcError Friedman._parse_horizon_filter(3.14)
             @test Friedman._parse_select_list(["a", "b"]) == ["a", "b"]
             @test Friedman._parse_select_list(123) === nothing
             io = IOBuffer()

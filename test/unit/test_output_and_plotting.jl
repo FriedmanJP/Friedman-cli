@@ -40,14 +40,14 @@ end
         json_col_str = Friedman.render_output(env_col, ctx_col)
         parsed_col = assert_envelope_v2(json_col_str)
         @test parsed_col["tables"][1]["layout"] == "columnar"
-        ci95 = _MEM.confint(var_fit; level = 0.95)
-        @test isapprox(Float64.(parsed_col["tables"][1]["columns"]["ci_lower"]), Float64.(ci95[:, 1]); atol = 1e-12, rtol = 1e-12)
-        @test isapprox(Float64.(parsed_col["tables"][1]["columns"]["ci_upper"]), Float64.(ci95[:, 2]); atol = 1e-12, rtol = 1e-12)
+        ct95 = _MEM.coef_table(var_fit; conf_level = 0.95)
+        @test isapprox(Float64.(parsed_col["tables"][1]["columns"]["ci_lower"]), Float64.(ct95.ci_lower); atol = 1e-12, rtol = 1e-12)
+        @test isapprox(Float64.(parsed_col["tables"][1]["columns"]["ci_upper"]), Float64.(ct95.ci_upper); atol = 1e-12, rtol = 1e-12)
 
         # Explicit 68% override matches upstream Tables.columntable(var_fit) exactly
         env_68 = Friedman.ok_envelope("test.var", var_fit, ctx_col; conf_level = 0.68)
         parsed_68 = assert_envelope_v2(Friedman.render_output(env_68, ctx_col))
-        assert_tables_stream(var_fit, parsed_68["tables"])
+        assert_tables_stream(var_fit, parsed_68["tables"]; conf_level = 0.68)
 
         # Row-oriented JSON layout
         ctx_rows = Friedman.ExecutionContext(; format = :json, table_layout = :rows)
@@ -57,7 +57,7 @@ end
         @test parsed_rows["tables"][1]["layout"] == "rows"
         env_rows_68 = Friedman.ok_envelope("test.var", var_fit, ctx_rows; conf_level = 0.68)
         parsed_rows_68 = assert_envelope_v2(Friedman.render_output(env_rows_68, ctx_rows))
-        assert_tables_stream(var_fit, parsed_rows_68["tables"])
+        assert_tables_stream(var_fit, parsed_rows_68["tables"]; conf_level = 0.68)
 
         # NDJSON streaming (one valid JSON object per row)
         ctx_nd = Friedman.ExecutionContext(; format = :ndjson)
@@ -121,7 +121,7 @@ end
                 sprint(io -> _MEM.report(io, var_fit; conf_level = 0.95))
             end
             @test replace(cli_var, "\r\n" => "\n") == replace(ref_var, "\r\n" => "\n")
-            @test occursin("95%", cli_var)
+            @test occursin(backend === :latex ? "95\\%" : "95%", cli_var)
 
             cli_hug, warns_h = Friedman.render_report(huggett_econ; backend = backend)
             @test isempty(warns_h)

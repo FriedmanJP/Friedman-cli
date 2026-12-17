@@ -523,10 +523,14 @@ end
                 @test Friedman.build_nonlinear_filter(fixed["filter"], fixed["filter_opts"]) isa expected_T
             end
 
-            # 8. ConvergenceError canonical /params/max_iter patch
+            # 8. ConvergenceError op-aware RFC 6902 patches (#398)
             fe_conv = Friedman.map_exception(MEM.ConvergenceError("no conv"; iters = 50, max_iter = 50, residual = 1e-2, tol = 1e-8); op = "structural.solve")
             @test fe_conv.retryable === true
-            @test fe_conv.suggested_patch == Dict{String,Any}[Dict{String,Any}("op" => "replace", "path" => "/params/max_iter", "value" => 100)]
+            @test fe_conv.suggested_patch == Dict{String,Any}[Dict{String,Any}("op" => "add", "path" => "/params/solver_opts/max_iter", "value" => 2000)]
+            fe_conv_logit = Friedman.map_exception(MEM.ConvergenceError("no conv"; iters = 50, max_iter = 50, residual = 1e-2, tol = 1e-8); op = "estimate.regression.logit")
+            @test fe_conv_logit.suggested_patch == Dict{String,Any}[Dict{String,Any}("op" => "add", "path" => "/params/max_iter", "value" => 2000)]
+            fe_conv_none = Friedman.map_exception(MEM.ConvergenceError("no conv"; iters = 50, max_iter = 50, residual = 1e-2, tol = 1e-8); op = "test.johansen")
+            @test fe_conv_none.suggested_patch === nothing
         end
     end
 
