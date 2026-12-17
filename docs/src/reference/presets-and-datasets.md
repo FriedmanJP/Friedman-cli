@@ -4,7 +4,7 @@ Auto-generated from live `Friedman` v2.0.1 / `MacroEconometricModels.jl` v2.1.3 
 
 ## Structural Model Presets (33 Models, 9 Families)
 
-Inspect live override kwargs via `frdc structural.preset --list --kind model`.
+Inspect live override kwargs via `frdc structural.preset --list`.
 
 | Preset (`--name`) | Family | Summary |
 | :--- | :--- | :--- |

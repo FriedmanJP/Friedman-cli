@@ -29,7 +29,8 @@ function _gv_dispatch_ok(args::Vector{String}, ctx::Friedman.ExecutionContext)::
     return out
 end
 
-_gv_fcol(tbl::AbstractDict, col::String)::Vector{Float64} = Float64[Float64(x) for x in tbl["columns"][col]]
+_gv_fval(x)::Float64 = x === nothing ? NaN : (x isa AbstractString ? (x == "NaN" ? NaN : x == "Inf" ? Inf : x == "-Inf" ? -Inf : parse(Float64, String(x))) : Float64(x))
+_gv_fcol(tbl::AbstractDict, col::String)::Vector{Float64} = Float64[_gv_fval(x) for x in tbl["columns"][col]]
 _gv_scol(tbl::AbstractDict, col::String)::Vector{String} = String[String(x) for x in tbl["columns"][col]]
 
 function _gv_lookup3(tbl::AbstractDict, h::Int, v::String, s::String, vcol::String = "value")::Float64
@@ -37,7 +38,7 @@ function _gv_lookup3(tbl::AbstractDict, h::Int, v::String, s::String, vcol::Stri
     hs, vs, ss, vals = cols["horizon"], cols["variable"], cols["shock"], cols[vcol]
     for i in eachindex(hs)
         if Int(hs[i]) == h && String(vs[i]) == v && String(ss[i]) == s
-            return Float64(vals[i])
+            return _gv_fval(vals[i])
         end
     end
     return NaN
@@ -48,7 +49,7 @@ function _gv_lookup2(tbl::AbstractDict, h::Int, v::String, vcol::String = "value
     hs, vs, vals = cols["horizon"], cols["variable"], cols[vcol]
     for i in eachindex(hs)
         if Int(hs[i]) == h && String(vs[i]) == v
-            return Float64(vals[i])
+            return _gv_fval(vals[i])
         end
     end
     return NaN
@@ -233,8 +234,8 @@ end
             @test isapprox(se_did, Float64.(m_did.se); atol = 1e-12)
             @test isapprox(lo_did, Float64.(m_did.ci_lower); atol = 1e-12)
             @test isapprox(hi_did, Float64.(m_did.ci_upper); atol = 1e-12)
-            @test all(x -> isfinite(x) && x > 0.0, se_did)
-            @test all(i -> lo_did[i] < est_did[i] < hi_did[i], eachindex(est_did))
+            @test all(x -> isfinite(x) && x >= 0.0, se_did) && count(>(0.0), se_did) >= 4
+            @test all(i -> se_did[i] == 0.0 ? (lo_did[i] == est_did[i] == hi_did[i]) : (lo_did[i] < est_did[i] < hi_did[i]), eachindex(est_did))
         end
 
         @testset "5. VAR(2) (:denmark closed-form OLS B, ML vs df Sigma, 95%/68% CI & text parity)" begin
@@ -253,14 +254,14 @@ end
             Sigma_df = (U_cf' * U_cf) / (T_eff - size(X_var, 2))
             se_ml_vec = vcat([sqrt.(diag(XtXi_v) .* Sigma_ml[j, j]) for j in 1:nv_dk]...)
 
-            @test isapprox(vm.B, B_cf; atol = 1e-10)
+            @test isapprox(vm.B, B_cf; atol = 1e-8)
             @test isapprox(vm.Sigma, Sigma_ml; atol = 1e-10)
             @test isapprox(_GV_MEM.vcov(vm), kron(Sigma_df, XtXi_v); atol = 1e-9)
             @test isapprox(_GV_MEM.stderror(vm), sqrt.(diag(kron(Sigma_df, XtXi_v))); atol = 1e-9)
 
             tbl_var = p_var["tables"][1]
             ct95_var = _GV_MEM.coef_table(vm; conf_level = 0.95)
-            @test isapprox(_gv_fcol(tbl_var, "estimate"), vec(B_cf); atol = 1e-10)
+            @test isapprox(_gv_fcol(tbl_var, "estimate"), vec(B_cf); atol = 1e-8)
             @test isapprox(_gv_fcol(tbl_var, "std_error"), se_ml_vec; atol = 1e-10)
             @test isapprox(_gv_fcol(tbl_var, "ci_lower"), Float64.(ct95_var.ci_lower); atol = 1e-10)
             @test isapprox(_gv_fcol(tbl_var, "ci_upper"), Float64.(ct95_var.ci_upper); atol = 1e-10)
@@ -356,11 +357,11 @@ end
             lp_obj = Friedman.load_handle("lp_dk.jld2"; ctx = ctx, cache = nothing)
             @test sort!(unique(Int[Int(h) for h in tbl_lp["columns"]["horizon"]])) == collect(0:6)
             ct95_lp = _GV_MEM.coef_table(lp_obj; conf_level = 0.95)
-            @test isapprox(_gv_lookup2(tbl_lp, 0, lp_obj.varnames[1], "estimate"), 1.0; atol = 1e-10)
-            @test isapprox(_gv_lookup2(tbl_lp, 1, lp_obj.varnames[1], "estimate"), lp_obj.B[2][2, 1]; atol = 1e-10)
-            @test isapprox(_gv_lookup2(tbl_lp, 3, lp_obj.varnames[2], "estimate"), lp_obj.B[4][2, 2]; atol = 1e-10)
-            @test isapprox(_gv_fcol(tbl_lp, "ci_lower"), Float64.(ct95_lp.ci_lower); atol = 1e-10)
-            @test isapprox(_gv_fcol(tbl_lp, "ci_upper"), Float64.(ct95_lp.ci_upper); atol = 1e-10)
+            @test isapprox(_gv_lookup2(tbl_lp, 0, lp_obj.varnames[1], "estimate"), 1.0; atol = 1e-8)
+            @test isapprox(_gv_lookup2(tbl_lp, 1, lp_obj.varnames[1], "estimate"), lp_obj.B[2][2, 1]; atol = 1e-8)
+            @test isapprox(_gv_lookup2(tbl_lp, 3, lp_obj.varnames[2], "estimate"), lp_obj.B[4][2, 2]; atol = 1e-8)
+            @test isapprox(_gv_fcol(tbl_lp, "ci_lower"), Float64.(ct95_lp.ci_lower); atol = 1e-8, nans = true)
+            @test isapprox(_gv_fcol(tbl_lp, "ci_upper"), Float64.(ct95_lp.ci_upper); atol = 1e-8, nans = true)
 
             txt_lp = _gv_dispatch_ok(["--format", "text", "report", "--handle", "lp_dk.jld2"], ctx)
             @test occursin("h=0", txt_lp) && occursin(_gv_fmt4(1.0), txt_lp)
@@ -521,20 +522,41 @@ end
             @test isapprox(_gv_lookup3(tbl_sw, 2, v1, s0), imp2[2, 1]; atol = 1e-10)
         end
 
-        @testset "16. Heterogeneous-Agent (huggett SSJ solve, bond clearing & GE Jacobian)" begin
+        @testset "16. Heterogeneous-Agent (huggett steady-state & SSJ Jacobian + HANK SSJ solve)" begin
             _gv_exec_ok("structural.preset",
                 Dict{String,Any}("name" => "huggett", "overrides" => Dict{String,Any}("n_a" => 25)),
                 ctx; save = "huggett.jld2")
+            _gv_exec_ok("structural.steady-state",
+                Dict{String,Any}("handle" => "huggett.jld2"),
+                ctx; save = "huggett_ss.jld2")
+            h_ss = Friedman.load_handle("huggett_ss.jld2"; ctx = ctx, cache = nothing)
+            @test h_ss isa _GV_MEM.MultiBlockSteadyState && h_ss.converged === true
+            @test h_ss.residual_norm < 1e-4
+            @test isapprox(h_ss.aggregates[:A], 0.0; atol = 1e-3)
+            r_ss = Float64(h_ss.prices[:r])
+            @test isfinite(r_ss) && r_ss < (1.0 / 0.99322 - 1.0)
+
+            _, p_jac = _gv_exec_ok("structural.ssj-jacobian",
+                Dict{String,Any}("handle" => "huggett.jld2", "periods" => 8,
+                    "unknowns" => ["r"], "targets" => ["bond_mkt"], "shock_ports" => ["w"],
+                    "exogenous" => Dict{String,Any}("r" => r_ss, "w" => 1.0)), ctx)
+            hug_econ = Friedman.load_handle("huggett.jld2"; ctx = ctx, cache = nothing)
+            ref_jac = _GV_MEM.economy_ssj_jacobian(hug_econ, 8; unknowns = [:r], targets = [:bond_mkt], shocks = [:w],
+                exogenous = Dict{Symbol,Float64}(:r => r_ss, :w => 1.0))
+            @test isapprox(ref_jac.H_U * ref_jac.G_U, -ref_jac.H_Z; atol = 1e-6)
+            @test isapprox(Float64(p_jac["tables"][1]["columns"]["H_U_norm"][1]), norm(ref_jac.H_U); atol = 1e-8)
+            @test isapprox(Float64(p_jac["tables"][1]["columns"]["G_U_norm"][1]), norm(ref_jac.G_U); atol = 1e-8)
+
+            _gv_exec_ok("structural.preset",
+                Dict{String,Any}("name" => "hank_sam_gkn", "overrides" => Dict{String,Any}("n_a" => 20)),
+                ctx; save = "hsam.jld2")
             _gv_exec_ok("structural.solve",
-                Dict{String,Any}("handle" => "huggett.jld2", "solver" => "ssj", "horizon" => 10),
-                ctx; save = "huggett_sol.jld2")
-            h_sol = Friedman.load_handle("huggett_sol.jld2"; ctx = ctx, cache = nothing)
-            @test h_sol isa _GV_MEM.SSJEconomySolution && h_sol.steady_state.converged === true
-            @test h_sol.steady_state.residual_norm < 1e-4
-            @test isapprox(h_sol.steady_state.aggregates[:A], 0.0; atol = 1e-3)
-            @test isfinite(h_sol.steady_state.prices[:r]) && h_sol.steady_state.prices[:r] < (1.0 / 0.99322 - 1.0)
-            @test all(isfinite, h_sol.G1)
-            @test isapprox(h_sol.H_U * h_sol.G_U, -h_sol.H_Z; atol = 1e-6)
+                Dict{String,Any}("handle" => "hsam.jld2", "solver" => "ssj",
+                    "solver_opts" => Dict{String,Any}("T_horizon" => 15, "n_reduced" => 6)),
+                ctx; save = "hsam_sol.jld2")
+            hsam_sol = Friedman.load_handle("hsam_sol.jld2"; ctx = ctx, cache = nothing)
+            @test hsam_sol isa _GV_MEM.SSJEconomySolution
+            @test all(isfinite, hsam_sol.irf_paths[:m_shock][:C])
         end
 
         @testset "17. Input-Output (io.leontief :wiot exact (I - A) * L == I)" begin

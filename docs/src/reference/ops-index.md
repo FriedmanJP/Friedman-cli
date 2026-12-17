@@ -157,7 +157,7 @@ Bit `0x0010` | 83 ops | `frdc schema --pillar multivariate` | [MEMs multivariate
 |`estimate.multivariate.svarma`|S|HOPC|Estimate a non-Gaussian structural VARMA(p, q) model|
 |`estimate.multivariate.tv-gdfm`|S|HOPC|Estimate a locally stationary Time-Varying Generalized Dynamic Factor Model|
 |`estimate.multivariate.tvpvar`|H|HOPC|Estimate a Primiceri time-varying parameter VAR with stochastic volatility|
-|`estimate.multivariate.var`|S|HOPC|Estimate a frequentist reduced-form VAR(p) model by OLS|
+|`estimate.multivariate.var`|S|HOPC|Estimate a frequentist reduced-form VAR(p) model by OLS. Uses ML residual covarianc...|
 |`estimate.multivariate.vecm`|S|HOPC|Estimate a Vector Error Correction Model (VECM) by Johansen ML or Engle-Granger|
 |`fevd`|S|HOPC|Compute standard or Pesaran-Shin generalized forecast error variance decomposition...|
 |`forecast.combine`|S|HOC|Combine competing forecast paths via Equal, Bates-Granger, or Granger-Ramanathan we...|
@@ -403,7 +403,7 @@ Bit `0x0080` | 34 ops | `frdc schema --pillar structural` | [MEMs structural](ht
 |`structural.policy.opp`|S|HOPC|Compute Barnichon-Mesters Optimal Policy Perturbations (unconstrained, ZLB-constrai...|
 |`structural.posterior-summary`|S|HPC|Inspect Bayesian DSGE posterior summaries, MCMC diagnostics, prior-posterior tables...|
 |`structural.predictive`|S|HPC|Run prior predictive simulation, posterior predictive path fans, or Gelman-Meng-Ste...|
-|`structural.preset`|F|OC|Instantiate any of the 40 MEM.Presets models/blocks or 8 modular DMP/SAM blocks, or...|
+|`structural.preset`|F|OC|Instantiate any of the 48 structural presets and blocks (33 full models + 15 compos...|
 |`structural.priors`|S|OC|Build a structural PriorSpec or JointPrior from @priors .jl DSL or declarative JSON|
 |`structural.simulate`|S|HOPC|Simulate stochastic time series from a solved structural model with deterministic R...|
 |`structural.smoother`|S|HOPC|Run the Durbin-Koopman Rauch-Tung-Striebel Kalman state and shock smoother on a lin...|
