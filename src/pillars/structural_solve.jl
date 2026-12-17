@@ -86,11 +86,7 @@ function _ss_parse_shock_path(raw, econ, shock_raw, shock_size::Float64, n_per::
         raw isa AbstractVector && !isempty(raw) && return _ss_parse_num_arr(raw, "shock_path")
         _ss_err("usage/invalid-type", "Parameter '--shock-path' must be a 1D/2D array or {shock: [...]} object.", "shock_path")
     end
-    snames = (isempty(econ.ir.agents) && all(b -> b isa MEM.EquationBlock, econ.blocks)) ? Symbol[s for s in MEM.compile(econ).exog] : begin
-        collected = Symbol[s.name for s in econ.ir.shocks]
-        for b in econ.ir.blocks, s in b.shocks; s.name in collected || push!(collected, s.name); end
-        collected
-    end
+    snames = (isempty(econ.ir.agents) && all(b -> b isa MEM.EquationBlock, econ.blocks)) ? Symbol[s for s in MEM.compile(econ).exog] : Symbol[s.name for s in collect_economy_shocks(econ)]
     n_shk, col = max(length(snames), 1), 1
     if shock_raw !== nothing && !isempty(strip(shock_raw))
         s = strip(shock_raw); idx = tryparse(Int, s)
@@ -118,7 +114,10 @@ function _ss_solution_varnames(obj, n_cols::Int)::Vector{String}
         hasproperty(sp, :augmented) && getproperty(sp, :augmented) && hasproperty(sp, :original_endog) && length(getproperty(sp, :original_endog)) == n_cols && return String[string(x) for x in getproperty(sp, :original_endog)]
         hasproperty(sp, :endog) && length(getproperty(sp, :endog)) == n_cols && return String[string(x) for x in getproperty(sp, :endog)]
     end
-    obj isa MEM.Economy && length(obj.ir.variables) == n_cols && return String[string(v.name) for v in obj.ir.variables]
+    if obj isa MEM.Economy
+        evars = collect_economy_variables(obj)
+        length(evars) == n_cols && return String[string(v.name) for v in evars]
+    end
     return String["v$(i)" for i in 1:n_cols]
 end
 
@@ -349,7 +348,7 @@ function _handle_structural_transition(params::Dict{Symbol,Any}, ctx::ExecutionC
     has_bndry = params[:initial_state] !== nothing || params[:terminal_state] !== nothing
     sp = if econ_ref !== nothing
         (params[:shock_path] === nothing && params[:shock] === nothing && has_bndry && params[:shock_size] == 1.0) ?
-            zeros(Float64, n_per, max(length(econ_ref.ir.shocks), 1)) :
+            zeros(Float64, n_per, max(length(collect_economy_shocks(econ_ref)), 1)) :
             _ss_parse_shock_path(params[:shock_path], econ_ref, params[:shock], params[:shock_size], n_per)
     elseif params[:shock_path] !== nothing
         _ss_parse_shock_path(params[:shock_path], nothing, nothing, params[:shock_size], n_per)

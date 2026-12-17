@@ -83,6 +83,7 @@ include("registry/registry.jl")
 
 # 3. Pure-Base tabular I/O & native Tables.jl output rendering
 include("io/csv_reader.jl")
+include("structural/economy_ir_helpers.jl")
 include("output/views.jl")
 include("output/envelope.jl")
 include("output/render.jl")

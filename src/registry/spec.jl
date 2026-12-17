@@ -42,6 +42,7 @@ const VALID_PARAM_TYPES = (
     :bool,
     :symbol,
     :handle,
+    :handle_or_json,
     :path,
     :json,
     :array_string,
@@ -285,6 +286,8 @@ function _param_json_schema(p::ParamSpec)::Dict{String,Any}
     prop = Dict{String,Any}()
     if p.type in (:string, :symbol, :handle, :path)
         prop["type"] = "string"
+    elseif p.type == :handle_or_json
+        prop["type"] = ["string", "object"]
     elseif p.type == :int
         prop["type"] = "integer"
     elseif p.type == :float
@@ -455,6 +458,15 @@ function _coerce_single_param(spec::OpSpec, p::ParamSpec, val)
             return String(val)
         elseif val isa Symbol
             return string(val)
+        end
+        _throw_type_error(spec, p, val)
+    elseif t == :handle_or_json
+        if val isa AbstractString
+            return String(val)
+        elseif val isa Symbol
+            return string(val)
+        elseif val isa AbstractDict
+            return _materialize_json(val)
         end
         _throw_type_error(spec, p, val)
     elseif t == :symbol

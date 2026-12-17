@@ -648,6 +648,56 @@ end
             @test ez_smc.method === :smc
             @test all(isfinite, ez_smc.theta_draws)
             @test isfinite(ez_smc.log_marginal_likelihood)
+
+            # BUG-A3: block-aware default param_names on structural.identification rank check
+            _, p_id = _v21_exec_ok(
+                "structural.identification",
+                Dict{String,Any}("handle" => "ez_econ.jld2", "action" => "rank", "observables" => ["C", "Y"], "solver" => "klein"),
+                ctx,
+            )
+            @test !isempty(p_id["tables"])
+
+            # BUG-A7: structural.predictive --mode check on multi-column ez_sim.jld2 (auto-subset & --cols)
+            _v21_exec_ok("structural.predictive", Dict{String,Any}("handle" => "ez_smc_mala.jld2", "mode" => "check", "data" => "ez_sim.jld2", "n_draws" => 4), ctx)
+            _v21_exec_ok("structural.predictive", Dict{String,Any}("handle" => "ez_smc_mala.jld2", "mode" => "check", "data" => "ez_sim.jld2", "cols" => ["C"], "n_draws" => 4), ctx)
+
+            # DOC-B5: inline Dict priors & observe inside --params on structural.estimate
+            _v21_exec_ok(
+                "structural.estimate",
+                Dict{String,Any}(
+                    "economy" => "ez_econ.jld2",
+                    "data" => "ez_sim.jld2",
+                    "cols" => ["C"],
+                    "observe" => Dict{String,Any}("observables" => ["C"], "measurement_error" => [0.005]),
+                    "priors" => Dict{String,Any}(
+                        "rho_z" => Dict{String,Any}("dist" => "BetaMS", "mean" => 0.90, "std" => 0.05),
+                        "sigma_z" => Dict{String,Any}("dist" => "InvGamma1MS", "mean" => 0.01, "std" => 0.01),
+                    ),
+                    "param_names" => ["rho_z", "sigma_z"],
+                    "theta0" => [0.95, 0.01],
+                    "problem_only" => true,
+                ),
+                ctx,
+            )
+
+            # BUG-A4: true RFC 6902 apply-and-retry end-to-end on HMC (n_warmup), SMC (n_particles), DSGE-VAR (n_smc)
+            for (ename, bad_opts) in (
+                ("hmc", Dict{String,Any}("n_draws" => 6, "n_warmup" => 4, "n_leapfrog" => 3)),
+                ("smc", Dict{String,Any}("n_particles" => 12, "max_stages" => 20, "n_mh_steps" => 1)),
+                ("dsge-var", Dict{String,Any}("p" => 1, "method" => "rwmh", "n_draws" => 6, "burnin" => 2, "n_smc" => 12)),
+            )
+                bad_p = Dict{String,Any}("economy" => "ez_prob.jld2", "estimator" => ename, "estimator_opts" => bad_opts)
+                env_e, _ = _v21_exec_err("structural.estimate", bad_p, ctx; expected_code = "usage/invalid-estimator-option", expected_exit = 2)
+                @test env_e.error.retryable === true && length(env_e.error.suggested_patch) == 2
+                doc = Dict{String,Any}("params" => deepcopy(bad_p))
+                for op_d in env_e.error.suggested_patch
+                    segs = split(String(op_d["path"]), "/")[2:end]
+                    cur = doc
+                    for s in segs[1:(end - 1)]; cur = cur[String(s)]; end
+                    op_d["op"] == "remove" ? delete!(cur, String(segs[end])) : (cur[String(segs[end])] = deepcopy(op_d["value"]))
+                end
+                _v21_exec_ok("structural.estimate", doc["params"], ctx)
+            end
         end
 
         @testset "G. Perfect Foresight: boundary states, linear warm-start, homotopy & initial_path" begin

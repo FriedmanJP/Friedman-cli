@@ -163,13 +163,25 @@ function _validate_and_coerce_opts(
     for (raw_k, raw_v) in opts
         ksym = Symbol(strip(string(raw_k)))
         if !(ksym in valid_kws)
+            bad_key = string(raw_k)
             if haskey(custom_hints, ksym)
                 target_kw, hint_msg = custom_hints[ksym]
-                throw(FrdcError("usage/invalid-$(prefix)-option", hint_msg; exit_code = 2, field = "$(prefix)_opts.$(ksym)", expected = target_kw, got = string(ksym), fix_hint = hint_msg, suggested_patch = [Dict{String,Any}("op" => "replace", "path" => "/$(prefix)_opts/$(target_kw)", "value" => raw_v)]))
+                patch = Dict{String,Any}[
+                    Dict{String,Any}("op" => "remove", "path" => "/params/$(prefix)_opts/$(bad_key)"),
+                    Dict{String,Any}("op" => "add", "path" => "/params/$(prefix)_opts/$(target_kw)", "value" => raw_v),
+                ]
+                throw(FrdcError("usage/invalid-$(prefix)-option", hint_msg; exit_code = 2, retryable = true, field = "$(prefix)_opts.$(ksym)", expected = target_kw, got = string(ksym), fix_hint = hint_msg, suggested_patch = patch))
             end
             best = _closest_candidate(string(ksym), valid_kws)
-            patch = best === nothing ? nothing : [Dict{String,Any}("op" => "replace", "path" => "/$(prefix)_opts/$(ksym)", "value" => best)]
-            throw(FrdcError("usage/invalid-$(prefix)-option", "Unsupported $(prefix) option ':$(ksym)'."; exit_code = 2, field = "$(prefix)_opts.$(ksym)", expected = join(string.(valid_kws), ", "), got = string(ksym), fix_hint = "Valid options: $(join(string.(valid_kws), ", ")).", suggested_patch = patch))
+            patch = if best === nothing
+                Dict{String,Any}[Dict{String,Any}("op" => "remove", "path" => "/params/$(prefix)_opts/$(bad_key)")]
+            else
+                Dict{String,Any}[
+                    Dict{String,Any}("op" => "remove", "path" => "/params/$(prefix)_opts/$(bad_key)"),
+                    Dict{String,Any}("op" => "add", "path" => "/params/$(prefix)_opts/$(best)", "value" => raw_v),
+                ]
+            end
+            throw(FrdcError("usage/invalid-$(prefix)-option", "Unsupported $(prefix) option ':$(ksym)'."; exit_code = 2, retryable = true, field = "$(prefix)_opts.$(ksym)", expected = join(string.(valid_kws), ", "), got = string(ksym), fix_hint = best === nothing ? "Valid options: $(join(string.(valid_kws), ", "))." : "Did you mean '$(best)'? Valid options: $(join(string.(valid_kws), ", ")).", suggested_patch = patch))
         end
         val = if raw_v === nothing
             nothing
@@ -245,8 +257,8 @@ function build_solver(name::AbstractString, opts::AbstractDict = Dict{String,Any
             MEM.DispersedInfo(; _validate_and_coerce_opts(opts, (:ma_trunc, :tol, :max_iter, :anderson_m, :fire_method), "solver", (:fire_method,), (:ma_trunc, :max_iter, :anderson_m), ())...)
         else
             best = _closest_candidate(key, _SOLVER_CANONICAL_NAMES)
-            patch = best === nothing ? nothing : [Dict{String,Any}("op" => "replace", "path" => "/solver", "value" => best)]
-            throw(FrdcError("usage/unknown-solver", "Unknown structural solver '$(name)'."; exit_code = 2, field = "solver", expected = join(_SOLVER_CANONICAL_NAMES, ", "), got = String(name), fix_hint = best === nothing ? "Specify a valid structural solver." : "Did you mean '$(best)'?", suggested_patch = patch))
+            patch = best === nothing ? nothing : Dict{String,Any}[Dict{String,Any}("op" => "replace", "path" => "/params/solver", "value" => best)]
+            throw(FrdcError("usage/unknown-solver", "Unknown structural solver '$(name)'."; exit_code = 2, retryable = true, field = "solver", expected = join(_SOLVER_CANONICAL_NAMES, ", "), got = String(name), fix_hint = best === nothing ? "Specify a valid structural solver." : "Did you mean '$(best)'?", suggested_patch = patch))
         end
     catch ex
         ex isa FrdcError && rethrow()
@@ -258,11 +270,12 @@ function _validate_weighting_opt(kws::Vector{Pair{Symbol,Any}})::Nothing
     for (k, v) in kws
         if k === :weighting && !(v in _MOMENT_WEIGHTING_SCHEMES)
             best = _closest_candidate(string(v), _MOMENT_WEIGHTING_SCHEMES)
-            patch = best === nothing ? nothing : [Dict{String,Any}("op" => "replace", "path" => "/estimator_opts/weighting", "value" => best)]
+            patch = best === nothing ? nothing : Dict{String,Any}[Dict{String,Any}("op" => "replace", "path" => "/params/estimator_opts/weighting", "value" => best)]
             throw(FrdcError(
                 "usage/invalid-estimator-option",
                 "Unsupported weighting scheme ':$(v)'.";
                 exit_code = 2,
+                retryable = true,
                 field = "estimator_opts.weighting",
                 expected = join(string.(_MOMENT_WEIGHTING_SCHEMES), ", "),
                 got = string(v),
@@ -316,8 +329,8 @@ function build_estimator(name::AbstractString, opts::AbstractDict = Dict{String,
             MEM.AnalyticalGMM(; kws...)
         else
             best = _closest_candidate(key, _ESTIMATOR_CANONICAL_NAMES)
-            patch = best === nothing ? nothing : [Dict{String,Any}("op" => "replace", "path" => "/estimator", "value" => best)]
-            throw(FrdcError("usage/unknown-estimator", "Unknown structural estimator '$(name)'."; exit_code = 2, field = "estimator", expected = join(_ESTIMATOR_CANONICAL_NAMES, ", "), got = String(name), fix_hint = best === nothing ? "Specify a valid structural estimator." : "Did you mean '$(best)'?", suggested_patch = patch))
+            patch = best === nothing ? nothing : Dict{String,Any}[Dict{String,Any}("op" => "replace", "path" => "/params/estimator", "value" => best)]
+            throw(FrdcError("usage/unknown-estimator", "Unknown structural estimator '$(name)'."; exit_code = 2, retryable = true, field = "estimator", expected = join(_ESTIMATOR_CANONICAL_NAMES, ", "), got = String(name), fix_hint = best === nothing ? "Specify a valid structural estimator." : "Did you mean '$(best)'?", suggested_patch = patch))
         end
     catch ex
         ex isa FrdcError && rethrow()
@@ -345,8 +358,8 @@ function build_nonlinear_filter(name::AbstractString, opts::AbstractDict = Dict{
             MEM.TemperedParticleFilter(; _validate_and_coerce_opts(opts, (:n_particles, :r_star, :n_mh_steps, :c_init, :target_acc, :max_stages), "filter", (), (:n_particles, :n_mh_steps, :max_stages), ())...)
         else
             best = _closest_candidate(key, _NONLINEAR_FILTER_CANONICAL_NAMES)
-            patch = best === nothing ? nothing : [Dict{String,Any}("op" => "replace", "path" => "/filter", "value" => best)]
-            throw(FrdcError("usage/unknown-filter", "Unknown nonlinear DSGE filter '$(name)'."; exit_code = 2, field = "filter", expected = join(_NONLINEAR_FILTER_CANONICAL_NAMES, ", "), got = String(name), fix_hint = best === nothing ? "Specify a valid nonlinear filter (inversion, qkf, ckf, tpf)." : "Did you mean '$(best)'?", suggested_patch = patch))
+            patch = best === nothing ? nothing : Dict{String,Any}[Dict{String,Any}("op" => "replace", "path" => "/params/filter", "value" => best)]
+            throw(FrdcError("usage/unknown-filter", "Unknown nonlinear DSGE filter '$(name)'."; exit_code = 2, retryable = true, field = "filter", expected = join(_NONLINEAR_FILTER_CANONICAL_NAMES, ", "), got = String(name), fix_hint = best === nothing ? "Specify a valid nonlinear filter (inversion, qkf, ckf, tpf)." : "Did you mean '$(best)'?", suggested_patch = patch))
         end
     catch ex
         ex isa FrdcError && rethrow()

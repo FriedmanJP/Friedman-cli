@@ -64,10 +64,17 @@ function _se_unwrap_typed(res, expected_type, label::String)
 end
 
 function _se_resolve_observation(ref, ts_data, params::Dict{Symbol,Any}, ctx::ExecutionContext)
-    if ref === nothing || isempty(strip(String(ref)))
+    if ref === nothing
         return Symbol[Symbol(v) for v in ts_data.varnames]
+    elseif ref isa AbstractDict
+        return build_observation_from_json(_se_json_dict(ref, "observe"))
+    elseif ref isa AbstractVector
+        parts = Symbol[Symbol(strip(string(p))) for p in ref if !isempty(strip(string(p)))]
+        isempty(parts) && _se_err("usage/invalid-type", "Parameter '--observe' cannot be empty.", "observe")
+        return parts
     end
     s = strip(String(ref))
+    isempty(s) && return Symbol[Symbol(v) for v in ts_data.varnames]
     if startswith(s, "{")
         parsed = try
             _materialize_json(JSON3.read(s))
@@ -91,6 +98,9 @@ end
 
 function _se_resolve_priors(ref, ctx::ExecutionContext)
     ref === nothing && return nothing
+    if ref isa AbstractDict
+        return build_priors_from_json(_se_json_dict(ref, "priors"))
+    end
     s = strip(String(ref))
     isempty(s) && return nothing
     if startswith(s, "{") || startswith(s, "[")
@@ -564,8 +574,27 @@ function _handle_structural_predictive(params::Dict{Symbol,Any}, ctx::ExecutionC
     obj isa MEM.BayesianDSGE || _se_err("spec/wrong-handle-type", "Mode '$(mode)' requires a BayesianDSGE handle, got $(nameof(typeof(obj))).", "handle"; exit_code = 4, expected = "BayesianDSGE")
     if mode === :check
         data_mat = if params[:data] !== nothing && !isempty(strip(params[:data]))
-            M, _ = load_matrix_input(params[:data]; ctx = ctx)
-            M
+            cols_req = params[:cols]
+            if cols_req !== nothing && !isempty(cols_req)
+                M, _ = load_matrix_input(params[:data]; ctx = ctx, cols = cols_req)
+                M
+            else
+                M, vnames = load_matrix_input(params[:data]; ctx = ctx)
+                if !isempty(obj.observables)
+                    idxs = Int[]
+                    all_found = true
+                    for os in String[string(s) for s in obj.observables]
+                        pos = findfirst(==(os), vnames)
+                        if pos === nothing
+                            all_found = false
+                            break
+                        end
+                        push!(idxs, pos)
+                    end
+                    all_found && (M = Matrix{Float64}(M[:, idxs]))
+                end
+                M
+            end
         else
             nothing
         end
@@ -612,7 +641,7 @@ function _handle_structural_identification(params::Dict{Symbol,Any}, ctx::Execut
     pnames = if params[:param_names] !== nothing && !isempty(params[:param_names])
         Symbol[Symbol(strip(s)) for s in params[:param_names]]
     else
-        Symbol[p.name for p in econ_ref.ir.parameters if p.derived_expr === nothing]
+        collect_free_economy_param_names(econ_ref)
     end
     isempty(pnames) && _se_err("usage/missing-required", "Specify --param-names for identification_diagnostics.", "param_names")
     obs_syms = params[:observables] === nothing ? Symbol[] : Symbol[Symbol(strip(s)) for s in params[:observables]]
@@ -651,8 +680,8 @@ function register_structural_empirical_ops!()::Nothing
             _se_p(:economy, :handle; required = true, desc = "Economy, EstimationProblem, or RationalInattentionProblem handle."),
             _se_p(:data, :handle; desc = "Observed time-series data (.csv, .tsv, .json, .jld2, :example, or \$node)."),
             _se_p(:cols, :array_string; desc = "Optional ordered subset of data columns."),
-            _se_p(:observe, :handle; desc = "ObservationModel handle, JSON spec, .jl file, or comma-separated variable names."),
-            _se_p(:priors, :handle; desc = "PriorSpec/JointPrior handle, JSON spec, or .jl file."),
+            _se_p(:observe, :handle_or_json; desc = "ObservationModel handle, JSON spec, .jl file, or comma-separated variable names."),
+            _se_p(:priors, :handle_or_json; desc = "PriorSpec/JointPrior handle, JSON spec, or .jl file."),
             _se_p(:estimator, :symbol; default = :mle, choices = _SE_ESTIMATORS, desc = "Structural estimator family."),
             _se_p(:estimator_opts, :json; desc = "Optional JSON object of estimator constructor options."),
             _se_p(:filter, :symbol; default = :auto, choices = _SE_FILTERS, desc = "Likelihood filter for Bayesian DSGE estimation."),
@@ -693,8 +722,9 @@ function register_structural_empirical_ops!()::Nothing
         ParamSpec[
             _se_p(:handle, :handle; required = true, desc = "Economy (mode=prior) or BayesianDSGE (mode=posterior/check) handle."),
             _se_p(:mode, :symbol; default = :check, choices = _SE_PRED_MODES, desc = "Predictive mode (prior, posterior, check)."),
-            _se_p(:priors, :handle; desc = "PriorSpec handle or JSON prior specification (required for mode=prior)."),
+            _se_p(:priors, :handle_or_json; desc = "PriorSpec handle or JSON prior specification (required for mode=prior)."),
             _se_p(:data, :handle; desc = "Optional observed data override for mode=check."),
+            _se_p(:cols, :array_string; desc = "Optional ordered subset of data columns for mode=check."),
             _se_p(:n_draws, :int; default = 100, desc = "Number of predictive draws.", uk = :n_draws),
             _se_p(:periods, :int; default = 100, desc = "Simulation length (prior) or horizon h (posterior; 0 = in-sample)."),
             _se_p(:observables, :array_string; desc = "Optional observable variable names for prior predictive."),

@@ -573,7 +573,8 @@ end
         @test err_info isa Friedman.FrdcError
         @test err_info.code == "usage/invalid-info-type"
         @test err_info.exit_code == 2
-        @test err_info.suggested_patch !== nothing && !isempty(err_info.suggested_patch)
+        @test err_info.retryable === true
+        @test err_info.suggested_patch !== nothing && err_info.suggested_patch[1]["path"] == "/params/info/type" && err_info.suggested_patch[1]["value"] == "shannon"
 
         # Solver, estimator, and nonlinear filter builders enforce exact per-type kwarg contracts
         @test Friedman.build_solver("perturbation", Dict{String,Any}("order" => 1, "method" => "klein")) isa _DSL_MEM.Perturbation
@@ -599,8 +600,10 @@ end
             @test err_wu isa Friedman.FrdcError
             @test err_wu.code == "usage/invalid-estimator-option"
             @test err_wu.exit_code == 2
-            @test err_wu.suggested_patch !== nothing && err_wu.suggested_patch[1]["path"] == "/estimator_opts/burnin"
-            @test err_wu.suggested_patch[1]["value"] == 50
+            @test err_wu.retryable === true
+            @test err_wu.suggested_patch !== nothing && length(err_wu.suggested_patch) == 2
+            @test err_wu.suggested_patch[1] == Dict{String,Any}("op" => "remove", "path" => "/params/estimator_opts/n_warmup")
+            @test err_wu.suggested_patch[2] == Dict{String,Any}("op" => "add", "path" => "/params/estimator_opts/burnin", "value" => 50)
             assert_error_self_healing(err_wu; expected_exit = 2)
         end
 
@@ -611,8 +614,8 @@ end
             @test Friedman.build_estimator("irf_matching", Dict{String,Any}("weighting" => wscheme)).weighting === Symbol(wscheme)
         end
         err_wt = _catch_frdc_error(() -> Friedman.build_estimator("smm", Dict{String,Any}("weighting" => "bogus_wt")))
-        @test err_wt isa Friedman.FrdcError && err_wt.code == "usage/invalid-estimator-option" && err_wt.exit_code == 2
-        @test err_wt.suggested_patch !== nothing && err_wt.suggested_patch[1]["path"] == "/estimator_opts/weighting"
+        @test err_wt isa Friedman.FrdcError && err_wt.code == "usage/invalid-estimator-option" && err_wt.exit_code == 2 && err_wt.retryable === true
+        @test err_wt.suggested_patch !== nothing && err_wt.suggested_patch[1]["path"] == "/params/estimator_opts/weighting"
         assert_error_self_healing(err_wt; expected_exit = 2)
 
         @test Friedman.build_nonlinear_filter("inversion", Dict{String,Any}("tol" => 1e-9, "max_iter" => 40, "damping" => 0.8, "init_state" => "steady_state")) isa _DSL_MEM.InversionFilter
@@ -623,15 +626,18 @@ end
         @test Friedman.build_nonlinear_filter("tpf", Dict{String,Any}("n_particles" => 64, "r_star" => 2.0, "n_mh_steps" => 1, "max_stages" => 10)) isa _DSL_MEM.TemperedParticleFilter
         @test Friedman.build_nonlinear_filter("tempered_particle") isa _DSL_MEM.TemperedParticleFilter
         err_flt = _catch_frdc_error(() -> Friedman.build_nonlinear_filter("inversin"))
-        @test err_flt isa Friedman.FrdcError && err_flt.code == "usage/unknown-filter" && err_flt.exit_code == 2
-        @test err_flt.suggested_patch !== nothing && err_flt.suggested_patch[1]["path"] == "/filter" && err_flt.suggested_patch[1]["value"] == "inversion"
+        @test err_flt isa Friedman.FrdcError && err_flt.code == "usage/unknown-filter" && err_flt.exit_code == 2 && err_flt.retryable === true
+        @test err_flt.suggested_patch !== nothing && err_flt.suggested_patch[1]["path"] == "/params/filter" && err_flt.suggested_patch[1]["value"] == "inversion"
         assert_error_self_healing(err_flt; expected_exit = 2)
 
         err_smc = _catch_frdc_error(() -> Friedman.build_estimator("smc", Dict{String,Any}("n_particles" => 100)))
         @test err_smc isa Friedman.FrdcError
         @test err_smc.code == "usage/invalid-estimator-option"
         @test err_smc.exit_code == 2
-        @test err_smc.suggested_patch !== nothing && !isempty(err_smc.suggested_patch)
+        @test err_smc.retryable === true
+        @test err_smc.suggested_patch !== nothing && length(err_smc.suggested_patch) == 2
+        @test err_smc.suggested_patch[1] == Dict{String,Any}("op" => "remove", "path" => "/params/estimator_opts/n_particles")
+        @test err_smc.suggested_patch[2] == Dict{String,Any}("op" => "add", "path" => "/params/estimator_opts/n_smc", "value" => 100)
     end
 
     @testset "World-age stability across 10 distinct DSL evaluations (zero world-age churn)" begin
@@ -696,15 +702,19 @@ end
         @test err_unknown isa Friedman.FrdcError
         @test err_unknown.code == "usage/unknown-preset"
         @test err_unknown.exit_code == 2
+        @test err_unknown.retryable === true
         @test err_unknown.suggested_patch !== nothing && !isempty(err_unknown.suggested_patch)
-        @test err_unknown.suggested_patch[1]["value"] == "huggett"
+        @test err_unknown.suggested_patch[1]["path"] == "/params/name" && err_unknown.suggested_patch[1]["value"] == "huggett"
         assert_error_self_healing(err_unknown; expected_exit = 2)
 
         err_kw = _catch_frdc_error(() -> Friedman.build_preset("sims_2003"; overrides = Dict{String,Any}("capcity" => 0.5)))
         @test err_kw isa Friedman.FrdcError
         @test err_kw.code == "usage/invalid-preset-override"
         @test err_kw.exit_code == 2
-        @test err_kw.suggested_patch !== nothing && !isempty(err_kw.suggested_patch)
+        @test err_kw.retryable === true
+        @test err_kw.suggested_patch !== nothing && length(err_kw.suggested_patch) == 2
+        @test err_kw.suggested_patch[1] == Dict{String,Any}("op" => "remove", "path" => "/params/overrides/capcity")
+        @test err_kw.suggested_patch[2] == Dict{String,Any}("op" => "add", "path" => "/params/overrides/capacity", "value" => 0.5)
         assert_error_self_healing(err_kw; expected_exit = 2)
     end
 

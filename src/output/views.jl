@@ -100,15 +100,16 @@ end
 
 function _views_for_economy(obj)::Vector{_TableView}
     views = _TableView[]
-    ir = _safe_getprop(obj, :ir, obj)
+    ir = _eir_unwrap_ir(obj)
     blocks = _safe_getprop(obj, :blocks, ())
-    ename = string(_safe_getprop(obj, :name, _safe_getprop(ir, :name, nameof(typeof(obj)))))
+    ename = obj isa MEM.AbstractBlock ? string(MEM.block_name(obj)) :
+        string(_safe_getprop(obj, :name, _safe_getprop(ir, :name, nameof(typeof(obj)))))
     compiled_flag = _safe_getprop(obj, :compiled, nothing) !== nothing || (obj isa MEM.CompiledEconomy)
 
-    params_list = _safe_getprop(ir, :parameters, ())
-    vars_list = _safe_getprop(ir, :variables, ())
-    shocks_list = _safe_getprop(ir, :shocks, ())
-    eqs_list = _safe_getprop(ir, :equations, ())
+    params_list = collect_economy_parameters(obj)
+    vars_list = collect_economy_variables(obj)
+    shocks_list = collect_economy_shocks(obj)
+    eqs_list = collect_economy_equations(obj)
 
     push!(views, (
         name = "summary",
@@ -119,48 +120,45 @@ function _views_for_economy(obj)::Vector{_TableView}
                 string(nameof(typeof(obj))),
                 compiled_flag,
                 blocks isa Tuple || blocks isa AbstractVector ? length(blocks) : 0,
-                params_list isa AbstractVector || params_list isa Tuple ? length(params_list) : 0,
-                vars_list isa AbstractVector || vars_list isa Tuple ? length(vars_list) : 0,
-                shocks_list isa AbstractVector || shocks_list isa Tuple ? length(shocks_list) : 0,
-                eqs_list isa AbstractVector || eqs_list isa Tuple ? length(eqs_list) : 0,
+                length(params_list),
+                length(vars_list),
+                length(shocks_list),
+                length(eqs_list),
             ],
         ),
     ))
 
-    if (params_list isa AbstractVector || params_list isa Tuple) && !isempty(params_list)
-        p_names = String[string(_safe_getprop(p, :name, p)) for p in params_list]
-        p_vals = Any[_to_scalar_cell(_safe_getprop(p, :value, nothing)) for p in params_list]
-        p_derived = Bool[_safe_getprop(p, :derived_expr, nothing) !== nothing for p in params_list]
-        push!(views, (
-            name = "parameters",
-            columns = (name = p_names, value = p_vals, derived = p_derived),
-        ))
+    if !isempty(params_list)
+        p_names = String[string(p.name) for p in params_list]
+        p_vals = Any[_to_scalar_cell(p.value) for p in params_list]
+        p_derived = Bool[p.derived_expr !== nothing for p in params_list]
+        push!(views, (name = "parameters", columns = (name = p_names, value = p_vals, derived = p_derived)))
     end
 
-    if (vars_list isa AbstractVector || vars_list isa Tuple) && !isempty(vars_list)
-        v_names = String[string(_safe_getprop(v, :name, v)) for v in vars_list]
-        v_scale = String[string(_safe_getprop(v, :scale, :level)) for v in vars_list]
-        push!(views, (
-            name = "variables",
-            columns = (name = v_names, scale = v_scale),
-        ))
+    if !isempty(vars_list)
+        v_names = String[string(v.name) for v in vars_list]
+        v_scale = String[string(v.scale) for v in vars_list]
+        push!(views, (name = "variables", columns = (name = v_names, scale = v_scale)))
     end
 
-    if (shocks_list isa AbstractVector || shocks_list isa Tuple) && !isempty(shocks_list)
-        s_names = String[string(_safe_getprop(s, :name, s)) for s in shocks_list]
+    if !isempty(shocks_list)
+        push!(views, (name = "shocks", columns = (name = String[string(s.name) for s in shocks_list],)))
+    end
+
+    if !isempty(eqs_list)
         push!(views, (
-            name = "shocks",
-            columns = (name = s_names,),
+            name = "equations",
+            columns = (
+                label = String[string(eq.label) for eq in eqs_list],
+                equation = String[string(eq.lhs, " = ", eq.rhs) for eq in eqs_list],
+            ),
         ))
     end
 
     if (blocks isa Tuple || blocks isa AbstractVector) && !isempty(blocks)
         b_names = String[string(_safe_getprop(b, :name, _safe_getprop(_safe_getprop(b, :ir, nothing), :name, "block_$(i)"))) for (i, b) in enumerate(blocks)]
         b_types = String[string(nameof(typeof(b))) for b in blocks]
-        push!(views, (
-            name = "blocks",
-            columns = (block = b_names, type = b_types),
-        ))
+        push!(views, (name = "blocks", columns = (block = b_names, type = b_types)))
     end
 
     return views
@@ -727,7 +725,7 @@ function _all_tables_for(obj)::Vector{_TableView}
     end
 
     if obj isa MEM.Economy || obj isa MEM.CompiledEconomy || obj isa MEM.EconomyIR ||
-       obj isa MEM.BlockIR || obj isa MEM.AgentBlockIR
+       obj isa MEM.BlockIR || obj isa MEM.AgentBlockIR || obj isa MEM.AbstractBlock
         return _views_for_economy(obj)
     elseif obj isa MEM.AbstractSteadyState
         return _views_for_steady_state(obj)

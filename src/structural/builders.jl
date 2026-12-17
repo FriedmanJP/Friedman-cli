@@ -186,8 +186,20 @@ function build_info_structure(spec)::MEM.AbstractInformationStructure
             end
         else
             best = _closest_candidate(t, _INFO_TYPES)
-            patch = best === nothing ? nothing : [Dict{String,Any}("op" => "replace", "path" => "/info/type", "value" => best)]
-            throw(FrdcError("usage/invalid-info-type", "Unknown information structure type '$(raw_type)'."; exit_code = 2, field = "info.type", expected = join(_INFO_TYPES, ", "), got = string(raw_type), suggested_patch = patch))
+            patch = best === nothing ? nothing : Dict{String,Any}[Dict{String,Any}("op" => "replace", "path" => "/params/info/type", "value" => best)]
+            throw(FrdcError(
+                "usage/invalid-info-type",
+                "Unknown information structure type '$(raw_type)'.";
+                exit_code = 2,
+                retryable = true,
+                field = "info.type",
+                expected = join(_INFO_TYPES, ", "),
+                got = string(raw_type),
+                fix_hint = best === nothing ?
+                    "Valid information types: $(join(_INFO_TYPES, ", "))." :
+                    "Did you mean '$(best)'? Valid information types: $(join(_INFO_TYPES, ", ")).",
+                suggested_patch = patch,
+            ))
         end
     catch ex
         ex isa FrdcError && rethrow()

@@ -181,7 +181,7 @@ function map_exception(ex; op::Union{Nothing,AbstractString} = nothing)::FrdcErr
         resid = hasproperty(ex, :residual) ? getproperty(ex, :residual) : nothing
         tol = hasproperty(ex, :tol) ? getproperty(ex, :tol) : nothing
         patch = if max_it isa Integer && max_it > 0
-            [Dict{String,Any}("op" => "replace", "path" => "/max_iter", "value" => Int(max_it) * 2)]
+            [Dict{String,Any}("op" => "replace", "path" => "/params/max_iter", "value" => Int(max_it) * 2)]
         else
             nothing
         end

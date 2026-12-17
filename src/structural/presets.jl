@@ -449,7 +449,7 @@ function list_presets_table(; kind::Union{Nothing,AbstractString} = nothing)::Na
         throw(FrdcError(
             "usage/invalid-preset-kind",
             "Preset kind filter must be 'model' or 'block', got '$(kind)'.";
-            exit_code = 2, field = "kind", expected = "model, block", got = String(kind),
+            exit_code = 2, retryable = true, field = "kind", expected = "model, block", got = String(kind),
         ))
     end
 
@@ -497,11 +497,12 @@ function build_preset(
     if !haskey(_CATALOG_REGISTRY, sym)
         best = _closest_candidate(norm, _ALL_PRESET_NAMES)
         patch = best === nothing ? nothing :
-            [Dict{String,Any}("op" => "replace", "path" => "/name", "value" => best)]
+            Dict{String,Any}[Dict{String,Any}("op" => "replace", "path" => "/params/name", "value" => best)]
         throw(FrdcError(
             "usage/unknown-preset",
             "Unknown structural preset '$(name)'.";
             exit_code = 2,
+            retryable = true,
             field = "name",
             expected = join(string.(_ALL_PRESET_NAMES), ", "),
             got = String(name),
@@ -517,17 +518,27 @@ function build_preset(
     for (raw_k, raw_v) in overrides
         ksym = Symbol(strip(string(raw_k)))
         if !(ksym in valid_kws)
+            bad_key = string(raw_k)
             best_kw = _closest_candidate(string(ksym), valid_kws)
-            patch = best_kw === nothing ? nothing :
-                [Dict{String,Any}("op" => "replace", "path" => "/overrides/$(ksym)", "value" => best_kw)]
+            patch = if best_kw === nothing
+                Dict{String,Any}[Dict{String,Any}("op" => "remove", "path" => "/params/overrides/$(bad_key)")]
+            else
+                Dict{String,Any}[
+                    Dict{String,Any}("op" => "remove", "path" => "/params/overrides/$(bad_key)"),
+                    Dict{String,Any}("op" => "add", "path" => "/params/overrides/$(best_kw)", "value" => raw_v),
+                ]
+            end
             throw(FrdcError(
                 "usage/invalid-preset-override",
                 "Preset '$(sym)' does not accept keyword argument ':$(ksym)'.";
                 exit_code = 2,
+                retryable = true,
                 field = "overrides.$(ksym)",
                 expected = join(string.(valid_kws), ", "),
                 got = string(ksym),
-                fix_hint = "Valid overrides for '$(sym)': $(join(string.(valid_kws), ", ")).",
+                fix_hint = best_kw === nothing ?
+                    "Valid overrides for '$(sym)': $(join(string.(valid_kws), ", "))." :
+                    "Did you mean '$(best_kw)'? Valid overrides for '$(sym)': $(join(string.(valid_kws), ", ")).",
                 suggested_patch = patch,
             ))
         end
