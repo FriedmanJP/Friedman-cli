@@ -7,7 +7,7 @@
 [![codecov](https://codecov.io/gh/FriedmanJP/Friedman-cli/graph/badge.svg)](https://app.codecov.io/gh/FriedmanJP/Friedman-cli)
 [![License: GPL v3](https://img.shields.io/badge/License-GPLv3-blue.svg)](https://www.gnu.org/licenses/gpl-3.0)
 
-`frdc` **v2.0.0**: agent-first econometric & structural-macro CLI/MCP engine over [MacroEconometricModels.jl](https://github.com/FriedmanJP/MacroEconometricModels.jl) (`=2.1.3`, Julia `1.13+`) — **403 ops**, pure JLD2 v2 handles, FRDIPC v3 Overwatch pool.
+`frdc` **v2.0.1**: agent-first econometric & structural-macro CLI/MCP engine over [MacroEconometricModels.jl](https://github.com/FriedmanJP/MacroEconometricModels.jl) (`=2.1.3`, Julia `1.13+`) — **403 ops**, pure JLD2 v2 handles, FRDIPC v3 Overwatch pool.
 
 ## Install
 
@@ -60,7 +60,7 @@ frdc schema --op estimate.multivariate.var # Depth 2: Draft 2020-12 JSON Schema 
 | `0x0200` | `reporting` | `2` | Polymorphic tri-backend report (text/latex/html) & citations | [reporting](https://api.friedman.jp/MacroEconometricModels.jl/stable/api/reporting/) |
 | `0x0400` | `plotting` | `1` | Headless SVG/PNG/PDF/HTML plotting (--describe, --var-labels, --batch) | [plotting](https://api.friedman.jp/MacroEconometricModels.jl/stable/api/plotting/) |
 | `0x0800` | `control` | `18` | schema, run (DAG), sweep, job.*, serve (MCP), daemon.*, cache.* | — |
-| `0x0FFF` | **Total** | **403** | `385` domain + `18` control (`frdc` v2.0.0 / MEMs v2.1.3) | [docs](https://api.friedman.jp/MacroEconometricModels.jl/stable/) |
+| `0x0FFF` | **Total** | **403** | `385` domain + `18` control (`frdc` v2.0.1 / MEMs v2.1.3) | [docs](https://api.friedman.jp/MacroEconometricModels.jl/stable/) |
 <!-- END GENERATED: PILLAR_TABLE -->
 
 ## Single-Shot Parallel DAG (`frdc run`)

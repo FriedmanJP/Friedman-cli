@@ -1,6 +1,6 @@
-# Verified Agent Recipes (`frdc` v2.0.0)
+# Verified Agent Recipes (`frdc` v2.0.1)
 
-Copy-paste commands verified against live `Friedman` v2.0.0 (`MacroEconometricModels.jl` `=2.1.3`) across all 11 domain pillars and `control`.
+Copy-paste commands verified against live `Friedman` v2.0.1 (`MacroEconometricModels.jl` `=2.1.3`) across all 11 domain pillars and `control`.
 
 ## 1. Progressive Discovery (`control`)
 

@@ -1,4 +1,4 @@
-# Structural Macro, Mode A JSON & Mode B Zero-`eval` DSL (`frdc` v2.0.0)
+# Structural Macro, Mode A JSON & Mode B Zero-`eval` DSL (`frdc` v2.0.1)
 
 Reference for the `structural` pillar (`34` operations, `48` presets/blocks = `33` canonical models across `9` families + `7` shared `Presets` blocks + `8` modular SAM blocks).
 

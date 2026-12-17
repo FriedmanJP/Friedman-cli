@@ -1,7 +1,7 @@
 # Microsoft Store MSIX Submission Runbook
 
 This document covers packaging, local certification, and submission of the unsigned
-Store MSIX package for **Friedman-cli v2.0.0** (`frdc`) to Microsoft Partner Center.
+Store MSIX package for **Friedman-cli v2.0.1** (`frdc`) to Microsoft Partner Center.
 
 ## Partner Center Identity
 
@@ -107,15 +107,15 @@ Copy and paste the following text into Partner Center under **Submission options
      ```powershell
      julia +1.13 build_release.jl
      pwsh -File packaging/msix/pack_msix.ps1 `
-       -Version 2.0.0 `
-       -OutputPath build\frdc-v2.0.0-windows-x86_64-store.msix `
+       -Version 2.0.1 `
+       -OutputPath build\frdc-v2.0.1-windows-x86_64-store.msix `
        -Mode store
      ```
 
 2. **Pre-submission Windows App Certification Kit (`appcert.exe`) check (on Windows):**
    ```powershell
    & "C:\Program Files (x86)\Windows Kits\10\App Certification Kit\appcert.exe" `
-     test -appxpackagepath "build\frdc-v2.0.0-windows-x86_64-store.msix" `
+     test -appxpackagepath "build\frdc-v2.0.1-windows-x86_64-store.msix" `
      -reportoutputpath "appcert-report.xml"
    ```
    Confirm `OVERALL_RESULT="PASS"` in `appcert-report.xml`.

@@ -1585,7 +1585,7 @@ static void ipc_emit_job_accepted_envelope(const frdc_ipc_frame_t *reply) {
         yyjson_mut_obj_add_strcpy(doc, root, "op", op_s);
 
         yyjson_mut_val *meta = yyjson_mut_obj(doc);
-        yyjson_mut_obj_add_str(doc, meta, "cli_version", "2.0.0");
+        yyjson_mut_obj_add_str(doc, meta, "cli_version", "2.0.1");
         yyjson_mut_obj_add_str(doc, meta, "detail", "full");
         yyjson_mut_obj_add_real(doc, meta, "elapsed_ms", 0.0);
         yyjson_mut_obj_add_str(doc, meta, "julia_version", "1.13");

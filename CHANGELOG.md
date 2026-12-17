@@ -2,6 +2,15 @@
 
 All notable changes to Friedman-cli (`frdc`) are documented in this file.
 
+## [2.0.1] - 2026-12-17
+
+Hardening, security, and agent-contract release (`MacroEconometricModels = "=2.1.3"`, Julia `1.13+`).
+
+- **Daemon CWD & `--params @<file>` Security (#391)**: Decoupled Overwatch/workers from transient boot dirs (POSIX `chdir("/")`, Win32 `lpCurrentDirectory`, lazy `_safe_pwd()`), upgraded worker/daemon fallbacks to Envelope v2, confined `--params @<file>` under `FRDC_DATA_ROOT` + `ctx.cwd`, and scrubbed raw file lines from JSON parse errors.
+- **Economy IR, RFC 6902 & `predictive --cols` (#392)**: Added `src/structural/economy_ir_helpers.jl` fixing `handle.show --view parameters` and `summary` across all 48 presets/DSL models; standardized structural option traps/typos to two-op `remove`+`add` `/params/...` patches (`retryable=true`); added `--cols`/auto-subset to `structural.predictive --mode check` and `:handle_or_json` for inline dict `priors`/`observe`.
+- **DAG Cap, `stderr` & `daemon.status` (#393)**: Enforced the 500-node DAG cap on CLI `run`/MCP `run_dag`; propagated `stderr`/`@warn` out of `with_compute_dedup`/DAG/`sweep`; upgraded `daemon.status` to `summary`/`workers`/`queues`/`scheduler` tables; skipped `FRDCACHE v3` load on `--version`/`daemon.*`/`job.*` (`< 1 ms`).
+- **Docs, Skill, `PRIVACY.md`, 23-Task Eval & Release Smoke (#394)**: Added `PRIVACY.md`, synced docs/skill/MCP drifts, expanded `docs/eval/` to 23 tasks, wired `tools/smoke_release_e2e.py` into `release.yml`, upgraded CI to Node 24, and moved Codecov externally.
+
 ## [2.0.0] - 2026-12-15
 
 Clean-slate agent-first econometric and structural-macro runtime targeting `MacroEconometricModels = "=2.1.3"` and Julia `1.13+`, including MEMs v2.1.2 symbolic Auto-NSSS `CompiledSSPlan` cache sharing and v2.1.3 empirical correctness & keyword parity.

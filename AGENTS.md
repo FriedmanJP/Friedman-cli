@@ -1,6 +1,6 @@
 # AGENTS.md — Friedman-cli (`frdc`)
 
-Dual agent contract: **Part 1** operates `frdc` v2.0.0 (`MacroEconometricModels.jl` `=2.1.3`); **Part 2** develops this repo.
+Dual agent contract: **Part 1** operates `frdc` v2.0.1 (`MacroEconometricModels.jl` `=2.1.3`); **Part 2** develops this repo.
 
 ## Part 1 — Operating `frdc` as an Agent
 

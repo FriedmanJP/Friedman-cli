@@ -1,12 +1,12 @@
 ---
 name: friedman-cli
-description: "Operate Friedman-cli (frdc v2.0.0) over MacroEconometricModels.jl v2.1.3 for econometrics, time-series, VAR/BVAR/SVAR/LP/IRF/FEVD/HD, cross-section/IV/panel/DiD, unit-root/cointegration, input-output/Baqaee-Farhi, structural DSGE/HANK/OLG/sovereign/RI/SAM models, JSON DAGs, homotopy sweeps, async jobs, headless plots, reports, and MCP."
+description: "Operate Friedman-cli (frdc v2.0.1) over MacroEconometricModels.jl v2.1.3 for econometrics, time-series, VAR/BVAR/SVAR/LP/IRF/FEVD/HD, cross-section/IV/panel/DiD, unit-root/cointegration, input-output/Baqaee-Farhi, structural DSGE/HANK/OLG/sovereign/RI/SAM models, JSON DAGs, homotopy sweeps, async jobs, headless plots, reports, and MCP."
 license: GPL-3.0-only
 ---
 
 # Friedman-cli (`frdc`) Agent Skill
 
-Drive `frdc` **v2.0.0** (`MacroEconometricModels.jl` `=2.1.3`) reliably on shot 1 via Envelope v2 JSON, `< 10 ms` C99 CLI / `< 1 ms` MCP discovery, and RFC 6902 self-healing.
+Drive `frdc` **v2.0.1** (`MacroEconometricModels.jl` `=2.1.3`) reliably on shot 1 via Envelope v2 JSON, `< 10 ms` C99 CLI / `< 1 ms` MCP discovery, and RFC 6902 self-healing.
 
 ## 1. Invocation Grammar & Handle Rules
 
@@ -36,7 +36,7 @@ Drive `frdc` **v2.0.0** (`MacroEconometricModels.jl` `=2.1.3`) reliably on shot 
 | `0x0200` | `reporting` | `2` | Polymorphic tri-backend report (text/latex/html) & citations | [reporting](https://api.friedman.jp/MacroEconometricModels.jl/stable/api/reporting/) |
 | `0x0400` | `plotting` | `1` | Headless SVG/PNG/PDF/HTML plotting (--describe, --var-labels, --batch) | [plotting](https://api.friedman.jp/MacroEconometricModels.jl/stable/api/plotting/) |
 | `0x0800` | `control` | `18` | schema, run (DAG), sweep, job.*, serve (MCP), daemon.*, cache.* | — |
-| `0x0FFF` | **Total** | **403** | `385` domain + `18` control (`frdc` v2.0.0 / MEMs v2.1.3) | [docs](https://api.friedman.jp/MacroEconometricModels.jl/stable/) |
+| `0x0FFF` | **Total** | **403** | `385` domain + `18` control (`frdc` v2.0.1 / MEMs v2.1.3) | [docs](https://api.friedman.jp/MacroEconometricModels.jl/stable/) |
 <!-- END GENERATED: PILLAR_TABLE -->
 
 ## 3. Execution Mode Decision Tree

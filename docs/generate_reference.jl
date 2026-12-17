@@ -59,7 +59,7 @@ const _GEN_ENV_META = Dict{String,Tuple{String,String,String}}(
     "FRDC_SOCKET" => ("Runtime", "OS runtime dir", "Override Unix socket or Windows Named Pipe endpoint for Overwatch/daemon IPC"),
     "FRDC_STATE_DIR" => ("Overwatch", "OS state dir", "Override directory for Overwatch async job NDJSON WAL and result JSONs"),
     "FRDC_THREADS" => ("Runtime", "auto (<=4/8)", "Override default Julia threads per worker (Overwatch and standalone driver)"),
-    "FRDC_VERSION" => ("Install", "latest release", "Pin release version downloaded by Windows install.ps1 (e.g. 2.0.0)"),
+    "FRDC_VERSION" => ("Install", "latest release", "Pin release version downloaded by Windows install.ps1 (e.g. 2.0.1)"),
     "FRDC_WORKERS" => ("Overwatch", "auto (1..16)", "Fixed Overwatch worker count override (clamped to 1..16)"),
     "FRDC_WORKER_MEM_BUDGET_MB" => ("Overwatch", "auto-derived", "Per-worker RAM budget in MiB governing guardrails and distributed burst gate"),
     "FRDC_WORKER_PIPE" => ("Internal", "broker-set", "Internal IPC pipe/socket path passed from Overwatch to frdc __worker"),

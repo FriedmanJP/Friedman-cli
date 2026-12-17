@@ -1,6 +1,6 @@
 # Data Licenses & Provenance
 
-`Friedman-cli` (`frdc`) v2.0.0 and `MacroEconometricModels.jl` v2.1.3 are licensed under the **GNU General Public License v3.0 (`GPL-3.0-only`)** (see [LICENSE](LICENSE)). The 13 bundled example datasets accessible via `frdc data example --dataset <name>` (staged under `share/mems/data/` alongside `critical_values.toml` and the expanded `references.toml` bibliographic table, and resolved via `MEMS_DATA_DIR` in standalone bundles) are distributed as **mere aggregation** alongside the software under their respective public-domain statuses or data licenses, independently of the `GPL-3.0-only` software license.
+`Friedman-cli` (`frdc`) v2.0.1 and `MacroEconometricModels.jl` v2.1.3 are licensed under the **GNU General Public License v3.0 (`GPL-3.0-only`)** (see [LICENSE](LICENSE)). The 13 bundled example datasets accessible via `frdc data example --dataset <name>` (staged under `share/mems/data/` alongside `critical_values.toml` and the expanded `references.toml` bibliographic table, and resolved via `MEMS_DATA_DIR` in standalone bundles) are distributed as **mere aggregation** alongside the software under their respective public-domain statuses or data licenses, independently of the `GPL-3.0-only` software license.
 
 ---
 

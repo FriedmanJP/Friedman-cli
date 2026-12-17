@@ -1,6 +1,6 @@
 # Third-Party Licenses & Vendored Assets
 
-`Friedman-cli` (`frdc`) v2.0.0 is licensed under the **GNU General Public License v3.0 (`GPL-3.0-only`)** (see [LICENSE](LICENSE)).
+`Friedman-cli` (`frdc`) v2.0.1 is licensed under the **GNU General Public License v3.0 (`GPL-3.0-only`)** (see [LICENSE](LICENSE)).
 
 For the 13 bundled example datasets redistributed via `MacroEconometricModels.jl` v2.1.3 as mere aggregation (staged alongside `critical_values.toml` and the expanded `references.toml` bibliographic database under `share/mems/data/`), see [DATA_LICENSES.md](DATA_LICENSES.md). For GPL-3.0 §6 and MPL-2.0 §3.2(b) Corresponding Source instructions, see [SOURCE_OFFER.txt](SOURCE_OFFER.txt).
 

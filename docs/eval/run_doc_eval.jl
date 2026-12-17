@@ -643,7 +643,7 @@ function _run_c99_mode(c99_bin::String)::Nothing
             _try_json(s) = try _materialize(JSON3.read(s)) catch; nothing end
             baseline_ran += 1
             rc, out, err = _run_c99_exec(bin_abs, ["--version"], workdir, env_dict)
-            (rc != 0 || (!occursin("2.0.0", out) && !occursin("cli_version", out))) &&
+            (rc != 0 || (!occursin("2.0.1", out) && !occursin("cli_version", out))) &&
                 push!(failures, EvalFailure("c99-base", "--version", "rc=$(rc) out=$(first(out, 160)) err=$(first(err, 120))"))
             baseline_ran += 1
             rc, out, err = _run_c99_exec(bin_abs, ["schema"], workdir, env_dict)

@@ -21,7 +21,7 @@ using Tables
 
 const MEM = MacroEconometricModels
 const FRDC_VERSION = let v = pkgversion(@__MODULE__)
-    v === nothing ? "2.0.0" : string(v)
+    v === nothing ? "2.0.1" : string(v)
 end
 const MEMS_VERSION = let v = pkgversion(MacroEconometricModels)
     v === nothing ? "2.1.3" : string(v)

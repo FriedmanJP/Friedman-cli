@@ -350,7 +350,7 @@ int frdc_pack_load(const char *path, frdc_pack_t *out) {
     yyjson_val *v_skill = yyjson_obj_get(root, "skill_bundle");
     yyjson_val *v_inst = yyjson_obj_get(root, "mcp_instructions");
 
-    out->cli_version = (v_cli && yyjson_is_str(v_cli)) ? yyjson_get_str(v_cli) : "2.0.0";
+    out->cli_version = (v_cli && yyjson_is_str(v_cli)) ? yyjson_get_str(v_cli) : "2.0.1";
     out->mems_version = (v_mems && yyjson_is_str(v_mems)) ? yyjson_get_str(v_mems) : "2.1.3";
     out->julia_version = (v_jl && yyjson_is_str(v_jl)) ? yyjson_get_str(v_jl) : "1.13";
     out->mcp_protocol_version =
@@ -1156,7 +1156,7 @@ static yyjson_mut_val *build_envelope_meta(
     const frdc_pack_t *pack,
     double elapsed_ms)
 {
-    const char *cli_v = (pack && pack->cli_version) ? pack->cli_version : "2.0.0";
+    const char *cli_v = (pack && pack->cli_version) ? pack->cli_version : "2.0.1";
     const char *mems_v = (pack && pack->mems_version) ? pack->mems_version : "2.1.3";
     const char *jl_v = (pack && pack->julia_version) ? pack->julia_version : "1.13";
     if (elapsed_ms < 0.0) elapsed_ms = 0.0;
@@ -1269,7 +1269,7 @@ void frdc_emit_error_envelope(
 }
 
 static void emit_version_envelope(const frdc_pack_t *pack, int text_mode, double elapsed_ms) {
-    const char *cli_v = (pack && pack->cli_version) ? pack->cli_version : "2.0.0";
+    const char *cli_v = (pack && pack->cli_version) ? pack->cli_version : "2.0.1";
     const char *mems_v = (pack && pack->mems_version) ? pack->mems_version : "2.1.3";
     const char *jl_v = (pack && pack->julia_version) ? pack->julia_version : "1.13";
 

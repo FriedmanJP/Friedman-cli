@@ -1,4 +1,4 @@
-# Friedman-cli (frdc) v2.0.0 standalone installer for Windows (x86_64, zero Julia required)
+# Friedman-cli (frdc) v2.0.1 standalone installer for Windows (x86_64, zero Julia required)
 # Tip: For a Microsoft-signed, auto-updated Windows install, use Microsoft Store:
 #   winget install 9NBBQSNP6W44 --source msstore
 #
@@ -6,7 +6,7 @@
 #   irm https://raw.githubusercontent.com/FriedmanJP/Friedman-cli/master/install.ps1 | iex
 #
 # Specific version (set env var before piping):
-#   $env:FRDC_VERSION = "2.0.0"; irm https://raw.githubusercontent.com/FriedmanJP/Friedman-cli/master/install.ps1 | iex
+#   $env:FRDC_VERSION = "2.0.1"; irm https://raw.githubusercontent.com/FriedmanJP/Friedman-cli/master/install.ps1 | iex
 
 $ErrorActionPreference = "Stop"
 
@@ -23,7 +23,7 @@ if (-not $Version) {
         $Version = $Release.tag_name -replace '^v', ''
     } catch {
         Write-Host "Error: Failed to fetch latest release from GitHub API." -ForegroundColor Red
-        Write-Host 'You may be rate-limited. Try setting $env:FRDC_VERSION = "2.0.0" before running.' -ForegroundColor Yellow
+        Write-Host 'You may be rate-limited. Try setting $env:FRDC_VERSION = "2.0.1" before running.' -ForegroundColor Yellow
         exit 1
     }
 }

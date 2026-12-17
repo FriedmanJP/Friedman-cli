@@ -1,4 +1,4 @@
-# Error Recovery, RFC 6902 Patches & Spill Protocol (`frdc` v2.0.0)
+# Error Recovery, RFC 6902 Patches & Spill Protocol (`frdc` v2.0.1)
 
 Deterministic error handling contract for Envelope v2 (`schema/envelope-v2.json`), exit codes, MCP auto-spill, and silent `sweep` failures.
 

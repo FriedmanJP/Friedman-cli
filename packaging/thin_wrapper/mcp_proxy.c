@@ -1974,7 +1974,7 @@ static void mcp_dispatch_json_line(mcp_state_t *st, const char *line, size_t lin
             yyjson_mut_obj_add_str(rdoc, info, "name", "friedman-cli");
             yyjson_mut_obj_add_str(
                 rdoc, info, "version",
-                st->pack->cli_version ? st->pack->cli_version : "2.0.0");
+                st->pack->cli_version ? st->pack->cli_version : "2.0.1");
             yyjson_mut_obj_add_val(rdoc, res, "serverInfo", info);
 
             if (st->pack->mcp_instructions && st->pack->mcp_instructions[0] != '\0') {

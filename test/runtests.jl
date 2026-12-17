@@ -4,7 +4,7 @@
 # This file is part of Friedman-cli.
 # Licensed under GPL-3.0-only. See LICENSE for details.
 
-# ParallelTestRunner.jl test entry point for Friedman-cli v2.0.0.
+# ParallelTestRunner.jl test entry point for Friedman-cli v2.0.1.
 #
 # Usage:
 #   julia --project=. -e 'using Pkg; Pkg.test(; test_args=["--lint"])'
