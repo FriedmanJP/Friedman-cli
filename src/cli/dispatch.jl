@@ -46,16 +46,16 @@ function _build_effective_ctx(
             unsafe_allow_heavy = globals.unsafe_allow_heavy,
         )
     end
-    eff_format = globals.format != :json ? globals.format : base_ctx.format
-    eff_layout = globals.table_layout != :columnar ? globals.table_layout : base_ctx.table_layout
-    eff_detail = globals.detail != :full ? globals.detail : base_ctx.detail
-    eff_prec = globals.precision !== nothing ? globals.precision : base_ctx.wire_precision
-    eff_seed = globals.seed != UInt64(42) ? globals.seed : base_ctx.seed
-    eff_rng = eff_seed != base_ctx.seed ? Random.Xoshiro(eff_seed) : base_ctx.rng
-    eff_log = globals.log_level != Logging.Warn ? globals.log_level : base_ctx.log_level
+    eff_format = (:format in globals.seen || globals.format != :json) ? globals.format : base_ctx.format
+    eff_layout = (:table_layout in globals.seen || globals.table_layout != :columnar) ? globals.table_layout : base_ctx.table_layout
+    eff_detail = (:detail in globals.seen || globals.detail != :full) ? globals.detail : base_ctx.detail
+    eff_prec = (:precision in globals.seen || globals.precision !== nothing) ? globals.precision : base_ctx.wire_precision
+    eff_seed = (:seed in globals.seen || globals.seed != UInt64(42)) ? globals.seed : base_ctx.seed
+    eff_rng = (:seed in globals.seen || eff_seed != base_ctx.seed) ? Random.Xoshiro(eff_seed) : base_ctx.rng
+    eff_log = (:log_level in globals.seen || globals.log_level != Logging.Warn) ? globals.log_level : base_ctx.log_level
     eff_agent = globals.agent_id !== nothing ? globals.agent_id : base_ctx.agent_id
-    eff_mob = globals.max_output_bytes !== nothing ? globals.max_output_bytes : base_ctx.max_output_bytes
-    eff_unsafe = globals.unsafe_allow_heavy || base_ctx.unsafe_allow_heavy
+    eff_mob = (:max_output_bytes in globals.seen || globals.max_output_bytes !== nothing) ? globals.max_output_bytes : base_ctx.max_output_bytes
+    eff_unsafe = (:unsafe_allow_heavy in globals.seen) ? globals.unsafe_allow_heavy : (globals.unsafe_allow_heavy || base_ctx.unsafe_allow_heavy)
     return ExecutionContext(
         base_ctx.request_id,
         base_ctx.stdout_io,
@@ -129,6 +129,9 @@ const _NON_COMPUTE_SLOT_OPS = (
     "serve",
 )
 
+const _OK_ENV_ACCEPTS_CONF =
+    :conf_level in Base.kwarg_decl(which(ok_envelope, Tuple{String,Any,ExecutionContext}))
+
 """
     execute_op(op_id::AbstractString, raw_params::AbstractDict, ctx::ExecutionContext; ...) -> Envelope
 
@@ -155,10 +158,14 @@ function execute_op(
     try
         spec = get_op(op_str)
         if spec === nothing
-            matches = search_ops(op_str; pillar_mask = ctx.pillar_mask, limit = 5)
-            hint = isempty(matches) ?
+            toks = String[String(t) for t in split(op_str, ".") if !isempty(t)]
+            top_op, suggs = _suggest_unknown_op(op_str, toks; pillar_mask = ctx.pillar_mask)
+            hint = isempty(suggs) ?
                 "Run 'frdc schema' to list available operations." :
-                "Did you mean: " * join(String[m["op"] for m in matches], ", ") * "?"
+                "Did you mean: " * join(suggs, ", ") * "?"
+            patch = top_op === nothing ? nothing : Dict{String,Any}[
+                Dict{String,Any}("op" => "replace", "path" => "/op", "value" => top_op),
+            ]
             throw(FrdcError(
                 "usage/unknown-op",
                 "Unknown operation '$(op_str)'.";
@@ -167,6 +174,7 @@ function execute_op(
                 field = "op",
                 got = op_str,
                 fix_hint = hint,
+                suggested_patch = patch,
             ))
         end
         if !pillar_enabled(spec.pillar, ctx.pillar_mask)
@@ -240,12 +248,16 @@ function execute_op(
             push!(artifacts, part)
         end
 
+        req_conf = get(params, :conf_level, nothing)
+        req_conf_f = (req_conf isa Real && !(req_conf isa Bool)) ? Float64(req_conf) : nothing
+
         if ctx.format in (:text, :latex, :html)
             fmt_key = string(ctx.format)
             if !haskey(reports, fmt_key) && hasmethod(MEM.report, Tuple{IO,typeof(obj)})
                 rep_text, rep_warns = render_report(
                     obj;
                     backend = ctx.format,
+                    conf_level = req_conf_f,
                     max_rows = max_rows,
                 )
                 reports[fmt_key] = rep_text
@@ -253,21 +265,40 @@ function execute_op(
             end
         end
 
-        env = ok_envelope(
-            op_str,
-            obj,
-            ctx;
-            reports = reports,
-            artifacts = artifacts,
-            warnings = warnings,
-            view = view,
-            select = select,
-            horizons = horizons,
-            shocks = shocks,
-            vars = vars,
-            max_rows = max_rows,
-            repro_manifest = repro_manifest,
-        )
+        env = if _OK_ENV_ACCEPTS_CONF
+            ok_envelope(
+                op_str,
+                obj,
+                ctx;
+                reports = reports,
+                artifacts = artifacts,
+                warnings = warnings,
+                view = view,
+                select = select,
+                horizons = horizons,
+                shocks = shocks,
+                vars = vars,
+                max_rows = max_rows,
+                repro_manifest = repro_manifest,
+                conf_level = req_conf_f,
+            )
+        else
+            ok_envelope(
+                op_str,
+                obj,
+                ctx;
+                reports = reports,
+                artifacts = artifacts,
+                warnings = warnings,
+                view = view,
+                select = select,
+                horizons = horizons,
+                shocks = shocks,
+                vars = vars,
+                max_rows = max_rows,
+                repro_manifest = repro_manifest,
+            )
+        end
         return apply_output_budget_spill(env, ctx; obj = obj)
     catch ex
         err = map_exception(ex; op = op_str)
@@ -421,20 +452,22 @@ function dispatch(
         if parsed.op_id == "serve"
             spec = parsed.op
             params = coerce_and_validate_params(spec, raw_params)
-            eff_mask = eff_ctx.pillar_mask & parse_pillar_mask(String(params[:pillars]))
-            in_stream = stdin_io !== nothing ? stdin_io : (ctx === nothing ? Base.stdin : IOBuffer())
-            out_stream = (ctx === nothing && (stdin_io === nothing || stdin_io === Base.stdin)) ? Base.stdout : eff_ctx.stdout_io
-            with_execution_context(eff_ctx) do
-                serve_mcp(
-                    in_stream,
-                    out_stream;
-                    mode = params[:mode],
-                    pillar_mask = eff_mask,
-                    ops_filter = params[:ops],
-                )
+            if params[:mcp] !== false
+                eff_mask = eff_ctx.pillar_mask & parse_pillar_mask(String(params[:pillars]); pointer_path = "/params/pillars")
+                in_stream = stdin_io !== nothing ? stdin_io : (ctx === nothing ? Base.stdin : IOBuffer())
+                out_stream = (ctx === nothing && (stdin_io === nothing || stdin_io === Base.stdin)) ? Base.stdout : eff_ctx.stdout_io
+                with_execution_context(eff_ctx) do
+                    serve_mcp(
+                        in_stream,
+                        out_stream;
+                        mode = params[:mode],
+                        pillar_mask = eff_mask,
+                        ops_filter = params[:ops],
+                    )
+                end
+                rendered = out_stream isa IOBuffer ? String(take!(out_stream)) : ""
+                return (0, rendered)
             end
-            rendered = out_stream isa IOBuffer ? String(take!(out_stream)) : ""
-            return (0, rendered)
         end
 
         if parsed.op_id == "schema" &&

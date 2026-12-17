@@ -4,160 +4,6 @@
 # This file is part of Friedman-cli.
 # Licensed under GPL-3.0-only. See LICENSE for details.
 
-const _GLOBAL_VALUE_FLAGS = (
-    "--format", "--table-layout", "--detail", "--select", "--horizons",
-    "--shocks", "--vars", "--max-rows", "--precision", "--seed",
-    "--save", "--save-plot", "--plot-theme", "--log-level", "--view",
-    "--params", "--max-output-bytes", "--agent-id",
-    "--wait-ms", "--budget-wall-ms", "--budget-ram-mb",
-)
-
-const _GLOBAL_BOOL_FLAGS = ("--no-daemon", "--unsafe-allow-heavy", "--async", "--async-fallback")
-const _META_FLAGS = ("--version", "--help", "--warranty", "--conditions")
-
-function _meta_flag_sym(flag::String)::Union{Nothing,Symbol}
-    flag == "--version" && return :version
-    flag == "--help" && return :help
-    flag == "--warranty" && return :warranty
-    flag == "--conditions" && return :conditions
-    return nothing
-end
-
-function _is_negative_number(tok::AbstractString)::Bool
-    s = String(tok)
-    length(s) >= 2 || return false
-    s[1] == '-' || return false
-    c2 = s[2]
-    if isdigit(c2) || (c2 == '.' && length(s) >= 3 && isdigit(s[3]))
-        return tryparse(Float64, s) !== nothing
-    end
-    return false
-end
-
-function _is_short_flag(tok::AbstractString)::Bool
-    return startswith(tok, "-") && !startswith(tok, "--") && length(tok) >= 2 && !_is_negative_number(tok)
-end
-
-function _reject_short_flag(tok::AbstractString)
-    throw(FrdcError(
-        "usage/short-flag-unsupported",
-        "Single-letter short flag '$(tok)' is unsupported. Use canonical --kebab-case long flags.";
-        exit_code = 2,
-        retryable = true,
-        field = String(tok),
-        expected = "--<kebab-case-flag>",
-        got = String(tok),
-        fix_hint = "Use canonical --kebab-case long flags (run 'frdc schema' to inspect valid flags).",
-    ))
-end
-
-function _split_flag_token(tok::AbstractString)::Tuple{String,Union{Nothing,String}}
-    idx = findfirst('=', tok)
-    if idx === nothing
-        return (String(tok), nothing)
-    end
-    return (String(tok[1:prevind(tok, idx)]), String(tok[nextind(tok, idx):end]))
-end
-
-function _parse_bool_str(flag::AbstractString, raw::AbstractString)::Bool
-    low = lowercase(strip(String(raw)))
-    low in ("true", "1", "yes") && return true
-    low in ("false", "0", "no") && return false
-    throw(FrdcError(
-        "usage/invalid-type",
-        "Invalid boolean value '$(raw)' for '$(flag)'.";
-        exit_code = 2,
-        retryable = true,
-        field = String(flag),
-        expected = "true or false",
-        got = String(raw),
-        fix_hint = "Pass true or false for $(flag).",
-    ))
-end
-
-function _parse_log_level(raw::AbstractString)::Logging.LogLevel
-    low = lowercase(strip(String(raw)))
-    low == "debug" && return Logging.Debug
-    low == "info" && return Logging.Info
-    (low == "warn" || low == "warning") && return Logging.Warn
-    low == "error" && return Logging.Error
-    throw(FrdcError(
-        "usage/invalid-choice",
-        "Invalid log level '$(raw)'.";
-        exit_code = 2,
-        retryable = true,
-        field = "log_level",
-        expected = "debug, info, warn, error",
-        got = String(raw),
-        fix_hint = "Use one of: debug, info, warn, error.",
-    ))
-end
-
-function _parse_csv_strings(raw::AbstractString)::Vector{String}
-    s = strip(String(raw))
-    isempty(s) && return String[]
-    return String[strip(String(p)) for p in split(s, ",") if !isempty(strip(p))]
-end
-
-function _parse_horizons_arg(raw::AbstractString)::Vector{Int}
-    s = strip(String(raw))
-    isempty(s) && return Int[]
-    out = Int[]
-    for part in split(s, ",")
-        tok = strip(String(part))
-        isempty(tok) && continue
-        vals = _parse_int_range_or_value(tok)
-        if isempty(vals)
-            throw(FrdcError(
-                "usage/invalid-type",
-                "Invalid horizon entry '$(tok)' in '--horizons $(raw)'.";
-                exit_code = 2,
-                retryable = true,
-                field = "horizons",
-                expected = "comma-separated integers or start:step:stop ranges",
-                got = tok,
-                fix_hint = "Example: --horizons 0,1,4,8 or --horizons 0:4:20.",
-            ))
-        end
-        append!(out, vals)
-    end
-    return out
-end
-
-function _consume_flag_value(
-    args::Vector{String},
-    idx::Int,
-    flag::String,
-    inline_val::Union{Nothing,String},
-)::Tuple{String,Int}
-    if inline_val !== nothing
-        return (inline_val, idx + 1)
-    end
-    if idx + 1 > length(args)
-        throw(FrdcError(
-            "usage/missing-value",
-            "Flag '$(flag)' requires a value.";
-            exit_code = 2,
-            retryable = true,
-            field = flag,
-            fix_hint = "Provide a value after $(flag), e.g. $(flag) <value>.",
-        ))
-    end
-    nxt = args[idx + 1]
-    if startswith(nxt, "--")
-        throw(FrdcError(
-            "usage/missing-value",
-            "Flag '$(flag)' requires a value, but got next flag '$(nxt)'.";
-            exit_code = 2,
-            retryable = true,
-            field = flag,
-            got = nxt,
-            fix_hint = "Provide a value after $(flag).",
-        ))
-    end
-    return (nxt, idx + 2)
-end
-
 function _sanitize_json_parse_error(ex)::String
     msg = ex isa ArgumentError ? String(ex.msg) : sprint(showerror, ex)
     first_line = strip(first(split(msg, '\n')))
@@ -212,78 +58,17 @@ function _merge_json_params(cli_params::Dict{String,Any}, params_raw::AbstractSt
         canon_jk = replace(jk, "-" => "_")
         if canon_jk in cli_norm
             cli_flag_name = "--" * replace(canon_jk, "_" => "-")
+            esc_jk = json_pointer_escape(jk)
             throw(FrdcError(
                 "usage/conflicting-options",
                 "Parameter '$(canon_jk)' was provided in both --params and CLI flag '$(cli_flag_name)'.";
                 exit_code = 2, retryable = true, field = canon_jk,
                 fix_hint = "Pass '$(canon_jk)' either inside --params OR via '$(cli_flag_name)', not both.",
-                suggested_patch = Dict{String,Any}[Dict{String,Any}("op" => "remove", "path" => "/params/$(jk)")],
+                suggested_patch = Dict{String,Any}[Dict{String,Any}("op" => "remove", "path" => "/params/$(esc_jk)")],
             ))
         end
     end
     return merge(json_dict, cli_params)
-end
-
-mutable struct _GlobalBuilder
-    format::Symbol
-    table_layout::Symbol
-    detail::Symbol
-    select::Union{Nothing,Vector{String}}
-    horizons::Union{Nothing,Vector{Int}}
-    shocks::Union{Nothing,Vector{String}}
-    vars::Union{Nothing,Vector{String}}
-    max_rows::Union{Nothing,Int}
-    precision::Union{Nothing,Int}
-    seed::UInt64
-    save::Union{Nothing,String}
-    save_plot::Union{Nothing,String}
-    plot_theme::Symbol
-    log_level::Logging.LogLevel
-    no_daemon::Bool
-    view::Union{Nothing,String}
-    params_raw::Union{Nothing,String}
-    unsafe_allow_heavy::Bool
-    max_output_bytes::Union{Nothing,Int}
-    agent_id::Union{Nothing,String}
-    wait_ms::Union{Nothing,Int}
-    async_mode::Bool
-    async_fallback::Bool
-    budget_wall_ms::Union{Nothing,Int}
-    budget_ram_mb::Union{Nothing,Int}
-    seen::Set{String}
-end
-
-function _GlobalBuilder()
-    return _GlobalBuilder(
-        :json, :columnar, :full, nothing, nothing, nothing, nothing,
-        nothing, nothing, UInt64(42), nothing, nothing, :default,
-        Logging.Warn, false, nothing, nothing, false, nothing, nothing,
-        nothing, false, false, nothing, nothing, Set{String}(),
-    )
-end
-
-function _build_globals(gb::_GlobalBuilder)::GlobalOpts
-    return GlobalOpts(
-        gb.format, gb.table_layout, gb.detail, gb.select, gb.horizons,
-        gb.shocks, gb.vars, gb.max_rows, gb.precision, gb.seed,
-        gb.save, gb.save_plot, gb.plot_theme, gb.log_level, gb.no_daemon,
-        gb.view, gb.params_raw, gb.unsafe_allow_heavy, gb.max_output_bytes,
-        gb.agent_id, gb.wait_ms, gb.async_mode, gb.async_fallback,
-        gb.budget_wall_ms, gb.budget_ram_mb,
-    )
-end
-
-function _parse_nonneg_int_opt(flag::String, field::String, val::String)::Int
-    n = tryparse(Int, strip(val))
-    if n === nothing || n < 0
-        throw(FrdcError(
-            "usage/invalid-type",
-            "Invalid $(flag) value '$(val)': expected integer >= 0.";
-            exit_code = 2, retryable = true, field = field,
-            expected = "integer >= 0", got = val,
-        ))
-    end
-    return n
 end
 
 function _apply_global_flag!(
@@ -293,31 +78,47 @@ function _apply_global_flag!(
     args::Vector{String},
     idx::Int,
 )::Int
+    canon_sym = _GLOBAL_FLAG_KEY[flag]
     if flag in _GLOBAL_BOOL_FLAGS
         bval = inline_val === nothing ? true : _parse_bool_str(flag, inline_val)
-        flag == "--no-daemon" && (gb.no_daemon = bval)
-        flag == "--unsafe-allow-heavy" && (gb.unsafe_allow_heavy = bval)
-        flag == "--async" && (gb.async_mode = bval)
-        flag == "--async-fallback" && (gb.async_fallback = bval)
+        canon_sym === :no_daemon && (gb.no_daemon = bval)
+        canon_sym === :unsafe_allow_heavy && (gb.unsafe_allow_heavy = bval)
+        canon_sym === :async_mode && (gb.async_mode = bval)
+        canon_sym === :async_fallback && (gb.async_fallback = bval)
+        push!(gb.seen, canon_sym)
+        gb.seen_flags[canon_sym] = flag
         return idx + 1
     end
 
     val, next_idx = _consume_flag_value(args, idx, flag, inline_val)
 
-    repeatable = flag in ("--select", "--horizons", "--shocks", "--vars")
-    if !repeatable && (flag in gb.seen)
-        throw(FrdcError(
-            "usage/conflicting-options",
-            "Global option '$(flag)' was specified multiple times.";
-            exit_code = 2,
-            retryable = true,
-            field = flag,
-            fix_hint = "Specify $(flag) only once.",
-        ))
+    repeatable = canon_sym in (:select, :horizons, :shocks, :vars)
+    prev_flag = get(gb.seen_flags, canon_sym, nothing)
+    if prev_flag !== nothing
+        if prev_flag != flag
+            throw(FrdcError(
+                "usage/conflicting-options",
+                "Global option '$(flag)' conflicts with '$(prev_flag)'; specify only one spelling.";
+                exit_code = 2,
+                retryable = true,
+                field = string(canon_sym),
+                fix_hint = "Use either $(prev_flag) or $(flag), not both.",
+            ))
+        elseif !repeatable
+            throw(FrdcError(
+                "usage/conflicting-options",
+                "Global option '$(flag)' was specified multiple times.";
+                exit_code = 2,
+                retryable = true,
+                field = flag,
+                fix_hint = "Specify $(flag) only once.",
+            ))
+        end
     end
-    push!(gb.seen, flag)
+    gb.seen_flags[canon_sym] = flag
+    push!(gb.seen, canon_sym)
 
-    if flag == "--format"
+    if canon_sym === :format
         low = lowercase(strip(val))
         if !(low in ("json", "ndjson", "csv", "text", "latex", "html"))
             throw(FrdcError(
@@ -332,7 +133,7 @@ function _apply_global_flag!(
             ))
         end
         gb.format = Symbol(low)
-    elseif flag == "--table-layout"
+    elseif canon_sym === :table_layout
         low = lowercase(strip(val))
         if !(low in ("columnar", "rows"))
             throw(FrdcError(
@@ -346,7 +147,7 @@ function _apply_global_flag!(
             ))
         end
         gb.table_layout = Symbol(low)
-    elseif flag == "--detail"
+    elseif canon_sym === :detail
         low = lowercase(strip(val))
         if !(low in ("full", "summary"))
             throw(FrdcError(
@@ -360,24 +161,24 @@ function _apply_global_flag!(
             ))
         end
         gb.detail = Symbol(low)
-    elseif flag == "--select"
+    elseif canon_sym === :select
         parts = _parse_csv_strings(val)
         gb.select = gb.select === nothing ? parts : vcat(gb.select, parts)
-    elseif flag == "--horizons"
-        parts = _parse_horizons_arg(val)
+    elseif canon_sym === :horizons
+        parts = _parse_horizons_arg(val; flag = flag)
         gb.horizons = gb.horizons === nothing ? parts : vcat(gb.horizons, parts)
-    elseif flag == "--shocks"
+    elseif canon_sym === :shocks
         parts = _parse_csv_strings(val)
         gb.shocks = gb.shocks === nothing ? parts : vcat(gb.shocks, parts)
-    elseif flag == "--vars"
+    elseif canon_sym === :vars
         parts = _parse_csv_strings(val)
         gb.vars = gb.vars === nothing ? parts : vcat(gb.vars, parts)
-    elseif flag == "--max-rows"
+    elseif canon_sym === :max_rows
         n = tryparse(Int, strip(val))
         if n === nothing || n < 0
             throw(FrdcError(
                 "usage/invalid-type",
-                "Invalid --max-rows value '$(val)': expected non-negative integer.";
+                "Invalid $(flag) value '$(val)': expected non-negative integer.";
                 exit_code = 2,
                 retryable = true,
                 field = "max_rows",
@@ -386,7 +187,7 @@ function _apply_global_flag!(
             ))
         end
         gb.max_rows = n
-    elseif flag == "--precision"
+    elseif canon_sym === :precision
         low = lowercase(strip(val))
         if low == "exact"
             gb.precision = nothing
@@ -405,7 +206,7 @@ function _apply_global_flag!(
             end
             gb.precision = n
         end
-    elseif flag == "--seed"
+    elseif canon_sym === :seed
         s = tryparse(UInt64, strip(val))
         if s === nothing
             throw(FrdcError(
@@ -419,11 +220,11 @@ function _apply_global_flag!(
             ))
         end
         gb.seed = s
-    elseif flag == "--save"
+    elseif canon_sym === :save
         gb.save = val
-    elseif flag == "--save-plot"
+    elseif canon_sym === :save_plot
         gb.save_plot = val
-    elseif flag == "--plot-theme"
+    elseif canon_sym === :plot_theme
         low = lowercase(strip(val))
         if !(low in ("default", "dark"))
             throw(FrdcError(
@@ -437,13 +238,13 @@ function _apply_global_flag!(
             ))
         end
         gb.plot_theme = Symbol(low)
-    elseif flag == "--log-level"
+    elseif canon_sym === :log_level
         gb.log_level = _parse_log_level(val)
-    elseif flag == "--view"
+    elseif canon_sym === :view
         gb.view = val
-    elseif flag == "--params"
+    elseif canon_sym === :params
         gb.params_raw = val
-    elseif flag == "--max-output-bytes"
+    elseif canon_sym === :max_output_bytes
         n = tryparse(Int, strip(val))
         if n === nothing || n < 0
             throw(FrdcError(
@@ -454,13 +255,13 @@ function _apply_global_flag!(
             ))
         end
         gb.max_output_bytes = n
-    elseif flag == "--agent-id"
+    elseif canon_sym === :agent_id
         gb.agent_id = _sanitize_agent_id(val)
-    elseif flag == "--wait-ms"
+    elseif canon_sym === :wait_ms
         gb.wait_ms = _parse_nonneg_int_opt(flag, "wait_ms", val)
-    elseif flag == "--budget-wall-ms"
+    elseif canon_sym === :budget_wall_ms
         gb.budget_wall_ms = _parse_nonneg_int_opt(flag, "budget_wall_ms", val)
-    elseif flag == "--budget-ram-mb"
+    elseif canon_sym === :budget_ram_mb
         gb.budget_ram_mb = _parse_nonneg_int_opt(flag, "budget_ram_mb", val)
     end
     return next_idx
@@ -513,8 +314,9 @@ end
 
 Parse long-only CLI arguments against the registered operation tree. Rejects
 single-letter short flags (`usage/short-flag-unsupported`), supports `--params`
-JSON (`{...}`, `@file.json`, or `-`), and detects conflicts between `--params`
-and explicit CLI flags (`usage/conflicting-options`).
+JSON (`{...}`, `@file.json`, or `-`), supports the 7 collision-free global
+aliases in both leading and trailing positions, and detects conflicts between
+`--params` and explicit CLI flags (`usage/conflicting-options`).
 """
 function parse_cli_args(
     args::Vector{String};
@@ -542,7 +344,7 @@ function parse_cli_args(
             if msym !== nothing
                 meta_action = msym
                 idx += 1
-            elseif flag in _GLOBAL_VALUE_FLAGS || flag in _GLOBAL_BOOL_FLAGS
+            elseif _is_global_flag(flag)
                 idx = _apply_global_flag!(gb, flag, inline_val, args, idx)
             else
                 throw(FrdcError(
@@ -598,7 +400,7 @@ function parse_cli_args(
                 if msym !== nothing
                     meta_action = msym
                     idx += 1
-                elseif flag in _GLOBAL_VALUE_FLAGS || flag in _GLOBAL_BOOL_FLAGS
+                elseif _is_global_flag(flag)
                     idx = _apply_global_flag!(gb, flag, inline_val, args, idx)
                 else
                     idx += 1
@@ -624,15 +426,20 @@ function parse_cli_args(
         attempted = join(cmd_tokens, " ")
         prefix = join(cmd_tokens, ".") * "."
         sub_ops = String[s.id for s in list_ops() if startswith(s.id, prefix)]
-        hint = if !isempty(sub_ops)
-            "Available subcommands under '$(attempted)': " * join(sub_ops, ", ") * "."
+        hint, patch = if !isempty(sub_ops)
+            p = length(sub_ops) == 1 ?
+                Dict{String,Any}[Dict{String,Any}("op" => "replace", "path" => "/op", "value" => sub_ops[1])] :
+                nothing
+            ("Available subcommands under '$(attempted)': " * join(sub_ops, ", ") * ".", p)
         else
-            matches = search_ops(attempted; limit = 5)
-            if isempty(matches)
-                "Run 'frdc schema' to list available commands."
-            else
-                "Did you mean: " * join(String[m["op"] for m in matches], ", ") * "?"
-            end
+            top_op, suggs = _suggest_unknown_op(attempted, cmd_tokens)
+            h = isempty(suggs) ?
+                "Run 'frdc schema' to list available commands." :
+                "Did you mean: " * join(suggs, ", ") * "?"
+            p = top_op === nothing ? nothing : Dict{String,Any}[
+                Dict{String,Any}("op" => "replace", "path" => "/op", "value" => top_op),
+            ]
+            (h, p)
         end
         throw(FrdcError(
             "usage/unknown-command",
@@ -642,6 +449,7 @@ function parse_cli_args(
             field = "command",
             got = attempted,
             fix_hint = hint,
+            suggested_patch = patch,
         ))
     end
 
@@ -650,7 +458,8 @@ function parse_cli_args(
     extra_pos = matched_len < length(cmd_tokens) ? cmd_tokens[(matched_len + 1):end] : String[]
     _apply_positional_shorthand!(matched_op, extra_pos, cli_params, cli_keys)
 
-    # Build operation-specific flag maps (op flags take precedence over global flags)
+    # Build operation-specific flag maps (op flags shadow legacy global flags,
+    # while collision-free _GLOBAL_ALIAS_FLAGS are always routed to globals)
     flag_to_param = Dict{String,ParamSpec}()
     neg_flag_to_param = Dict{String,ParamSpec}()
     for p in matched_op.params
@@ -679,6 +488,12 @@ function parse_cli_args(
         if flag == "--help"
             meta_action = :help
             idx += 1
+            continue
+        end
+
+        # Collision-free global aliases are never shadowed by op params
+        if flag in _GLOBAL_ALIAS_FLAGS
+            idx = _apply_global_flag!(gb, flag, inline_val, args, idx)
             continue
         end
 
@@ -742,13 +557,13 @@ function parse_cli_args(
             continue
         end
 
-        if flag in _GLOBAL_VALUE_FLAGS || flag in _GLOBAL_BOOL_FLAGS
+        if _is_global_flag(flag)
             idx = _apply_global_flag!(gb, flag, inline_val, args, idx)
             continue
         end
 
         # Unknown --flag: pass through into cli_params so coerce_and_validate_params
-        # produces a self-healing usage/unknown-param error with suggested_patch.
+        # produces a self-healing usage/unknown-param error with validated suggested_patch.
         unknown_key = replace(flag[3:end], "-" => "_")
         if inline_val !== nothing
             cli_params[unknown_key] = inline_val

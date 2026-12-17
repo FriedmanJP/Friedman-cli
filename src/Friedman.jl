@@ -79,7 +79,9 @@ include("engine/cache.jl")
 
 # 2. Declarative operation registry & schema generation
 include("registry/spec.jl")
+include("registry/bounds.jl")
 include("registry/registry.jl")
+include("registry/search.jl")
 
 # 3. Pure-Base tabular I/O & native Tables.jl output rendering
 include("io/csv_reader.jl")
