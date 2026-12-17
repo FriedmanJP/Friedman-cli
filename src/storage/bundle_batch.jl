@@ -4,7 +4,7 @@
 # This file is part of Friedman-cli.
 # Licensed under GPL-3.0-only. See LICENSE for details.
 
-const _BATCH_BUNDLE_KEY_RE = r"^[A-Za-z0-9_.\-]+$"
+const _BATCH_BUNDLE_KEY_RE = r"^[A-Za-z0-9_.\-/]+$"
 
 function _invalid_bundle_spec(msg::AbstractString; field = nothing, expected = nothing, got = nothing, fix_hint = nothing)
     throw(FrdcError(
@@ -39,11 +39,11 @@ function _validate_batch_pairs(pairs::AbstractVector{<:Pair{<:AbstractString,<:A
     out = Vector{Pair{String,Any}}(undef, length(pairs))
     for (idx, pr) in enumerate(pairs)
         k = String(first(pr))
-        if isempty(k) || occursin('#', k) || occursin('/', k) || occursin("..", k) || !occursin(_BATCH_BUNDLE_KEY_RE, k)
+        if isempty(k) || occursin('#', k) || occursin("..", k) || !occursin(_BATCH_BUNDLE_KEY_RE, k)
             _invalid_bundle_spec(
                 "Invalid bundle key '$(k)' at batch index $(idx).";
-                field = "keys", expected = "non-empty key matching ^[A-Za-z0-9_.-]+\$ without '#', '/', or '..'", got = k,
-                fix_hint = "Use clean alphanumeric bundle keys without '#' or '/'.",
+                field = "keys", expected = "non-empty key matching ^[A-Za-z0-9_.-/]+\$ without '#' or '..'", got = k,
+                fix_hint = "Use clean alphanumeric bundle keys (optional '/' hierarchy) without '#' or '..'.",
             )
         end
         k in seen && _invalid_bundle_spec(

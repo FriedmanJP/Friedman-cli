@@ -35,7 +35,7 @@ function _handle_manifest(params::Dict{Symbol,Any}, ctx::ExecutionContext)
     return Dict{String,Any}(
         "handle" => params[:handle],
         "has_manifest" => false,
-        "type" => string(nameof(typeof(obj))),
+        "type" => _is_extracted_table_vector(obj) ? "SpillArchive" : string(nameof(typeof(obj))),
         "message" => "Object does not carry an embedded ReproManifest.",
     )
 end
@@ -67,7 +67,7 @@ function _handle_reproduce(params::Dict{Symbol,Any}, ctx::ExecutionContext)
     return Dict{String,Any}(
         "verified" => true,
         "handle" => ref_str,
-        "type" => string(nameof(typeof(obj))),
+        "type" => _is_extracted_table_vector(obj) ? "SpillArchive" : string(nameof(typeof(obj))),
         "sha256" => digest,
         "format_version" => get(info, "format_version", 2),
     )

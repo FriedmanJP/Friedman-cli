@@ -61,9 +61,19 @@ function render_report(
     has_rep, supported_kws = _report_kwargs_for(typeof(obj))
     has_varargs = any(k -> endswith(string(k), "..."), supported_kws)
 
+    default_cl = conf_level === nothing ? default_coef_conf_level(obj) : nothing
+    eff_conf = conf_level !== nothing ? conf_level : default_cl
+
     fwd = Pair{Symbol,Any}[]
     warnings = String[]
-    for (k, v) in ((:conf_level, conf_level), (:repro, repro), (:max_rows, max_rows))
+    if eff_conf !== nothing
+        if has_rep && (has_varargs || (:conf_level in supported_kws))
+            push!(fwd, :conf_level => eff_conf)
+        elseif conf_level !== nothing
+            push!(warnings, "Report option 'conf_level' is not supported by $(nameof(typeof(obj))); ignored.")
+        end
+    end
+    for (k, v) in ((:repro, repro), (:max_rows, max_rows))
         v === nothing && continue
         if has_rep && (has_varargs || (k in supported_kws))
             push!(fwd, k => v)
@@ -86,6 +96,7 @@ function render_report(
         end
     end
 
+    text = normalize_upstream_report(obj, text, backend)
     return (text, warnings)
 end
 
@@ -135,6 +146,17 @@ function _render_csv(env::Envelope)::String
         end
     end
     isempty(env.tables) && return ""
+    if env.status == "ok" && length(env.tables) > 1
+        avail = join(String[t.name for t in env.tables], ", ")
+        throw(FrdcError(
+            "usage/ambiguous-view",
+            "CSV format requires --view (or --slice-view) on multi-table outputs. Available views: $(avail).";
+            exit_code = 2,
+            retryable = true,
+            field = "view",
+            expected = avail,
+        ))
+    end
     return sprint() do io
         write_csv_columns(io, env.tables[1].columns)
     end

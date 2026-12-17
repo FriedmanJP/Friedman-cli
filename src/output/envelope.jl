@@ -76,50 +76,80 @@ function _infer_table_schema(cols::NamedTuple)::Vector{Dict{String,String}}
     return out
 end
 
+function _throw_invalid_horizon_filter(tok)
+    throw(FrdcError(
+        "usage/invalid-type",
+        "Invalid horizon filter '$(tok)': expected integer or lo:hi range.";
+        exit_code = 2,
+        retryable = true,
+        field = "horizons",
+        expected = "integer or lo:hi[:step] range",
+        got = string(tok),
+    ))
+end
+
+function _parse_horizon_token!(out::Set{Int}, raw_part::AbstractString)::Nothing
+    tok = strip(String(raw_part))
+    isempty(tok) && return nothing
+    if occursin(":", tok)
+        segs = split(tok, ":")
+        if length(segs) == 2
+            a = tryparse(Int, strip(segs[1]))
+            b = tryparse(Int, strip(segs[2]))
+            (a === nothing || b === nothing) && _throw_invalid_horizon_filter(raw_part)
+            for h in a:b
+                push!(out, h)
+            end
+        elseif length(segs) == 3
+            a = tryparse(Int, strip(segs[1]))
+            step = tryparse(Int, strip(segs[2]))
+            b = tryparse(Int, strip(segs[3]))
+            (a === nothing || step === nothing || step == 0 || b === nothing) &&
+                _throw_invalid_horizon_filter(raw_part)
+            for h in a:step:b
+                push!(out, h)
+            end
+        else
+            _throw_invalid_horizon_filter(raw_part)
+        end
+    else
+        p = tryparse(Int, tok)
+        p === nothing && _throw_invalid_horizon_filter(raw_part)
+        push!(out, p)
+    end
+    return nothing
+end
+
 function _parse_horizon_filter(horizons)::Union{Nothing,Set{Int}}
     horizons === nothing && return nothing
+    horizons isa Bool && _throw_invalid_horizon_filter(horizons)
     out = Set{Int}()
     if horizons isa Integer
         push!(out, Int(horizons))
         return out
     elseif horizons isa AbstractRange || horizons isa AbstractVector || horizons isa Tuple
         for h in horizons
-            if h isa Integer
+            if h isa Bool
+                _throw_invalid_horizon_filter(h)
+            elseif h isa Integer
                 push!(out, Int(h))
             elseif h isa AbstractString
-                p = tryparse(Int, strip(String(h)))
-                p !== nothing && push!(out, p)
+                for part in split(String(h), ",")
+                    _parse_horizon_token!(out, part)
+                end
+            else
+                _throw_invalid_horizon_filter(h)
             end
         end
         return out
     elseif horizons isa AbstractString
+        isempty(strip(String(horizons))) && return nothing
         for part in split(String(horizons), ",")
-            tok = strip(part)
-            isempty(tok) && continue
-            if occursin(":", tok)
-                segs = split(tok, ":")
-                if length(segs) == 2
-                    a = tryparse(Int, strip(segs[1]))
-                    b = tryparse(Int, strip(segs[2]))
-                    if a !== nothing && b !== nothing
-                        for h in a:b; push!(out, h); end
-                    end
-                elseif length(segs) == 3
-                    a = tryparse(Int, strip(segs[1]))
-                    step = tryparse(Int, strip(segs[2]))
-                    b = tryparse(Int, strip(segs[3]))
-                    if a !== nothing && step !== nothing && step != 0 && b !== nothing
-                        for h in a:step:b; push!(out, h); end
-                    end
-                end
-            else
-                p = tryparse(Int, tok)
-                p !== nothing && push!(out, p)
-            end
+            _parse_horizon_token!(out, part)
         end
         return out
     end
-    return nothing
+    _throw_invalid_horizon_filter(horizons)
 end
 
 function _parse_string_filter(raw)::Union{Nothing,Set{String}}
@@ -284,8 +314,9 @@ function ok_envelope(
     vars = nothing,
     max_rows = nothing,
     repro_manifest = nothing,
+    conf_level::Union{Nothing,Real} = nothing,
 )::Envelope
-    views = extract_tables(obj; view = view)
+    views = extract_tables(obj; view = view, conf_level = conf_level)
     tables = TablePayload[]
     for v in views
         sliced, n_tot, trunc = slice_columns(
