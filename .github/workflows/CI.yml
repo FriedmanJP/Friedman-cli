@@ -102,49 +102,41 @@ jobs:
             arch: x64
             version: "1.13"
             suite: unit
-            coverage: true
             test_args: "--unit --jobs=2"
           - os: ubuntu-latest
             arch: x64
             version: "1.13"
             suite: contracts-core
-            coverage: true
             test_args: "--jobs=2 contracts/test_contracts_data_math_io contracts/test_contracts_data_math_io_full contracts/test_contracts_timeseries contracts/test_contracts_timeseries_full contracts/test_jobs_sweep_distributed"
           - os: ubuntu-latest
             arch: x64
             version: "1.13"
             suite: contracts-multi-reg
-            coverage: true
             test_args: "--jobs=2 contracts/test_contracts_multivariate contracts/test_contracts_multivariate_est_full contracts/test_contracts_multivariate_id_post_full contracts/test_contracts_regression_teststat contracts/test_contracts_regression_full contracts/test_contracts_teststat_full contracts/test_contracts_post_est_and_diag_edges"
           - os: ubuntu-latest
             arch: x64
             version: "1.13"
             suite: contracts-structural
-            coverage: true
             test_args: "--jobs=2 contracts/test_contracts_structural_dag contracts/test_contracts_structural_v21 contracts/test_contracts_structural_full contracts/test_contracts_structural_deep"
           - os: ubuntu-latest
             arch: x64
             version: "1.14+opt"
             suite: unit-and-contracts
-            coverage: false
             test_args: "--unit --contracts --jobs=2"
           - os: windows-latest
             arch: x64
             version: "1.13"
             suite: unit-windows
-            coverage: false
             test_args: "--unit --jobs=2"
           - os: windows-latest
             arch: x64
             version: "1.13"
             suite: contracts-windows-core
-            coverage: false
             test_args: "--jobs=2 contracts/test_contracts_data_math_io contracts/test_contracts_data_math_io_full contracts/test_contracts_timeseries contracts/test_contracts_timeseries_full contracts/test_jobs_sweep_distributed contracts/test_contracts_multivariate contracts/test_contracts_multivariate_est_full contracts/test_contracts_multivariate_id_post_full"
           - os: windows-latest
             arch: x64
             version: "1.13"
             suite: contracts-windows-deep
-            coverage: false
             test_args: "--jobs=2 contracts/test_contracts_regression_teststat contracts/test_contracts_regression_full contracts/test_contracts_teststat_full contracts/test_contracts_post_est_and_diag_edges contracts/test_contracts_structural_dag contracts/test_contracts_structural_v21 contracts/test_contracts_structural_full contracts/test_contracts_structural_deep"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -175,41 +167,20 @@ jobs:
         shell: bash
         run: julia --project=. -e 'using Pkg; Pkg.instantiate()'
 
+      # Coverage instrumentation (--code-coverage=user) is disabled on GitHub Actions
+      # runners to keep CI fast and within runner RAM limits; LCOV reports are uploaded
+      # externally to Codecov from Fedora per suite flag (see codecov.yml).
       - name: Run test suite (${{ matrix.suite }})
         shell: bash
         env:
           OPENBLAS_NUM_THREADS: "1"
           FRDC_TEST_ARGS: ${{ matrix.test_args }}
         run: |
-          # coverage=true enables --code-coverage=user on Julia 1.13 only; never enabled on 1.14+opt.
-          if [ "${{ matrix.coverage }}" = "true" ] && [ "${{ matrix.version }}" != "1.14+opt" ]; then
-            julia --project=. --check-bounds=yes -e '
-              using Pkg
-              args = String.(split(ENV["FRDC_TEST_ARGS"]))
-              Pkg.test(; coverage=true, julia_args=["--check-bounds=yes"], test_args=args)
-            '
-          else
-            julia --project=. --check-bounds=yes -e '
-              using Pkg
-              args = String.(split(ENV["FRDC_TEST_ARGS"]))
-              Pkg.test(; coverage=false, julia_args=["--check-bounds=yes"], test_args=args)
-            '
-          fi
-
-      - name: Process coverage
-        if: matrix.coverage == true && matrix.version != '1.14+opt'
-        uses: julia-actions/julia-processcoverage@03114f09f119417c3242a9fb6e0b722676aedf38 # v1
-        with:
-          directories: src
-
-      - name: Upload coverage to Codecov
-        if: matrix.coverage == true && matrix.version != '1.14+opt'
-        uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
-        with:
-          token: ${{ secrets.CODECOV_TOKEN }}
-          files: lcov.info
-          name: ${{ matrix.suite }}
-          fail_ci_if_error: true
+          julia --project=. --check-bounds=yes -e '
+            using Pkg
+            args = String.(split(ENV["FRDC_TEST_ARGS"]))
+            Pkg.test(; coverage=false, julia_args=["--check-bounds=yes"], test_args=args)
+          '
 
   concurrency-chaos:
     name: Concurrency & chaos (${{ matrix.os }} / Julia 1.13)
@@ -236,38 +207,17 @@ jobs:
         shell: bash
         run: julia --project=. -e 'using Pkg; Pkg.instantiate()'
 
+      # Coverage instrumentation (--code-coverage=user) is disabled on GitHub Actions
+      # runners; LCOV reports are uploaded externally to Codecov from Fedora (see codecov.yml).
       - name: Run concurrency & chaos suite
         shell: bash
         env:
           OPENBLAS_NUM_THREADS: "1"
         run: |
-          # Collect coverage on Ubuntu only; Windows runs without --code-coverage=user to avoid 2-3x JIT/runtime overhead.
-          if [ "${{ matrix.os }}" = "ubuntu-latest" ]; then
-            julia --project=. --check-bounds=yes -e '
-              using Pkg
-              Pkg.test(; coverage=true, julia_args=["--check-bounds=yes"], test_args=["--concurrency", "--jobs=1", "--worker-threads=4"])
-            '
-          else
-            julia --project=. --check-bounds=yes -e '
-              using Pkg
-              Pkg.test(; coverage=false, julia_args=["--check-bounds=yes"], test_args=["--concurrency", "--jobs=1", "--worker-threads=4"])
-            '
-          fi
-
-      - name: Process coverage
-        if: matrix.os == 'ubuntu-latest'
-        uses: julia-actions/julia-processcoverage@03114f09f119417c3242a9fb6e0b722676aedf38 # v1
-        with:
-          directories: src
-
-      - name: Upload coverage to Codecov
-        if: matrix.os == 'ubuntu-latest'
-        uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
-        with:
-          token: ${{ secrets.CODECOV_TOKEN }}
-          files: lcov.info
-          name: concurrency-chaos-${{ matrix.os }}
-          fail_ci_if_error: true
+          julia --project=. --check-bounds=yes -e '
+            using Pkg
+            Pkg.test(; coverage=false, julia_args=["--check-bounds=yes"], test_args=["--concurrency", "--jobs=1", "--worker-threads=4"])
+          '
 
   docs-check:
     name: Docs lint & strict build (Julia 1.13 / ubuntu-latest)
