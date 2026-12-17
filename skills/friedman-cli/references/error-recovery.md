@@ -10,7 +10,7 @@ There is **no exit code `7`**. Every `FrdcError` maps its namespace prefix deter
 |:---|:---|:---|:---|
 | `0` | — | — | Success (`status: "ok"`) or detached `--async` acceptance (`sweep` still requires checking row status!) |
 | `1` | `internal/*` | `false` | Unexpected internal runtime error (`internal/unexpected`) |
-| `2` | `usage/*` | Usually `true` | CLI grammar (`usage/short-flag-unsupported`, `usage/unexpected-positional`, `usage/unknown-flag`), schema/param (`usage/unknown-param`, `usage/missing-required`, `usage/invalid-choice`, `usage/invalid-type`, `usage/conflicting-options`), DAG validation, DSL sandbox (`usage/dsl-sandbox-denied`), confinement (`usage/path-denied`), MCP cap (`usage/mcp-flat-cap`), or pre-flight memory guardrail (`usage/resource-limit-exceeded`) |
+| `2` | `usage/*` | Usually `true` | CLI grammar (`usage/short-flag-unsupported`, `usage/unexpected-positional`, `usage/unknown-flag`), schema/param (`usage/unknown-param`, `usage/missing-required`, `usage/invalid-choice`, `usage/invalid-type`, `usage/conflicting-options`), DAG validation, DSL sandbox (`usage/dsl-sandbox-denied`), confinement (`usage/path-denied`, including `--params @file` resolved relative to caller CWD with sanitized JSON parse errors), MCP cap (`usage/mcp-flat-cap`), or pre-flight memory guardrail (`usage/resource-limit-exceeded`) |
 | `3` | `data/*` | `false` | File/IO (`data/io-error`), format (`data/unsupported-format`, `data/not-serializable`), bundle key (`data/bundle-key-required`, `data/not-a-bundle`), or upstream `DataValidationError` (`data/validation`) / `SerializationError` (`data/serialization`) |
 | `4` | `spec/*` | `true` | Upstream `SpecificationError` (`spec/invalid`), `DimensionMismatch` (`spec/dimension-mismatch`), or incompatible handle type (`spec/wrong-handle-type`) |
 | `5` | `model/*` | Varies | Upstream `ConvergenceError` (`model/convergence`, retryable), `IdentificationError` (`model/identification`), `SingularSystemError` (`model/singular`), `DSGESolveError` (`model/dsge-solve`), `StochasticSingularityError` (`model/stochastic-singularity`, not retryable), `DomainError` (`model/domain`) |
@@ -26,8 +26,8 @@ Note: `schema_ref` appears in two live formats across the codebase — `"frdc sc
 
 ### Automated Agent Self-Heal Loop
 1. If `exit_code == 0`, verify `status == "ok"` (and for `sweep`, verify `tables[1].columns.status` below).
-2. If `error.suggested_patch` is present (JSON array of RFC 6902 `{op, path, value?}` objects):
-   - Apply `add` / `replace` / `remove` directly to your parameter payload (or corresponding `--kebab-case` CLI flag).
+2. If `error.suggested_patch` is present (JSON array of canonical `/params/...` RFC 6902 `{op, path, value?}` objects with `retryable == true`):
+   - Apply `add` / `replace` / `remove` verbatim to `{"params": <payload>}` (or corresponding `--kebab-case` CLI flag).
    - Retry once (max 2 retries per operation).
 3. If `error.suggested_patch` is absent and `error.retryable == true`:
    - Inspect `error.field`, `error.expected`, `error.fix_hint`, and `frdc schema --op <id>`.
@@ -37,16 +37,17 @@ Note: `schema_ref` appears in two live formats across the codebase — `"frdc sc
 
 ## 3. Common RFC 6902 `suggested_patch` Patterns
 
-| Trigger Condition | Error Code | Emitted `suggested_patch` Pattern |
+| Trigger Condition | Error Code | Emitted `suggested_patch` Pattern (`retryable = true`) |
 |:---|:---|:---|
-| Misspelled param (Levenshtein match) | `usage/unknown-param` | `remove` wrong path + `add` closest valid param |
-| Missing required param | `usage/missing-required` | `add` required path with placeholder/default |
-| Invalid enum / preset / solver / estimator / filter | `usage/invalid-choice`, `usage/unknown-*` | `replace` path with closest canonical candidate |
-| Same key in `--params` and CLI flag | `usage/conflicting-options` | `remove` duplicate key from `--params` |
-| Estimator option trap (`n_warmup`, `SMC n_particles`, `DSGEVAR n_smc`) | `usage/invalid-estimator-option` | `remove` wrong key + `add` canonical key (`burnin`, `n_smc`, `n_particles`) |
+| Misspelled param (Levenshtein match) | `usage/unknown-param` | Two-op `remove` `/params/<bad>` + `add` `/params/<closest>` |
+| Missing required param | `usage/missing-required` | `add` `/params/<key>` with placeholder/default |
+| Invalid enum / preset / solver / estimator / filter | `usage/invalid-choice`, `usage/unknown-*` | `replace` `/params/<field>` with closest canonical candidate |
+| Invalid preset override kwarg | `usage/invalid-preset-override` | Two-op `remove` `/params/overrides/<bad>` + `add` `/params/overrides/<closest>` |
+| Same key in `--params` and CLI flag | `usage/conflicting-options` | `remove` `/params/<key>` |
+| Estimator option trap (`n_warmup`, `SMC n_particles`, `DSGEVAR n_smc`) | `usage/invalid-estimator-option` | Two-op `remove` `/params/estimator_opts/<bad>` + `add` `/params/estimator_opts/<canon>` (`burnin`, `n_smc`, `n_particles`) |
 | Pre-flight memory guardrail tripped (`bvar`, `smc`, huge grid) | `usage/resource-limit-exceeded` | `replace` `/params/n_draws` (etc.) with safe clamped ceiling (or bypass via `--unsafe-allow-heavy`) |
-| `Distributed` worker RAM ceiling exceeded | `usage/resource-limit-exceeded` | `replace` `/dist_workers` with safe worker count |
-| Iterative solver/estimator failed to converge | `model/convergence` | `[{"op":"replace","path":"/max_iter","value":<2x>}]` |
+| `Distributed` worker RAM ceiling exceeded | `usage/resource-limit-exceeded` | `replace` `/params/dist_workers` with safe worker count |
+| Iterative solver/estimator failed to converge | `model/convergence` | `[{"op":"replace","path":"/params/max_iter","value":<2x>}]` |
 
 ## 4. MCP `64 KiB` Auto-Spill Recovery
 

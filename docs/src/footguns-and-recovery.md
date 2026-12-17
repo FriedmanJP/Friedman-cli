@@ -6,20 +6,20 @@ Code-grounded failure catalog and symptom -> `error.code` -> RFC 6902 recovery p
 
 | # | Footgun | Failure Mode | Exact Fix |
 |:---|:---|:---|:---|
-| 1 | **Op flags shadow global flags** (`--horizons` on **27** ops, `--agent-id` on **2**, `--format` on `report.refs`) | Trailing `irf --horizons 0,1,4` fails (`:int` expected) or `report refs --format bibtex` still outputs JSON | Put colliding **global** flags **BEFORE** `<op-path>`: `frdc --horizons 0,1,4 irf --handle m.jld2 --horizons 20`; `frdc --format text report refs --key johansen --format bibtex`. |
+| 1 | **Op flags shadow global flags & VAR IRF `0..H-1` indexing** (`--horizons` on **27** ops, `--agent-id` on **2**, `--format` on `report.refs`) | Trailing `irf --horizons 0,1,4` fails (`:int` expected); `irf --horizons 12` computes `0..11` (missing `12`); `report refs --format bibtex` still outputs JSON | Put colliding **global** flags **BEFORE** `<op-path>` and pass `--horizons 20` to cover `0..19`: `frdc --horizons 0,1,4,8,12 irf --handle m.jld2 --horizons 20`; `frdc --format text report refs --key johansen --format bibtex`. |
 | 2 | **`:array_string` rejects JSON ints** | `{"policy_shocks": [1]}` throws `usage/invalid-type` (exit `2`) | Pass string arrays `{"policy_shocks": ["1"]}` or CSV `--policy-shocks 1`. |
-| 3 | **Unicode vs ASCII param names** (`ρ` vs `rho`) | Presets take **ASCII** kwargs (`rho`, `beta`); custom `@model` DSL may use Unicode (`ρ`) | Inspect live IR via `handle.show --view parameters` and preset kwargs via `structural.preset --list`. |
+| 3 | **Unicode vs ASCII param names** (`ρ` vs `rho`) | Presets take **ASCII** kwargs (`rho`, `beta`); custom `@model` DSL may use Unicode (`ρ`) | Inspect live IR via `handle.show --view parameters` (works across all block-based presets and Mode A/B economies) and preset kwargs via `structural.preset --list`. |
 | 4 | **`E_expect(...)` JSON-only; bare SAM blocks vs `Presets.*`** | `E_expect(...)` or `Presets.nash_wage_block()` in `.jl` DSL throws `usage/dsl-sandbox-denied` | In `.jl` DSL use Unicode `𝔼[...]` and call the 8 SAM blocks bare (`nash_wage_block()`); reserve `Presets.*` for the 40 `MEM.Presets` exports. |
 | 5 | **`:example` colon rule** | `--data denmark` fails (`data/unsupported-format`); `data.example --dataset :denmark` fails choice check | Use `:denmark` in `--data`/`--handle` on all compute ops; bare `denmark` ONLY in `data.example --dataset`. |
 | 6 | **Single `.jld2` vs bundle `ws.jld2#key`** | Bundle without `#key` -> `data/bundle-key-required`; `#key` on single file -> `data/not-a-bundle` | Keep single files and keyed bundles separate; list keys with `handle.keys`. |
 | 7 | **Non-serializable types** (`CompiledEconomy`, `LeontiefModel`, `GhoshModel`, `PlotOutput`) | `--save` throws `data/not-serializable` (exit `3`); `structural.compile` returns a table, not a handle | Persist parent `Economy`/`IOData`, keep intermediates in DAG `$step`, or export plots via `plot --out`. |
-| 8 | **`--select` without `--view` on multi-table ops** | `--select` filters every view, throwing `usage/unknown-column` on non-matching tables | Pair `--view <name> --select <cols>` (discover names via `handle.show`). |
-| 9 | **Structural handle types** | Passing `Economy` to `structural.posterior-summary` or `structural.sovereign-moments` -> `spec/wrong-handle-type` | Distinguish `Economy`, `EstimationProblem` (`--problem-only`), `BayesianDSGE`, and solution handles. |
+| 8 | **`--select` without `--view` & unsupported `--var-labels`** | `--select` filters every view (`usage/unknown-column`); `--var-labels` on `ImpulseResponse` fails | Pair `--view <name> --select <cols>` (discover via `handle.show`); check `plot --describe` before `--var-labels` (e.g., `KalmanSmootherResult`, not `ImpulseResponse`). |
+| 9 | **Structural handle types & empirical inputs** | Passing `Economy` to `structural.posterior-summary` or `structural.sovereign-moments` -> `spec/wrong-handle-type` | Distinguish `Economy`, `EstimationProblem` (`--problem-only`), `BayesianDSGE`, and solution handles. `--priors`/`--observe` accept handles, JSON strings, or inline objects (`:handle_or_json`); `structural.predictive --mode check` supports `--cols` and auto-subsets by `obj.observables`. |
 | 10 | **Estimator & filter option traps** | `hmc`/`nuts` reject `n_warmup`; `smc` rejects `n_particles`; `dsge-var` rejects `n_smc`; `tpf` rejects missing measurement error | Use `burnin` (`hmc`/`nuts`), `n_smc` (`smc`), `n_smc`+`n_particles` (`smc2`), `n_particles` (`dsge-var`), `--measurement-error` (`tpf`). |
 | 11 | **Skipping `--scout` on Bayesian runs** | Direct full SMC/NUTS wastes minutes on bad likelihoods or trips `usage/resource-limit-exceeded` | Pilot with `structural.estimate --scout` first; launch production with `--checkpoint-to` + `--async`. |
 | 12 | **`--parallel distributed` 32 GiB RAM gate** | Fails on `< 32 GiB` hosts (`usage/resource-limit-exceeded`, exit `2`) or without ext (`env/distributed-unsupported`, exit `6`) | Keep default `--parallel auto` (threads); use `distributed` only on `>= 32 GiB` hosts or with `FRDC_WORKER_MEM_BUDGET_MB >= 750*N`. |
 | 13 | **Sequential CLI chains & `--save-bundle` sharding** | Repeated disk JLD2 I/O + IR rebuild; `sweep --shard broker --save-bundle` silently runs locally | Use `frdc run` DAG (`$step`, `emit: false`) for pipelines and `frdc sweep` for grids (omit `--save-bundle` for broker sharding). |
-| 14 | **`FRDC_DATA_ROOT` & MCP `64 KiB` auto-spill** | Paths outside `FRDC_DATA_ROOT` -> `usage/path-denied`; MCP spills `> 64 KiB` JSON tables | Keep all paths confined; on spill read `artifacts[kind="spill"].path`, narrow query, or pass `max_output_bytes: 0`. |
+| 14 | **`FRDC_DATA_ROOT` & MCP `64 KiB` auto-spill** | Paths (including `--params @file`, resolved relative to caller CWD) outside `FRDC_DATA_ROOT` -> `usage/path-denied`; MCP spills `> 64 KiB` JSON tables | Keep all paths confined; on spill read `artifacts[kind="spill"].path`, narrow query, or pass `max_output_bytes: 0`. |
 | 15 | **Guessed op IDs, short flags & `--no-overwatch` `job.*`** | Wrong guess like `estimate.regression.ols`, `forecast`, or `test.panel.cips` fails; `-f json` fails; `job.*` without Overwatch fails (`env/overwatch-required`) | Verify via `frdc schema --search` (real: `estimate.regression.reg`, `forecast.run`, `test.pesaran-cips`); never use short flags; keep Overwatch active for `job.*`. |
 | 16 | **Silent `sweep` exit-0 trap** | `frdc sweep` exits **`0`** (`status = "ok"`) even when 100% of grid points error | ALWAYS inspect `tables[1].columns.status` (`"ok"` vs `"error"`) and `warnings[]` (`"point i: ..."`) on every sweep. |
 
@@ -29,7 +29,7 @@ Code-grounded failure catalog and symptom -> `error.code` -> RFC 6902 recovery p
 |:---|:---|:---|:---|
 | Short flag rejected | `usage/short-flag-unsupported` (`2`) | `true` | Rewrite to canonical `--kebab-case`. |
 | Param in both `--params` & CLI | `usage/conflicting-options` (`2`) | `true` | Apply RFC 6902 `suggested_patch` (`remove` `/params/<key>`). |
-| Flag/key typo | `usage/unknown-param` (`2`) | `true` | Apply Levenshtein `suggested_patch` (`remove` + `add`) and retry. |
+| Flag/key typo or option trap | `usage/unknown-param`, `usage/invalid-estimator-option`, `usage/invalid-preset-override` (`2`) | `true` | Apply canonical two-op `/params/...` `suggested_patch` (`remove` + `add`) verbatim and retry. |
 | Missing param / bad type or enum | `usage/missing-required`, `usage/invalid-type`, `usage/invalid-choice` (`2`) | `true` | Apply `suggested_patch` or select from `error.expected`. |
 | Multi-table `--select` error | `usage/unknown-column` (`2`) | `true` | Re-run with `--view <name> --select <cols>`. |
 | Path escape | `usage/path-denied` (`2`) | `false` | Rewrite path inside `FRDC_DATA_ROOT` without `..` or external symlinks. |
@@ -39,7 +39,7 @@ Code-grounded failure catalog and symptom -> `error.code` -> RFC 6902 recovery p
 | Bad format / bundle / non-serializable | `data/unsupported-format`, `data/bundle-key-required`, `data/not-a-bundle`, `data/not-serializable` (`3`) | `false` | Use `.jld2` / `ws.jld2#key` consistently; persist parent `Economy`/`IOData` or use DAG `$step`. |
 | Missing/NaN/Inf values | `data/validation` (`3`) | `false` | Run `data.dropna` or `data.fix` on `error.field` columns first. |
 | Wrong handle class | `spec/wrong-handle-type` (`4`) | `false` | Inspect via `handle.info` and pass `error.expected` class. |
-| Optimizer non-convergence | `model/convergence` (`5`) | `true` | Apply `suggested_patch` (`2x /max_iter`) or run `--scout`. |
+| Optimizer non-convergence | `model/convergence` (`5`) | `true` | Apply `suggested_patch` (`2x /params/max_iter`) or run `--scout`. |
 | DSGE / singularity fault | `model/dsge-solve`, `model/stochastic-singularity` (`5`) | `true`/`false` | Verify steady state & determinacy; add `--measurement-error` or reduce observables. |
 | Overwatch unavailable | `env/overwatch-required` (`6`) | `true` | Drop `--no-overwatch` / `FRDC_OVERWATCH=0` and invoke compiled C99 `frdc`. |
 | Queue / quota / RSS pressure | `env/queue-full`, `env/agent-quota-exceeded`, `env/memory-pressure` (`6`) | `true` | Wait via `frdc job wait --any`, back off, or submit via `frdc job submit`. |
@@ -54,6 +54,6 @@ Code-grounded failure catalog and symptom -> `error.code` -> RFC 6902 recovery p
 ```text
 1. Invoke op with structured `--params` JSON (or MCP args).
 2. On exit 0: if op == "sweep", assert every tables[1].columns.status == "ok"; if artifacts has kind == "spill", follow path or narrow query.
-3. On exit != 0 with error.retryable == true: apply RFC 6902 error.suggested_patch and retry once; else normalize error.schema_ref ("frdc schema --op <id>" or "frdc://schema/<id>") -> inspect schema -> repair and retry once.
+3. On exit != 0 with error.retryable == true: apply canonical /params/... RFC 6902 error.suggested_patch verbatim to {"params": ...} and retry once; else normalize error.schema_ref ("frdc schema --op <id>" or "frdc://schema/<id>") -> inspect schema -> repair and retry once.
 4. On retryable == false or retry exhausted: surface error.code, error.field, and error.fix_hint without blind retry loops.
 ```

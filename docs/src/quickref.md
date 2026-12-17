@@ -13,7 +13,7 @@ frdc [leading-global-flags] <op-path> [op-flags | --params '{...}'|@file|-] [tra
 - **Shadowing rule**: Trailing flags after `<op-path>` bind to the operation; **place colliding global flags BEFORE `<op-path>`** (notably `--horizons` on 27 ops, `--format` on `report.refs`, `--agent-id` on `job.submit`/`job.list`).
 - **Positional shorthands (6 ops ONLY)**: `run <spec>`, `schema [<pillar>|<op>]`, `job status <id>`, `job result <id>`, `job cancel <id>`, `job wait <id1> [<id2>...]`. All other positionals fail (`usage/unexpected-positional`).
 - **Boolean & array flags**: Booleans accept `--flag`, `--flag=true|false`, `--no-<flag>`. Arrays accept CSV (`a,b`), repeated flags, or ranges (`0:4:20`). Passing the same key in both `--params` and a CLI flag throws `usage/conflicting-options`.
-- **Offline Skill & MCP Resources (`< 2 ms` C99)**: Run `frdc skill install [--agent generic|claude|codex|antigravity|cursor] [--target <dir>] [--force]` (or `frdc --format text skill print`) with zero repo checkout; `frdc serve --mcp` delivers `InitializeResult.instructions` plus zero-Julia `resources/read` for `frdc://docs/{quickref,footguns,recipes,skill}` and `frdc://schema/{op_id}`.
+- **Offline Skill & MCP Resources (`< 10 ms` C99 CLI / `< 1 ms` MCP)**: Run `frdc skill install [--agent generic|claude|codex|antigravity|cursor] [--target <dir>] [--force]` (or `frdc --format text skill print`) with zero repo checkout; `frdc serve --mcp` delivers `InitializeResult.instructions` plus zero-Julia `resources/read` for `frdc://docs/{quickref,footguns,recipes,skill}` and `frdc://schema/{op_id}`.
 
 ## Global & Meta Flags
 
@@ -54,7 +54,7 @@ frdc structural preset --name woodford_2003 --save wf.jld2
 frdc structural solve --handle wf.jld2 --save wf_sol.jld2
 
 # 5. Single-shot zero-copy DAG (VAR -> parallel IRF + Forecast)
-frdc run '{"schema_version":2,"seed":42,"nodes":[{"id":"fit","op":"estimate.multivariate.var","params":{"data":":denmark","cols":["LRM","LRY","IBO","IDE"],"lags":2},"persist":"ws.jld2#var2","emit":false},{"id":"irf","op":"irf","params":{"handle":"$fit","horizons":12,"method":"cholesky"},"plot":"irf.svg","emit":{"horizons":[0,1,4,8,12]}},{"id":"fc","op":"forecast.run","params":{"handle":"$fit","horizons":8},"report":"latex"}]}'
+frdc run '{"schema_version":2,"seed":42,"nodes":[{"id":"fit","op":"estimate.multivariate.var","params":{"data":":denmark","cols":["LRM","LRY","IBO","IDE"],"lags":2},"persist":"ws.jld2#var2","emit":false},{"id":"irf","op":"irf","params":{"handle":"$fit","horizons":20,"method":"cholesky"},"plot":"irf.svg","emit":{"horizons":[0,1,4,8,12]}},{"id":"fc","op":"forecast.run","params":{"handle":"$fit","horizons":8},"report":"latex"}]}'
 ```
 
 ## Exit Codes (`0..6` + `130`)
@@ -76,7 +76,7 @@ Full code-grounded explanations and RFC 6902 recovery playbooks live in [Footgun
 
 1. **Global flag shadowing**: Put colliding global flags (`--horizons`, `--format`, `--agent-id`) BEFORE `<op-path>`.
 2. **`:array_string` rejects JSON ints**: Pass `{"policy_shocks": ["1"]}`, never `[1]`.
-3. **Unicode vs ASCII param names**: Presets use ASCII (`rho`, `beta`); custom DSL may use Unicode (`ρ`); check `handle.show --view parameters`.
+3. **Unicode vs ASCII param names**: Presets use ASCII (`rho`, `beta`); custom DSL may use Unicode (`ρ`); `handle.show --view parameters` works across all block-based presets and Mode A/B economies.
 4. **JSON vs `.jl` DSL syntax**: `E_expect(...)` is JSON-only (use `𝔼[...]` in `.jl` DSL); call the 8 SAM blocks bare at top level, never under `Presets.*`.
 5. **`:example` colon rule**: Use `:denmark` in `--data`/`--handle`; bare `denmark` ONLY in `data.example --dataset`.
 6. **Single `.jld2` vs bundle `#key`**: Never mix single-object files and `#key` bundles in the same file.
@@ -87,6 +87,6 @@ Full code-grounded explanations and RFC 6902 recovery playbooks live in [Footgun
 11. **Skip `--scout` at your own cost**: Always pilot Bayesian estimation with `--scout` before full SMC/MCMC.
 12. **`--parallel distributed` 32 GiB RAM gate**: Keep default `--parallel auto` on `< 32 GiB` hosts unless setting `FRDC_WORKER_MEM_BUDGET_MB` or `--unsafe-allow-heavy`.
 13. **Avoid sequential CLI chains**: Use `frdc run` DAG for pipelines and `frdc sweep` for grids; note `--save-bundle` disables `--shard broker`.
-14. **`FRDC_DATA_ROOT` & 64 KiB MCP spill**: Keep all paths inside `FRDC_DATA_ROOT`; read `artifacts[kind="spill"].path` or narrow MCP responses.
+14. **`FRDC_DATA_ROOT` & 64 KiB MCP spill**: Keep all paths (including `--params @file`) inside `FRDC_DATA_ROOT`; read `artifacts[kind="spill"].path` or narrow MCP responses.
 15. **Never guess op IDs or short flags**: Verify via `frdc schema --search` (e.g. `estimate.regression.reg`, `forecast.run`, `test.pesaran-cips`); Overwatch is required for `job.*`.
 16. **Silent `sweep` exit-0 trap**: `frdc sweep` exits `0` even if 100% of grid points error—always check `tables[1].columns.status` and `warnings[]`.

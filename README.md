@@ -75,7 +75,7 @@ Run via `frdc run @pipeline.json` or `frdc run --spec - < pipeline.json` (zero-c
   "on_error": "fail_fast",
   "nodes": [
     {"id": "fit", "op": "estimate.multivariate.var", "params": {"data": ":denmark", "cols": ["LRM", "LRY", "IBO", "IDE"], "lags": 2}, "persist": "ws.jld2#var2", "emit": false},
-    {"id": "irf", "op": "irf", "params": {"handle": "$fit", "horizons": 12, "method": "cholesky"}, "plot": {"out": "irf.svg", "theme": "default"}, "emit": {"horizons": [0, 1, 4, 8, 12]}},
+    {"id": "irf", "op": "irf", "params": {"handle": "$fit", "horizons": 20, "method": "cholesky"}, "plot": {"out": "irf.svg", "theme": "default"}, "emit": {"horizons": [0, 1, 4, 8, 12]}},
     {"id": "fc", "op": "forecast.run", "params": {"handle": "$fit", "horizons": 8}, "report": "latex"}
   ]
 }
@@ -114,7 +114,7 @@ Stdout emits one [Envelope v2](schema/envelope-v2.json) JSON object (`"NaN"`/`"I
 ## Agent Docs & Skill Endpoints
 
 - [llms.txt](https://api.friedman.jp/Friedman-cli/llms.txt) | [llms-full.txt](https://api.friedman.jp/Friedman-cli/stable/llms-full.txt) | [AGENTS.md](AGENTS.md) | [SKILL.md](skills/friedman-cli/SKILL.md)
-- Offline Skill (`< 2 ms` C99, zero checkout): `frdc skill install` (`--agent generic|claude|codex|antigravity|cursor`) or `frdc --format text skill print`
+- Offline Skill (`< 10 ms` C99 CLI / `< 1 ms` in-process MCP, zero checkout): `frdc skill install` (`--agent generic|claude|codex|antigravity|cursor`) or `frdc --format text skill print`
 - [Friedman-cli Docs](https://api.friedman.jp/Friedman-cli/stable/) | [MacroEconometricModels.jl Docs](https://api.friedman.jp/MacroEconometricModels.jl/stable/)
 - [envelope-v2.json](schema/envelope-v2.json) | [dag-v2.json](schema/dag-v2.json) | [clirule.md](docs/clirule.md) | [CHANGELOG.md](CHANGELOG.md)
 

@@ -6,7 +6,7 @@ license: GPL-3.0-only
 
 # Friedman-cli (`frdc`) Agent Skill
 
-Drive `frdc` **v2.0.0** (`MacroEconometricModels.jl` `=2.1.3`) reliably on shot 1 via Envelope v2 JSON, `< 2 ms` C99 discovery, and RFC 6902 self-healing.
+Drive `frdc` **v2.0.0** (`MacroEconometricModels.jl` `=2.1.3`) reliably on shot 1 via Envelope v2 JSON, `< 10 ms` C99 CLI / `< 1 ms` MCP discovery, and RFC 6902 self-healing.
 
 ## 1. Invocation Grammar & Handle Rules
 
@@ -15,9 +15,9 @@ Drive `frdc` **v2.0.0** (`MacroEconometricModels.jl` `=2.1.3`) reliably on shot 
 - **Shadowing**: Trailing op flags shadow global flags (`--horizons` on 27 ops, `--agent-id` on `job.submit`/`job.list`, `--format` on `report.refs`, `--view` on 4 ops). Put colliding global flags **before** the op: `frdc --horizons 0,1,4 irf --handle ws.jld2#var2 --horizons 20`.
 - **`--params` conflict**: Same key in `--params` and CLI fails (`usage/conflicting-options` + `suggested_patch`).
 - **6 positional shorthands only**: `run <spec>`, `schema [<pillar>|<op>]`, `job.{status,result,cancel} <id>`, `job.wait <id>...`.
-- **Handles (JLD2 v2)**: `m.jld2` (single; rejects `#key`), `ws.jld2#key` (bundle; requires `#key`, list via `handle.keys`), `$step_id` / `$step_id.field` (DAG arena), 13 colon-prefixed `:example` sets (`:denmark`, `:stackloss`, `:grunfeld`, `:mpdta`, `:mp_shocks`, `:gnp_hamilton`, `:nile`, `:pwt`, `:wiot`, `:ddcg`, `:fred_md`, `:fred_qd`, `:mroz`; bare name only on `data.example --dataset`), confined to `FRDC_DATA_ROOT`.
-- **Discovery (`< 2 ms`)**: `frdc schema` -> `frdc schema --search "<kw>"` -> `frdc schema --op <id>` (`structural.preset --list`, `plot --describe`).
-- **Offline Skill & MCP Resources (`< 2 ms` C99)**: `frdc --format text skill print [--file SKILL.md|recipes|structural-dsl|error-recovery|overwatch-env]` and `frdc skill install [--agent generic|claude|codex|antigravity|cursor] [--target <dir>] [--force]` work with zero repo checkout; `frdc serve --mcp` exposes `InitializeResult.instructions` plus `resources/read` for `frdc://docs/{quickref,footguns,recipes,skill}` and `frdc://schema/{op_id}`.
+- **Handles (JLD2 v2)**: `m.jld2` (single; rejects `#key`), `ws.jld2#key` (bundle; requires `#key`, list via `handle.keys`), `$step_id` / `$step_id.field` (DAG arena), 13 colon-prefixed `:example` sets (`:denmark`, `:stackloss`, `:grunfeld`, `:mpdta`, `:mp_shocks`, `:gnp_hamilton`, `:nile`, `:pwt`, `:wiot`, `:ddcg`, `:fred_md`, `:fred_qd`, `:mroz`; bare name only on `data.example --dataset`), confined to `FRDC_DATA_ROOT` (including `--params @file` resolved relative to caller CWD).
+- **Discovery (`< 10 ms` CLI / `< 1 ms` MCP & `--version`)**: `frdc schema` -> `frdc schema --search "<kw>"` -> `frdc schema --op <id>` (`structural.preset --list`, `plot --describe`).
+- **Offline Skill & MCP Resources (`< 10 ms` CLI / `< 1 ms` MCP)**: `frdc --format text skill print [--file SKILL.md|recipes|structural-dsl|error-recovery|overwatch-env]` and `frdc skill install [--agent generic|claude|codex|antigravity|cursor] [--target <dir>] [--force]` work with zero repo checkout; `frdc serve --mcp` exposes `InitializeResult.instructions` plus `resources/read` for `frdc://docs/{quickref,footguns,recipes,skill}` and `frdc://schema/{op_id}`.
 
 ## 2. 12-Pillar Map (403 Operations)
 
@@ -51,15 +51,15 @@ Drive `frdc` **v2.0.0** (`MacroEconometricModels.jl` `=2.1.3`) reliably on shot 
 
 ## 4. Top-16 Footguns (Condensed)
 
-1. **Shadowed flags**: Put global `--horizons`/`--format`/`--agent-id`/`--view` **before** op.
+1. **Shadowed flags & IRF `0..H-1`**: Put global `--horizons`/`--format`/`--agent-id`/`--view` **before** op; VAR `irf --horizons H` indexes `0..H-1`.
 2. **String arrays**: `array_string` rejects JSON ints (`{"policy_shocks": ["1"]}`, never `[1]`).
-3. **Unicode vs ASCII**: 48 presets take ASCII kwargs; custom DSL matches exact codepoints (`ρ` != `rho`).
+3. **Unicode vs ASCII**: 48 presets take ASCII kwargs; custom DSL matches exact codepoints (`ρ` != `rho`); `handle.show --view parameters` works across all block-based presets and Mode A/B economies.
 4. **DSL vs JSON**: `E_expect(...)` is JSON-only (`𝔼[...]` in `.jl`); 8 SAM blocks are bare in DSL, not `Presets.*`.
 5. **`:example` colon**: `--data :denmark` on compute ops; bare `denmark` only on `data.example --dataset`.
 6. **Single vs `#key`**: Never load bundle without `#key` or save `#key` into single `.jld2`.
 7. **Non-serializable types**: Never `--save` `LeontiefModel`, `GhoshModel`, `CompiledEconomy`, `PlotOutput`.
-8. **Multi-table `--select`**: Always pair `--view <name> --select <cols>`.
-9. **Structural handles**: `Economy` needs `--data` in `structural.estimate`; `EstimationProblem` makes it optional; post-est needs solved/posterior handle.
+8. **Multi-table `--select` & `--var-labels`**: Pair `--view <name> --select <cols>`; check `plot --describe` before `--var-labels` (e.g., `KalmanSmootherResult`, not `ImpulseResponse`).
+9. **Structural handles**: `Economy` needs `--data` in `structural.estimate`; `EstimationProblem` makes it optional; `--priors`/`--observe` accept handles, JSON strings, or inline objects (`:handle_or_json`); `structural.predictive --mode check` supports `--cols` and auto-subsets by `obj.observables`.
 10. **Estimator opts**: `HMC`/`NUTS`=`burnin`, `SMC`=`n_smc`, `SMC2`=`n_smc`+`n_particles`, `DSGEVAR`=`n_particles`, `tpf`=`--measurement-error`.
 11. **Heavy Bayesian**: Run `structural.estimate --scout` first; apply `suggested_patch` or `--unsafe-allow-heavy --async`.
 12. **`--parallel distributed`**: Keep default `auto`; `distributed` requires `>= 32 GiB` RAM (or `FRDC_WORKER_MEM_BUDGET_MB >= 750*N`).
@@ -70,7 +70,7 @@ Drive `frdc` **v2.0.0** (`MacroEconometricModels.jl` `=2.1.3`) reliably on shot 
 
 ## 5. RFC 6902 Self-Heal Loop
 
-Parse Envelope v2 stdout (`schema_version == 2`, exits `0..6`/`130`). If `status == "error"` and `error.retryable`, apply RFC 6902 `error.suggested_patch` (`add`/`replace`/`remove`) and retry (max 2x); else inspect `error.expected`, `error.fix_hint`, and `error.schema_ref` (`frdc schema --op <id>` or `frdc://schema/<id>`).
+Parse Envelope v2 stdout (`schema_version == 2`, exits `0..6`/`130`). If `status == "error"` and `error.retryable`, apply canonical `/params/...` RFC 6902 `error.suggested_patch` (`remove`+`add`/`replace`) verbatim to `{"params": ...}` and retry (max 2x); else inspect `error.expected`, `error.fix_hint`, and `error.schema_ref` (`frdc schema --op <id>` or `frdc://schema/<id>`).
 
 ## 6. On-Demand References
 

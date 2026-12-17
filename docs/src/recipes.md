@@ -4,7 +4,7 @@ Thirteen empirically verified recipes covering all 11 econometric pillars plus D
 
 ## 1. Progressive Zero-Julia Discovery & Offline Skill (`control`)
 
-Query live contracts and embedded Agent Skill docs in `< 2 ms` from C99 `FRDCACHE v3` (zero repo checkout) before running unfamiliar operations:
+Query live contracts and embedded Agent Skill docs with zero Julia startup (`< 1 ms` for `--version`/`daemon.*` and in-process MCP; `< 10 ms` cold C99 CLI `schema`/`skill` from `FRDCACHE v3`, zero repo checkout) before running unfamiliar operations:
 
 ```bash
 frdc --version                                # frdc-c99-smoke
@@ -52,10 +52,10 @@ frdc estimate timeseries garch --data garch_data.jld2 --save garch.jld2         
 
 ## 5. Multivariate VAR, Shadowed-Flag IRF, Forecast & Local Projections (`multivariate`)
 
-Note leading global `--horizons 0,1,4,8,12` before `irf` (output slice) versus trailing `--horizons 12` (IRF computation horizon). Drop sample-boundary `NaN` rows from `:mp_shocks` before Local Projections ([MEMs multivariate API](https://api.friedman.jp/MacroEconometricModels.jl/stable/api/multivariate/)):
+Note leading global `--horizons 0,1,4,8,12` before `irf` (output slice) versus trailing `--horizons 20` (VAR `irf` computes `H` horizons indexed `0..H-1`, so `--horizons 20` covers `0..19` including horizon `12`). Drop sample-boundary `NaN` rows from `:mp_shocks` before Local Projections ([MEMs multivariate API](https://api.friedman.jp/MacroEconometricModels.jl/stable/api/multivariate/)):
 
 ```bash
-frdc --horizons 0,1,4,8,12 irf --handle ws.jld2#var2 --horizons 12 --method cholesky --save ws.jld2#irf            # frdc-op-smoke
+frdc --horizons 0,1,4,8,12 irf --handle ws.jld2#var2 --horizons 20 --method cholesky --save ws.jld2#irf            # frdc-op-smoke
 frdc forecast run --handle ws.jld2#var2 --horizons 8                                                               # frdc-op-smoke
 frdc data dropna --handle :mp_shocks --vars ygap,infl,ffr,rr --save mp_clean.jld2                                  # frdc-op-smoke
 frdc estimate multivariate lp --data mp_clean.jld2 --cols ygap,infl,ffr,rr --shock rr --horizons 8 --save lp.jld2  # frdc-op-smoke
@@ -137,7 +137,7 @@ Execute VAR estimation -> parallel IRF (with headless `.svg` plot) + Forecast (w
     {
       "id": "irf",
       "op": "irf",
-      "params": {"handle": "$fit", "horizons": 12, "method": "cholesky"},
+      "params": {"handle": "$fit", "horizons": 20, "method": "cholesky"},
       "plot": "dag_irf.svg",
       "emit": {"horizons": [0, 1, 4, 8, 12]}
     },

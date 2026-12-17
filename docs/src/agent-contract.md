@@ -23,7 +23,7 @@ frdc [leading-global-flags] <op-path> [op-flags | --params <payload>] [trailing-
   4. `frdc job result <job_id>`
   5. `frdc job cancel <job_id>`
   6. `frdc job wait <job_id1> [<job_id2>...]`
-- **`--params` & Conflict Rule**: Accepts inline JSON `'{"data":":denmark","lags":2}'`, `@params.json`, or stdin `-`. Schemas enforce Draft 2020-12 (`additionalProperties: false`, `x-cli-flag`) across 11 types (`string`, `int`, `float`, `bool`, `symbol`, `handle`, `path`, `json`, `array_string`, `array_float`, `array_int`). Supplying the same key in both `--params` and a CLI flag throws `usage/conflicting-options` (exit `2`) with an RFC 6902 `remove` patch on `/params/<key>`.
+- **`--params` & Conflict Rule**: Accepts inline JSON `'{"data":":denmark","lags":2}'`, `@params.json` (resolved relative to caller CWD and strictly confined by `FRDC_DATA_ROOT`, with sanitized JSON parse errors), or stdin `-`. Schemas enforce Draft 2020-12 (`additionalProperties: false`, `x-cli-flag`) across 12 types (`string`, `int`, `float`, `bool`, `symbol`, `handle`, `handle_or_json`, `path`, `json`, `array_string`, `array_float`, `array_int`; `handle_or_json` accepts a handle path, JSON string, or inline JSON object). Supplying the same key in both `--params` and a CLI flag throws `usage/conflicting-options` (exit `2`) with an RFC 6902 `remove` patch on `/params/<key>`.
 
 ### Global (26) & Meta (4) Flags
 
@@ -55,7 +55,7 @@ frdc [leading-global-flags] <op-path> [op-flags | --params <payload>] [trailing-
 | `--no-daemon` | `false` | Bypass Overwatch and `frdc-engine` daemon |
 | `--no-overwatch` | `false` | **C99 binary ONLY**: sets `FRDC_OVERWATCH=0` and strips flag before Julia |
 | `--unsafe-allow-heavy` | `false` | Bypass pre-flight memory and `--parallel distributed` guardrails |
-| `--version` / `--help` / `--warranty` / `--conditions` | — | Meta flags (`--version`/`--help` serve in `< 5 ms` from C99 `FRDCACHE v3`) |
+| `--version` / `--help` / `--warranty` / `--conditions` | — | Meta flags (`--version` skips pack load in `< 1 ms`; `--help` serves in `< 10 ms` from C99 `FRDCACHE v3`) |
 
 > **C99-only note**: `--no-overwatch` and `frdc job submit -- <op> <flags>` exist ONLY in compiled C99 `bin/frdc`. In dev/source shims, export `FRDC_OVERWATCH=0` and use portable `frdc job submit --op <id> --params '{...}'`.
 
@@ -112,7 +112,7 @@ Strictly exit codes **`0..6`** plus **`130`** (**no exit code `7`**). Full 161-c
 | `DataValidationError` | `data/validation` (`3`) | `false` | Extracts `columns` (`field`), `n_missing` (`got`); run `data.dropna`/`data.fix` |
 | `SerializationError` | `data/serialization` (`3`) | `false` | Verify JLD2 v2 integrity (`handle.info`) or re-save |
 | `SpecificationError` | `spec/invalid` (`4`) | `true` | Extracts `context`; inspect lags, sample size, or bounds |
-| `ConvergenceError` | `model/convergence` (`5`) | `true` | Reports `tol` vs `residual`/`iters`; emits RFC 6902 patch doubling `/max_iter` |
+| `ConvergenceError` | `model/convergence` (`5`) | `true` | Reports `tol` vs `residual`/`iters`; emits RFC 6902 patch doubling `/params/max_iter` |
 | `IdentificationError` | `model/identification` (`5`) | `true` | Reports `required_rank` vs `rank`; revise restrictions/instruments |
 | `SingularSystemError` | `model/singular` (`5`) | `true` | Lists `collinear_vars` & `cond`; drop collinear cols or cut lags |
 | `DSGESolveError` | `model/dsge-solve` (`5`) | `true` | Check steady state, Blanchard–Kahn determinacy, or solver opts |
@@ -123,7 +123,7 @@ Strictly exit codes **`0..6`** plus **`130`** (**no exit code `7`**). Full 161-c
 `error` carries `{code, exit_code, retryable, message, mems_exception?, field?, expected?, got?, fix_hint?, suggested_patch?, schema_ref?}`:
 
 - **Both live `schema_ref` formats**: Schema/parser validators emit `"frdc schema --op <id>"`; exception mapping and guardrails emit `"frdc://schema/<id>"`. Normalize both by extracting trailing `<id>`.
-- **RFC 6902 `suggested_patch`**: JSON Patch (`add`/`remove`/`replace`) emitted for typos (Levenshtein), missing required params, invalid types/choices/presets/solvers/estimators/filters, estimator option traps (`n_warmup`->`burnin`, `n_particles`<->`n_smc`), `--params` conflicts, `ConvergenceError`, and memory guardrail clamps.
+- **RFC 6902 `suggested_patch`**: JSON Patch (`add`/`remove`/`replace`) targeting canonical `/params/...` pointers with `retryable = true`, emitted for typos (Levenshtein), missing required params, invalid types/choices/presets/solvers/estimators/filters, two-op `remove`+`add` key renames (estimator option traps `n_warmup`->`burnin` and `n_particles`<->`n_smc`, preset overrides), `--params` conflicts, `ConvergenceError`, and memory guardrail clamps.
 - **Self-heal loop**: On `retryable == true`, apply `suggested_patch` to `--params` (or inspect `frdc schema --op <id>`) and retry once.
 
 ## JLD2 v2 Handles, Bundles & `FRDC_DATA_ROOT`
@@ -139,11 +139,11 @@ Persistence uses strictly `MacroEconometricModels` pure JLD2 v2 (`format_version
 
 The 8 `core` ops (`handle.info`, `handle.keys`, `handle.show`, `handle.compare`, `handle.manifest`, `handle.diff-manifests`, `handle.reproduce`, `handle.export-script`) inspect, compare, verify, and export handles.
 
-- **`FRDC_DATA_ROOT`**: Confines every read, `--save`, `--save-plot`, checkpoint, spill, and DAG `@file` via `realpath` on deepest existing ancestor (`usage/path-denied`, exit `2`).
+- **`FRDC_DATA_ROOT`**: Confines every read, `--params @file` (relative to caller CWD), `--save`, `--save-plot`, checkpoint, spill, and DAG `@file` via `realpath` on deepest existing ancestor (`usage/path-denied`, exit `2`).
 - **Non-serializable types**: `CompiledEconomy`, `LeontiefModel`, `GhoshModel`, `PlotOutput`, `PartitionedLikelihood`, solver/estimator/filter config structs, and sub-block primitives (`TwoStateEmployment`, sovereign cost/lender structs) fail with `data/not-serializable` (exit `3`); persist parent `Economy`/`IOData`, use DAG `$step_id`, or export via `plot --out`.
 
 ## Direct `report`, Headless `plot` & `GPL-3.0-only` Note
 
 - **`reporting`** ([MEMs reporting API](https://api.friedman.jp/MacroEconometricModels.jl/stable/api/reporting/)): `report --handle <ref> --backend text|latex|html [--conf-level] [--repro] [--max-rows]`; `report.refs` emits `text`/`bibtex`/`latex`/`html` (put global `--format text` before `report refs --format bibtex`).
-- **`plotting`** ([MEMs plotting API](https://api.friedman.jp/MacroEconometricModels.jl/stable/api/plotting/)): Headless `.svg`/`.png`/`.pdf`/`.html` via `plot --out`, `--batch`, or `--save-plot` (`--describe` inspects without writing; `--var-labels` sets labels; returns `ArtifactPayload(kind="plot")` with `dimensions_px` and panel metadata).
+- **`plotting`** ([MEMs plotting API](https://api.friedman.jp/MacroEconometricModels.jl/stable/api/plotting/)): Headless `.svg`/`.png`/`.pdf`/`.html` via `plot --out`, `--batch`, or `--save-plot` (`--describe` inspects without writing; `--var-labels` is supported only on handle types exposing `var_labels` — check `plot --describe`, e.g., `KalmanSmootherResult`, not `ImpulseResponse`; returns `ArtifactPayload(kind="plot")` with `dimensions_px` and panel metadata).
 - **`GPL-3.0-only` standalone note**: `LocalPreferences.toml` pins `[FFTW] provider = "fftw"` (zero MKL). `Ipopt` and `PATHSolver` are **excluded** from standalone bundles and appear solely as upstream optional-dependency error pass-throughs (`env/missing-optional-dep`, exit `6`) in custom source environments.

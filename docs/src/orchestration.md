@@ -10,7 +10,7 @@
 | Multi-step dependent pipeline (`>= 2` ops, fan-out IRFs/forecasts/plots/reports) | **`frdc run`** (DAG v2) | Zero-copy `ObjectArena` (`$step`), automatic parallel waves, `emit: false` hides intermediates, 1 envelope |
 | Parameter grid across 1 preset, DSL, handle, or op | **`frdc sweep`** | Reuses `CompiledEconomy` IR cache (64-entry LRU), homotopy snake warm-start, 1 compact table + 1 atomic bundle |
 | Long-running MCMC/SMC/HANK/sweep (`> 10 s`) or concurrent agent batch | **`frdc job.*`** / `--async` / `--async-fallback` | Zero-polling `job wait --all\|--any`, durable NDJSON WAL, per-agent wall/RAM budgets (requires Overwatch) |
-| Interactive LLM tool loop (Claude/Cursor/Codex/custom agent) | **`frdc serve --mcp`** | `< 2 ms` C99 discovery, 128 concurrent slots, `_meta.progressToken`, `notifications/cancelled`, 64 KiB auto-spill |
+| Interactive LLM tool loop (Claude/Cursor/Codex/custom agent) | **`frdc serve --mcp`** | `< 1 ms` in-process MCP discovery, 128 concurrent slots, `_meta.progressToken`, `notifications/cancelled`, 64 KiB auto-spill |
 
 ## Single-Shot Parallel DAG v2 (`frdc run`)
 
@@ -49,6 +49,10 @@ cat pipeline.json | frdc run -    # Standard input
 2. **Parallel Wave Fan-Out & Zero-Copy `ObjectArena`**: Independent nodes in the same topological wave run concurrently under the thread-budget scheduler. Each node's Julia object enters `ObjectArena` with reference count equal to its exact consumer count and is evicted immediately via `arena_release!` once consumers finish or skip.
 3. **Bit-Identical Seeding & Error Policies**: Per-node `Xoshiro(hash(dag_seed, hash(node_id)))` guarantees identical outputs across 1-thread and multi-thread runs. `fail_fast` cancels remaining waves immediately; `continue_independent` skips only transitive dependents of the failed node and returns `status = "partial"`.
 
+```@raw html
+<!-- frdc-dag-smoke -->
+```
+
 ```json
 {
   "schema_version": 2,
@@ -56,7 +60,7 @@ cat pipeline.json | frdc run -    # Standard input
   "on_error": "continue_independent",
   "nodes": [
     {"id": "fit", "op": "estimate.multivariate.var", "params": {"data": ":denmark", "cols": ["LRM", "LRY", "IBO", "IDE"], "lags": 2}, "persist": "ws.jld2#var2", "emit": false},
-    {"id": "irf", "op": "irf", "params": {"handle": "$fit", "horizons": 12, "method": "cholesky"}, "plot": {"out": "irf.svg", "theme": "default", "var_labels": ["LRM", "LRY", "IBO", "IDE"]}, "emit": {"horizons": [0, 1, 4, 8, 12]}},
+    {"id": "irf", "op": "irf", "params": {"handle": "$fit", "horizons": 20, "method": "cholesky"}, "plot": {"out": "irf.svg", "theme": "default"}, "emit": {"horizons": [0, 1, 4, 8, 12]}},
     {"id": "fc", "op": "forecast.run", "params": {"handle": "$fit", "horizons": 8}, "report": "latex"}
   ]
 }
@@ -80,7 +84,7 @@ Long-running MCMC, SMC, HANK, or sweep jobs execute asynchronously under Overwat
   - **Portable** (works in C99 CLI, Julia source shim, and MCP `frdc_job`): `frdc job submit --op estimate.multivariate.bvar --params '{"data":":denmark","lags":2,"n_draws":2000}' --save bvar.jld2`
   - **C99-only shorthand**: `frdc job submit -- estimate multivariate bvar --data :denmark --lags 2 --n-draws 2000 --save bvar.jld2`
 - **Inline Async Flags**: Pass `--async` on any command to submit detached immediately, or `--async-fallback --wait-ms 5000` so fast calls return inline while slow calls promote seamlessly to a WAL-backed async job after `5000 ms` without interrupting the worker.
-- **WAL & Crash Recovery**: Overwatch persists `journal.wal` and atomic `results/<job_id>.json` (`<= 256 MiB` / `1 h` LRU retention; `256 KiB` inline result cap) under `FRDC_STATE_DIR` (default `$XDG_STATE_HOME/frdc/jobs` or `$HOME/.local/state/frdc/jobs`; Windows `%LOCALAPPDATA%\frdc\jobs`). On restart, WAL replay reconciles orphaned `queued`/`running` jobs to `state = "failed"`, `error_code = "env/broker-restarted"`.
+- **WAL, Structured Status & Crash Recovery**: Overwatch persists `journal.wal` and atomic `results/<job_id>.json` (`<= 256 MiB` / `1 h` LRU retention; `256 KiB` inline result cap) under `FRDC_STATE_DIR` (default `$XDG_STATE_HOME/frdc/jobs` or `$HOME/.local/state/frdc/jobs`; Windows `%LOCALAPPDATA%\frdc\jobs`). On restart, WAL replay reconciles orphaned `queued`/`running` jobs to `state = "failed"`, `error_code = "env/broker-restarted"`. `frdc daemon status` emits structured multi-table views (`summary`, `workers`, `queues`, `scheduler`, plus `cache`/`compute_dedup` when present; zero stringified `Dict(...)` cells), and Overwatch detaches from transient caller CWDs on startup.
 
 ## Homotopy Parameter Sweeps (`frdc sweep`)
 
@@ -97,7 +101,7 @@ Long-running MCMC, SMC, HANK, or sweep jobs execute asynchronously under Overwat
 
 ## Multiplexed Pillar-Scoped MCP Server (`frdc serve --mcp`)
 
-`frdc serve --mcp` serves Model Context Protocol **`protocolVersion: "2024-11-05"`** over newline-delimited JSON-RPC 2.0 on stdio. In standalone C99 builds (`bin/frdc`), `mcp_proxy.c` answers `initialize`, `ping`, `tools/list`, `resources/list`, `resources/templates/list`, `resources/read`, `frdc_discover`, and `frdc_schema` in `< 2 ms` from `FRDCACHE v3` with zero Julia spawn, and multiplexes up to **`128`** concurrent out-of-order `tools/call` streams over `FRDIPC v3` to Overwatch.
+`frdc serve --mcp` serves Model Context Protocol **`protocolVersion: "2024-11-05"`** over newline-delimited JSON-RPC 2.0 on stdio. In standalone C99 builds (`bin/frdc`), `mcp_proxy.c` loads `FRDCACHE v3` once at proxy start and answers `initialize`, `ping`, `tools/list`, `resources/list`, `resources/templates/list`, `resources/read`, `frdc_discover`, and `frdc_schema` in `< 1 ms` in-process with zero Julia spawn, multiplexing up to **`128`** concurrent out-of-order `tools/call` streams over `FRDIPC v3` to Overwatch.
 
 ### Orthogonal Mode × Pillar Tool Exposure
 
@@ -110,7 +114,7 @@ Long-running MCMC, SMC, HANK, or sweep jobs execute asynchronously under Overwat
 
 ### Self-Teaching Instructions & MCP Resources
 
-`frdc serve --mcp` teaches connecting LLM clients automatically with zero Julia startup (`< 2 ms` from embedded `FRDCACHE v3` in C99; identical payloads in pure-Julia `serve_mcp`):
+`frdc serve --mcp` teaches connecting LLM clients automatically with zero Julia startup (`< 1 ms` in-process from embedded `FRDCACHE v3` in C99; identical payloads in pure-Julia `serve_mcp`):
 
 - **`InitializeResult.instructions`**: Every `initialize` response emits a compact (`<= 350 tok`) bootstrap card under top-level `instructions` (progressive discovery, JLD2 v2 handle/bundle rules, `:example` colon rule, top footguns, and RFC 6902 self-heal) alongside `capabilities.resources = {"subscribe": false, "listChanged": false}`.
 - **`resources/list`**: Exposes four lowered `text/markdown` operational docs (stripped of Documenter `@id`/`@ref`/`@raw` syntax):

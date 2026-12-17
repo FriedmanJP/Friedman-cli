@@ -4,7 +4,7 @@
 
 ## Progressive 3-Depth Discovery
 
-All 403 operation schemas total `~258k` tokens combined; never bulk-load them. Query Draft 2020-12 contracts on demand (`< 2 ms` in-process from C99 `FRDCACHE v3`):
+All 403 operation schemas total `~258k` tokens combined; never bulk-load them. Query Draft 2020-12 contracts on demand (`< 10 ms` cold C99 CLI; `< 1 ms` in-process MCP & `--version`/`daemon.*`):
 
 ```bash
 frdc schema                                  # Depth 0: 12 pillars & op counts (~148 tok)
@@ -65,5 +65,5 @@ Every op maps to a 12-bit `--pillars` bitmask (`0x0FFF` = all 403; `control` `0x
 | `llms-full.txt` | [stable/llms-full.txt](https://api.friedman.jp/Friedman-cli/stable/llms-full.txt) | Concatenated 9 `core` pages (`<= 32.5k tok`) |
 | `.md` Mirrors | `https://api.friedman.jp/Friedman-cli/stable/<page>.md` | Clean YAML-frontmatter Markdown per page |
 | JSON Schemas | [envelope-v2.json](https://api.friedman.jp/Friedman-cli/stable/schema/envelope-v2.json) & [dag-v2.json](https://api.friedman.jp/Friedman-cli/stable/schema/dag-v2.json) | Normative Draft 2020-12 wire & DAG schemas |
-| Agent Skill | `skills/friedman-cli/SKILL.md`, `frdc skill install\|print` | Offline `agentskills.io` bundle (`< 2 ms` C99, zero repo checkout) & `AGENTS.md` |
+| Agent Skill | `skills/friedman-cli/SKILL.md`, `frdc skill install\|print` | Offline `agentskills.io` bundle (`< 10 ms` C99 CLI / `< 1 ms` MCP, zero repo checkout) & `AGENTS.md` |
 | MCP Resources | `frdc://docs/{quickref,footguns,recipes,skill}`, `frdc://schema/{op_id}` | Zero-Julia `InitializeResult.instructions` + on-demand docs & live schemas |

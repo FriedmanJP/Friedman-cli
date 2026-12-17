@@ -336,6 +336,24 @@ jobs:
               --json-out "$PWD/build/bench-${{ matrix.platform }}.json" \
               --enforce
 
+      - name: Run standalone E2E release smoke (Linux, offline)
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          set -euo pipefail
+          SMOKE_HOME="$(mktemp -d)"
+          SMOKE_DEPOT="$(mktemp -d)"
+          SMOKE_TMP="$(mktemp -d)"
+          trap 'rm -rf "$SMOKE_HOME" "$SMOKE_DEPOT" "$SMOKE_TMP"' EXIT
+          env -i \
+            PATH="/usr/bin:/bin" \
+            HOME="$SMOKE_HOME" \
+            TMPDIR="$SMOKE_TMP" \
+            JULIA_DEPOT_PATH="$SMOKE_DEPOT" \
+            JULIA_PKG_OFFLINE="true" \
+            python3 tools/smoke_release_e2e.py \
+              --bin "$PWD/build/frdc/bin/frdc"
+
       - name: Enforce release latency budgets (Windows, offline)
         if: runner.os == 'Windows'
         shell: pwsh
@@ -364,6 +382,36 @@ jobs:
               --json-out "build/bench-${{ matrix.platform }}.json" `
               --enforce
             if ($LASTEXITCODE -ne 0) { throw "bench_release.py failed with exit code $LASTEXITCODE" }
+          } finally {
+            $env:PATH = $OrigPath
+            $env:JULIA_DEPOT_PATH = $OrigDepot
+            $env:JULIA_PKG_OFFLINE = $OrigOffline
+            $env:JULIA_OBJCACHE = $OrigObjcache
+            Remove-Item -Path $EmptyDepot -Recurse -Force -ErrorAction SilentlyContinue
+          }
+
+      - name: Run standalone E2E release smoke (Windows, offline)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $PyExe = (Get-Command python3, python -ErrorAction SilentlyContinue | Select-Object -First 1).Source
+          if (-not $PyExe) { throw "Python not found on PATH" }
+          $CleanPath = "$env:SystemRoot\System32;$env:SystemRoot;$env:SystemRoot\System32\Wbem"
+          $EmptyDepot = Join-Path $env:TEMP ("frdc-smoke-depot-" + [System.Guid]::NewGuid().ToString("N"))
+          New-Item -ItemType Directory -Path $EmptyDepot -Force | Out-Null
+          $OrigPath = $env:PATH
+          $OrigDepot = $env:JULIA_DEPOT_PATH
+          $OrigOffline = $env:JULIA_PKG_OFFLINE
+          $OrigObjcache = $env:JULIA_OBJCACHE
+          try {
+            $env:PATH = $CleanPath
+            $env:JULIA_DEPOT_PATH = $EmptyDepot
+            $env:JULIA_PKG_OFFLINE = "true"
+            Remove-Item Env:JULIA_OBJCACHE -ErrorAction SilentlyContinue
+            & $PyExe tools/smoke_release_e2e.py `
+              --bin "build/frdc/bin/frdc.exe"
+            if ($LASTEXITCODE -ne 0) { throw "smoke_release_e2e.py failed with exit code $LASTEXITCODE" }
           } finally {
             $env:PATH = $OrigPath
             $env:JULIA_DEPOT_PATH = $OrigDepot

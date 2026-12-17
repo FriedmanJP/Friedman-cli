@@ -49,7 +49,7 @@ frdc estimate timeseries garch --data :gnp_hamilton --save garch.jld2
 # Fit VAR(2) on :denmark into a workspace bundle
 frdc estimate multivariate var --data :denmark --cols LRM,LRY,IBO,IDE --lags 2 --save ws.jld2#var2
 
-# Leading global --horizons slices output; trailing op --horizons sets compute horizon
+# Leading global --horizons slices output; trailing op --horizons H computes horizons 0..H-1 (so 20 covers 0..19 including 12)
 frdc --horizons 0,1,4,8,12 irf --handle ws.jld2#var2 --horizons 20 \
   --method cholesky --ci-method bootstrap --n-boot 200 --save ws.jld2#irf
 
@@ -112,7 +112,7 @@ frdc structural policy causal-effects --handle ws.jld2#irf --policy-shocks 1 \
 
 ## 10. Single-Shot Parallel DAG (`run`)
 
-Pass inline JSON, `@pipeline.json`, or `--spec -` on stdin. Wave 1 runs `fit` (`emit: false`); Wave 2 fans out `irf` and `forecast.run` concurrently over zero-copy `$fit`:
+Pass inline JSON, `@pipeline.json`, or `--spec -` on stdin. Wave 1 runs `fit` (`emit: false`); Wave 2 fans out `irf` (VAR `irf` computes `H` horizons indexed `0..H-1`, so `"horizons": 20` covers `0..19` including `12`) and `forecast.run` concurrently over zero-copy `$fit`:
 
 ```bash
 frdc run --spec - <<'EOF'
@@ -131,7 +131,7 @@ frdc run --spec - <<'EOF'
     {
       "id": "irf",
       "op": "irf",
-      "params": { "handle": "$fit", "horizons": 12, "method": "cholesky" },
+      "params": { "handle": "$fit", "horizons": 20, "method": "cholesky" },
       "plot": { "out": "irf.svg", "theme": "default" },
       "emit": { "horizons": [0, 1, 4, 8, 12] }
     },
