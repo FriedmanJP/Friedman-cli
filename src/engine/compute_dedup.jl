@@ -5,6 +5,7 @@
 # Licensed under GPL-3.0-only. See LICENSE for details.
 
 const _DEDUP_IGNORED_KEYS = ("save", "save_plot", "out", "overwrite")
+const _DEDUP_HANDLE_ARRAY_NAMES = (:handles, :members, :forecasts, :models, :paths, :files)
 const _DEDUP_DIRECT_HASH_MAX_BYTES = 4 * 1024 * 1024
 const _FILE_DIGEST_CACHE_MAX = 4096
 const _FILE_DIGEST_CACHE = Base.Lockable(Dict{Tuple{String,String},String}(), ReentrantLock())
@@ -179,10 +180,33 @@ function _sha_val!(ctx::SHA.SHA256_CTX, val)::Nothing
     return nothing
 end
 
+function _looks_like_file_or_ref(raw_str::AbstractString)::Bool
+    s = strip(String(raw_str))
+    isempty(s) && return false
+    (startswith(s, "\$") || startswith(s, ":")) && return true
+    (contains(s, '#') || contains(s, '/') || contains(s, '\\')) && return true
+    low = lowercase(s)
+    return any(ext -> endswith(low, ext), (".jld2", ".csv", ".tsv", ".json", ".jl", ".txt", ".parquet"))
+end
+
 function _dedup_input_digest(ptype::Symbol, raw_str::AbstractString, ctx::ExecutionContext)::Union{Nothing,String}
     s = strip(String(raw_str))
     isempty(s) && return "lit:"
-    (startswith(s, ":") || startswith(s, "\$")) && return "lit:" * s
+    startswith(s, ":") && return "lit:" * s
+    if startswith(s, "\$")
+        body = ncodeunits(s) >= 2 ? s[2:end] : ""
+        isempty(body) && return nothing
+        dot_idx = findfirst('.', body)
+        base_id = dot_idx === nothing ? body : String(body[1:prevind(body, dot_idx)])
+        isempty(base_id) && return nothing
+        found, val = lock(ctx.arena.store) do d
+            entry = get(d, base_id, nothing)
+            entry === nothing ? (false, nothing) : (true, entry[1])
+        end
+        found || return nothing
+        return "arena:" * string(objectid(ctx.arena); base = 16) * ":" *
+            string(objectid(val); base = 16) * ":" * s
+    end
     path_part, key_part = s, nothing
     if ptype === :handle
         hash_idx = findfirst('#', s)
@@ -213,9 +237,10 @@ end
 
 Compute a deterministic SHA-256 semantic cache key for pure compute operation `spec`,
 hashing `spec.id`, canonical sorted parameters (excluding output-only keys `save`,
-`save_plot`, `out`, `overwrite`), `ctx.seed`, input `:handle`/`:path` content digests,
+`save_plot`, `out`, `overwrite`), `ctx.cwd`, `ctx.data_root`, `ctx.seed`, input
+`:handle`/`:path`/handle-array content digests (including live `ctx.arena` identity),
 `FRDC_VERSION`, and `MEMS_VERSION`. Returns `nothing` when `!spec.pure_compute` or an
-input file/handle cannot be resolved.
+input file/handle/arena reference cannot be resolved.
 """
 function compute_dedup_key(spec::OpSpec, params::AbstractDict, ctx::ExecutionContext)::Union{Nothing,String}
     spec.pure_compute || return nothing
@@ -237,6 +262,7 @@ function compute_dedup_key(spec::OpSpec, params::AbstractDict, ctx::ExecutionCon
     sha_ctx = SHA.SHA256_CTX()
     _sha_str!(sha_ctx, "v1"); _sha_str!(sha_ctx, spec.id)
     _sha_str!(sha_ctx, FRDC_VERSION); _sha_str!(sha_ctx, MEMS_VERSION)
+    _sha_str!(sha_ctx, ctx.cwd); _sha_str!(sha_ctx, something(ctx.data_root, ""))
     _sha_u64!(sha_ctx, ctx.seed); _sha_u64!(sha_ctx, UInt64(length(entries)))
 
     for (k, v) in entries
@@ -250,8 +276,51 @@ function compute_dedup_key(spec::OpSpec, params::AbstractDict, ctx::ExecutionCon
             dig = _dedup_input_digest(:handle, v, ctx)
             if dig !== nothing
                 _sha_tag!(sha_ctx, 0x20); _sha_str!(sha_ctx, dig)
+            elseif startswith(strip(String(v)), "\$")
+                return nothing
             else
                 _sha_val!(sha_ctx, v)
+            end
+        elseif ps !== nothing && ps.type === :array_string && (v isa AbstractVector || v isa Tuple)
+            is_handle_arr = ps.name in _DEDUP_HANDLE_ARRAY_NAMES
+            _sha_tag!(sha_ctx, 0x21); _sha_u64!(sha_ctx, UInt64(length(v)))
+            for el in v
+                if el isa AbstractString
+                    if is_handle_arr
+                        dig = _dedup_input_digest(:handle, el, ctx)
+                        dig === nothing && return nothing
+                        _sha_tag!(sha_ctx, 0x20); _sha_str!(sha_ctx, dig)
+                    elseif _looks_like_file_or_ref(el)
+                        dig = _dedup_input_digest(:handle, el, ctx)
+                        if dig !== nothing
+                            _sha_tag!(sha_ctx, 0x20); _sha_str!(sha_ctx, dig)
+                        elseif startswith(strip(String(el)), "\$")
+                            return nothing
+                        else
+                            _sha_val!(sha_ctx, el)
+                        end
+                    else
+                        _sha_val!(sha_ctx, el)
+                    end
+                else
+                    _sha_val!(sha_ctx, el)
+                end
+            end
+        elseif ps !== nothing && ps.type === :json && (ps.name in _DEDUP_HANDLE_ARRAY_NAMES) && (v isa AbstractVector || v isa Tuple)
+            _sha_tag!(sha_ctx, 0x21); _sha_u64!(sha_ctx, UInt64(length(v)))
+            for el in v
+                if el isa AbstractString && _looks_like_file_or_ref(el)
+                    dig = _dedup_input_digest(:handle, el, ctx)
+                    if dig !== nothing
+                        _sha_tag!(sha_ctx, 0x20); _sha_str!(sha_ctx, dig)
+                    elseif startswith(strip(String(el)), "\$")
+                        return nothing
+                    else
+                        _sha_val!(sha_ctx, el)
+                    end
+                else
+                    _sha_val!(sha_ctx, el)
+                end
             end
         else
             _sha_val!(sha_ctx, v)

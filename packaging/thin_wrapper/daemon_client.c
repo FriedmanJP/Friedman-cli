@@ -1667,7 +1667,8 @@ static int ipc_argv_needs_stdin(int argc, char **argv) {
         if (!a) continue;
         if (strcmp(a, "-") == 0 ||
             (strncmp(a, "--spec=-", 8) == 0 && a[8] == '\0') ||
-            (strncmp(a, "--params=-", 10) == 0 && a[10] == '\0')) {
+            (strncmp(a, "--params=-", 10) == 0 && a[10] == '\0') ||
+            (strncmp(a, "--file=-", 8) == 0 && a[8] == '\0')) {
             return 1;
         }
     }
@@ -1768,7 +1769,7 @@ int frdc_daemon_exec(
         } else if (strcmp(fbuf, "--budget-ram-mb") == 0) {
             const char *v = val ? val : ((i + 1 < argc) ? argv[++i] : NULL);
             if (v && ipc_parse_nonneg_i64(v, &budget_ram_val)) has_budget_ram = 1;
-        } else if (strcmp(fbuf, "--agent-id") == 0) {
+        } else if (strcmp(fbuf, "--agent-id") == 0 || strcmp(fbuf, "--caller-agent-id") == 0) {
             const char *v = val ? val : ((i + 1 < argc) ? argv[++i] : NULL);
             if (v && v[0] != '\0') agent_id_arg = v;
         }
@@ -1797,6 +1798,30 @@ int frdc_daemon_exec(
     if (data_root && data_root[0] != '\0') {
         yyjson_mut_obj_add_str(doc, root, "data_root", data_root);
     }
+
+    yyjson_mut_val *env_obj = yyjson_mut_obj(doc);
+    if (sock_path[0] != '\0') {
+        yyjson_mut_obj_add_str(doc, env_obj, "FRDC_SOCKET", sock_path);
+    }
+    if (data_root && data_root[0] != '\0') {
+        yyjson_mut_obj_add_str(doc, env_obj, "FRDC_DATA_ROOT", data_root);
+    }
+    static const char *const fwd_env_keys[] = {
+        "HOME",
+        "USERPROFILE",
+        "FRDC_WORKER_MEM_BUDGET_MB",
+        "FRDC_MAX_OUTPUT_BYTES",
+        "FRDC_CACHE_PACK",
+        "FRDC_AGENT_ID",
+    };
+    for (size_t ei = 0U; ei < sizeof(fwd_env_keys) / sizeof(fwd_env_keys[0]); ei++) {
+        const char *ek = fwd_env_keys[ei];
+        const char *ev = getenv(ek);
+        if (ev && ev[0] != '\0') {
+            yyjson_mut_obj_add_str(doc, env_obj, ek, ev);
+        }
+    }
+    yyjson_mut_obj_add_val(doc, root, "env", env_obj);
 
     const char *eff_agent = agent_id_arg ? agent_id_arg : getenv("FRDC_AGENT_ID");
     if (eff_agent && eff_agent[0] != '\0') {

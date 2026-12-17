@@ -89,6 +89,18 @@ function parse_dag_spec(raw)::Dict{String,Any}
     end
     parsed["on_error"] = String(on_err)
 
+    if haskey(parsed, "seed") && parsed["seed"] !== nothing
+        sv = parsed["seed"]
+        if sv isa Bool || !(sv isa Integer)
+            _dag_usage_err(
+                "usage/invalid-dag", "Invalid DAG 'seed' value '$(sv)'; expected integer or null.";
+                field = "seed", expected = "integer or null", got = string(sv),
+                fix_hint = "Pass an integer seed (e.g. 42) or null.",
+            )
+        end
+        parsed["seed"] = _normalize_seed(sv)
+    end
+
     nodes_raw = get(parsed, "nodes", nothing)
     (nodes_raw isa AbstractVector && !isempty(nodes_raw)) || _dag_usage_err(
         "usage/invalid-dag", "DAG specification must include a non-empty 'nodes' array.";
@@ -186,6 +198,12 @@ function validate_dag(
             field="nodes[$(idx)].id",
         )
         nid = String(strip(String(nid_raw)))
+        contains(nid, '.') && _dag_usage_err(
+            "usage/invalid-dag",
+            "DAG node id '$(nid)' cannot contain '.'; use '_' or '-' so '\$step.field' references are unambiguous.";
+            field = "nodes[$(idx)].id", got = nid,
+            fix_hint = "Rename node '$(nid)' using '_' or '-' instead of '.'.",
+        )
         node["id"] = nid
         haskey(node_by_id, nid) && _dag_usage_err(
             "usage/dag-duplicate-id", "Duplicate DAG node id '$(nid)'.";
@@ -328,7 +346,33 @@ end
 _is_bare_arena_ref(v)::Bool =
     v isa AbstractString && startswith(v, "\$") && ncodeunits(v) >= 2 && !contains(v[2:end], ".")
 
-function _resolve_node_params(spec::OpSpec, raw_params::Dict{String,Any}, arena::ObjectArena)::Dict{String,Any}
+_is_dotted_arena_ref(v)::Bool =
+    v isa AbstractString && startswith(v, "\$") && ncodeunits(v) >= 2 && contains(v[2:end], ".")
+
+function _stash_arena_field!(
+    arena::ObjectArena,
+    node_id::String,
+    key::String,
+    val,
+    temp_keys::Union{Nothing,Vector{String}},
+)::String
+    slot = "__dag_field_$(node_id)_$(key)"
+    if temp_keys !== nothing
+        n_dup = count(==(slot), temp_keys)
+        n_dup > 0 && (slot *= "_" * string(n_dup + 1))
+        push!(temp_keys, slot)
+    end
+    arena_put!(arena, slot, val, 1)
+    return "\$" * slot
+end
+
+function _resolve_node_params(
+    spec::OpSpec,
+    raw_params::Dict{String,Any},
+    arena::ObjectArena;
+    node_id::String = "node",
+    temp_keys::Union{Nothing,Vector{String}} = nothing,
+)::Dict{String,Any}
     ptype_by_key = Dict{String,Symbol}()
     for p in spec.params
         sname = string(p.name)
@@ -340,14 +384,34 @@ function _resolve_node_params(spec::OpSpec, raw_params::Dict{String,Any}, arena:
     for (k, v) in pairs(raw_params)
         ks = String(k)
         pt = get(ptype_by_key, ks, :any)
-        if (pt == :handle || pt == :path || pt == :handle_or_json) && _is_bare_arena_ref(v)
-            resolved[ks] = String(v)
+        if pt in (:handle, :path, :handle_or_json) && _is_bare_arena_ref(v)
+            if pt === :path
+                av = arena_get(arena, String(v)[2:end])
+                resolved[ks] = av isa AbstractString ? String(av) : String(v)
+            else
+                resolved[ks] = String(v)
+            end
+        elseif pt in (:handle, :path, :handle_or_json) && _is_dotted_arena_ref(v)
+            val = _resolve_arena_value(v, arena)
+            if val isa AbstractString || (pt === :handle_or_json && val isa AbstractDict)
+                resolved[ks] = val
+            else
+                resolved[ks] = _stash_arena_field!(arena, node_id, ks, val, temp_keys)
+            end
         elseif pt == :array_string && v isa AbstractVector
-            resolved[ks] = Any[
-                _is_bare_arena_ref(el) && !(arena_get(arena, String(el)[2:end]) isa AbstractString) ?
-                    String(el) : _resolve_arena_value(el, arena)
-                for el in v
-            ]
+            arr = Any[]
+            for (j, el) in enumerate(v)
+                if _is_bare_arena_ref(el)
+                    av = arena_get(arena, String(el)[2:end])
+                    push!(arr, av isa AbstractString ? String(av) : String(el))
+                elseif _is_dotted_arena_ref(el)
+                    val = _resolve_arena_value(el, arena)
+                    push!(arr, val isa AbstractString ? String(val) : _stash_arena_field!(arena, node_id, "$(ks)_$(j)", val, temp_keys))
+                else
+                    push!(arr, _resolve_arena_value(el, arena))
+                end
+            end
+            resolved[ks] = arr
         else
             resolved[ks] = _resolve_arena_value(v, arena)
         end
@@ -398,13 +462,15 @@ function _run_dag_node(
         arena = ctx.arena,
     )
 
+    temp_keys = String[]
     try
         check_cancelled!(ctx.cancel)
         check_cancelled!(dag_cancel)
 
         spec = get_op(op_id)
-        resolved = _resolve_node_params(spec, node["params"]::Dict{String,Any}, node_ctx.arena)
+        resolved = _resolve_node_params(spec, node["params"]::Dict{String,Any}, node_ctx.arena; node_id = nid, temp_keys = temp_keys)
         params = coerce_and_validate_params(spec, resolved)
+        check_preflight_guardrails!(spec, params, node_ctx)
 
         raw_result = with_execution_context(node_ctx) do
             with_compute_slot() do
@@ -528,6 +594,10 @@ function _run_dag_node(
         node_stderr = try take_stderr_string!(node_ctx) catch; "" end
         return (id = nid, ok = false, record = rec, artifacts = ArtifactPayload[],
                 reports = Dict{String,String}(), warnings = String[], stderr_text = node_stderr, err = err)
+    finally
+        for tk in temp_keys
+            arena_release!(node_ctx.arena, tk)
+        end
     end
 end
 
@@ -551,7 +621,7 @@ function execute_dag(
     on_error = norm["on_error"]::String
 
     seed_raw = get(norm, "seed", nothing)
-    dag_seed = seed_raw === nothing ? ctx.seed : _normalize_seed(Int64(seed_raw))
+    dag_seed = seed_raw === nothing ? ctx.seed : (seed_raw isa UInt64 ? seed_raw : _normalize_seed(seed_raw))
 
     defaults_raw = get(norm, "defaults", nothing)
     eff_ctx = if defaults_raw isa AbstractDict

@@ -301,7 +301,7 @@ static void mcp_effective_agent_id(const mcp_state_t *st, char *out, size_t cap)
         snprintf(out, cap, "%s", st->client_agent_id);
         return;
     }
-    snprintf(out, cap, "mcp-client");
+    snprintf(out, cap, "default");
 }
 
 /* -------------------------------------------------------------------------
@@ -562,6 +562,64 @@ static void mcp_make_flat_leaf_name(const char *op_id, char *out, size_t cap) {
     out[w] = '\0';
 }
 
+static const char *mcp_collision_alias_for(const char *key) {
+    if (!key) return NULL;
+    if (strcmp(key, "horizons") == 0) return "slice_horizons";
+    if (strcmp(key, "shocks") == 0) return "slice_shocks";
+    if (strcmp(key, "vars") == 0) return "slice_vars";
+    if (strcmp(key, "view") == 0) return "slice_view";
+    if (strcmp(key, "max_rows") == 0) return "slice_max_rows";
+    if (strcmp(key, "format") == 0) return "out_format";
+    if (strcmp(key, "agent_id") == 0) return "caller_agent_id";
+    return NULL;
+}
+
+static void mcp_merge_flat_global_props(
+    yyjson_mut_doc *doc,
+    yyjson_mut_val *schema_mut,
+    const frdc_pack_t *pack)
+{
+    if (!doc || !schema_mut || !yyjson_mut_is_obj(schema_mut) || !pack) return;
+    yyjson_val *exec_t = mcp_find_tool_by_name(pack->mcp_control, "frdc_exec");
+    if (!exec_t || !yyjson_is_obj(exec_t)) return;
+    yyjson_val *exec_is = yyjson_obj_get(exec_t, "inputSchema");
+    yyjson_val *exec_props = (exec_is && yyjson_is_obj(exec_is))
+        ? yyjson_obj_get(exec_is, "properties") : NULL;
+    if (!exec_props || !yyjson_is_obj(exec_props)) return;
+
+    yyjson_mut_val *leaf_props = yyjson_mut_obj_get(schema_mut, "properties");
+    if (!leaf_props || !yyjson_mut_is_obj(leaf_props)) {
+        leaf_props = yyjson_mut_obj(doc);
+        if (!leaf_props) return;
+        yyjson_mut_obj_add_val(doc, schema_mut, "properties", leaf_props);
+    }
+
+    size_t idx = 0U, max = 0U;
+    yyjson_val *k = NULL, *v = NULL;
+    yyjson_obj_foreach(exec_props, idx, max, k, v) {
+        if (!k || !yyjson_is_str(k) || !v) continue;
+        const char *kstr = yyjson_get_str(k);
+        if (strcmp(kstr, "op") == 0 || strcmp(kstr, "params") == 0) continue;
+
+        const char *target_k = NULL;
+        if (yyjson_mut_obj_get(leaf_props, kstr) == NULL) {
+            target_k = kstr;
+        } else {
+            const char *alias = mcp_collision_alias_for(kstr);
+            if (alias && yyjson_mut_obj_get(leaf_props, alias) == NULL) {
+                target_k = alias;
+            }
+        }
+        if (target_k) {
+            yyjson_mut_val *key_mut = yyjson_mut_strcpy(doc, target_k);
+            yyjson_mut_val *val_mut = yyjson_val_mut_copy(doc, v);
+            if (key_mut && val_mut) {
+                (void)yyjson_mut_obj_add(leaf_props, key_mut, val_mut);
+            }
+        }
+    }
+}
+
 static void mcp_handle_tools_list(mcp_state_t *st, yyjson_val *id_val) {
     const frdc_pack_t *pack = st->pack;
     const frdc_mcp_opts_t *opts = st->opts;
@@ -683,10 +741,14 @@ static void mcp_handle_tools_list(mcp_state_t *st, yyjson_val *id_val) {
             yyjson_val *v_schema = yyjson_obj_get(op_obj, "schema");
             if (v_schema) {
                 yyjson_mut_val *scp = yyjson_val_mut_copy(doc, v_schema);
-                if (scp) yyjson_mut_obj_add_val(doc, t, "inputSchema", scp);
+                if (scp) {
+                    mcp_merge_flat_global_props(doc, scp, pack);
+                    yyjson_mut_obj_add_val(doc, t, "inputSchema", scp);
+                }
             } else {
                 yyjson_mut_val *empty_s = yyjson_mut_obj(doc);
                 yyjson_mut_obj_add_str(doc, empty_s, "type", "object");
+                mcp_merge_flat_global_props(doc, empty_s, pack);
                 yyjson_mut_obj_add_val(doc, t, "inputSchema", empty_s);
             }
             yyjson_mut_arr_append(tools_arr, t);
@@ -727,9 +789,122 @@ static void mcp_emit_tool_text(
     yyjson_mut_doc_free(doc);
 }
 
+static void mcp_emit_tool_error_envelope(
+    mcp_state_t *st,
+    yyjson_val *id_val,
+    const char *op,
+    const char *code,
+    int exit_code,
+    bool retryable,
+    const char *message,
+    const char *field,
+    const char *expected,
+    const char *got,
+    const char *fix_hint)
+{
+    yyjson_mut_doc *edoc = yyjson_mut_doc_new(NULL);
+    if (!edoc) return;
+    yyjson_mut_val *eroot = yyjson_mut_obj(edoc);
+    yyjson_mut_doc_set_root(edoc, eroot);
+
+    const frdc_pack_t *pack = st ? st->pack : NULL;
+    const char *cli_v = (pack && pack->cli_version) ? pack->cli_version : "2.0.1";
+    const char *mems_v = (pack && pack->mems_version) ? pack->mems_version : "2.1.3";
+    const char *jl_v = (pack && pack->julia_version) ? pack->julia_version : "1.13";
+
+    yyjson_mut_obj_add_int(edoc, eroot, "schema_version", 2);
+    yyjson_mut_obj_add_str(edoc, eroot, "mode", "single");
+    yyjson_mut_obj_add_str(edoc, eroot, "status", "error");
+    yyjson_mut_obj_add_str(edoc, eroot, "op", (op && op[0] != '\0') ? op : "frdc_discover");
+
+    yyjson_mut_val *meta = yyjson_mut_obj(edoc);
+    yyjson_mut_obj_add_str(edoc, meta, "cli_version", cli_v);
+    yyjson_mut_obj_add_str(edoc, meta, "detail", "full");
+    yyjson_mut_obj_add_real(edoc, meta, "elapsed_ms", 0.0);
+    yyjson_mut_obj_add_str(edoc, meta, "julia_version", jl_v);
+    yyjson_mut_obj_add_str(edoc, meta, "mems_version", mems_v);
+    yyjson_mut_obj_add_str(edoc, meta, "request_id", "mcp-fastpath");
+    yyjson_mut_obj_add_int(edoc, meta, "seed", 42);
+    yyjson_mut_obj_add_str(edoc, meta, "table_layout", "columnar");
+    yyjson_mut_obj_add_str(edoc, meta, "wire_precision", "exact");
+    yyjson_mut_obj_add_val(edoc, eroot, "meta", meta);
+
+    yyjson_mut_obj_add_val(edoc, eroot, "tables", yyjson_mut_arr(edoc));
+    yyjson_mut_obj_add_val(edoc, eroot, "reports", yyjson_mut_obj(edoc));
+    yyjson_mut_obj_add_val(edoc, eroot, "artifacts", yyjson_mut_arr(edoc));
+    yyjson_mut_obj_add_null(edoc, eroot, "nodes");
+    yyjson_mut_obj_add_val(edoc, eroot, "warnings", yyjson_mut_arr(edoc));
+
+    yyjson_mut_val *eo = yyjson_mut_obj(edoc);
+    yyjson_mut_obj_add_str(edoc, eo, "code", (code && code[0] != '\0') ? code : "usage/invalid-schema-query");
+    yyjson_mut_obj_add_int(edoc, eo, "exit_code", exit_code);
+    yyjson_mut_obj_add_bool(edoc, eo, "retryable", retryable);
+    yyjson_mut_obj_add_str(edoc, eo, "message", (message && message[0] != '\0') ? message : "Schema query failed.");
+    if (field && field[0] != '\0') yyjson_mut_obj_add_str(edoc, eo, "field", field);
+    if (expected && expected[0] != '\0') yyjson_mut_obj_add_str(edoc, eo, "expected", expected);
+    if (got && got[0] != '\0') yyjson_mut_obj_add_str(edoc, eo, "got", got);
+    if (fix_hint && fix_hint[0] != '\0') yyjson_mut_obj_add_str(edoc, eo, "fix_hint", fix_hint);
+    yyjson_mut_obj_add_val(edoc, eroot, "error", eo);
+
+    size_t elen = 0U;
+    char *es = yyjson_mut_write(edoc, 0, &elen);
+    yyjson_mut_doc_free(edoc);
+    if (es) {
+        mcp_emit_tool_text(st, id_val, es, elen, true);
+        free(es);
+    }
+}
+
+static int mcp_parse_discover_limit(yyjson_val *vl, int *out_limit, char *got_buf, size_t got_cap) {
+    if (got_buf && got_cap > 0U) got_buf[0] = '\0';
+    if (!vl || yyjson_is_null(vl)) return 0;
+    if (yyjson_is_sint(vl)) {
+        int64_t lv = yyjson_get_sint(vl);
+        if (lv >= 1LL && lv <= (int64_t)INT_MAX) {
+            *out_limit = (int)lv;
+            return 0;
+        }
+        if (got_buf && got_cap > 0U) snprintf(got_buf, got_cap, "%lld", (long long)lv);
+        return -1;
+    }
+    if (yyjson_is_uint(vl)) {
+        uint64_t uv = yyjson_get_uint(vl);
+        if (uv >= 1ULL && uv <= (uint64_t)INT_MAX) {
+            *out_limit = (int)uv;
+            return 0;
+        }
+        if (got_buf && got_cap > 0U) snprintf(got_buf, got_cap, "%llu", (unsigned long long)uv);
+        return -1;
+    }
+    if (yyjson_is_str(vl)) {
+        char trimmed[64];
+        mcp_trim_copy_n(yyjson_get_str(vl), yyjson_get_len(vl), trimmed, sizeof(trimmed));
+        if (got_buf && got_cap > 0U) snprintf(got_buf, got_cap, "%s", trimmed);
+        if (trimmed[0] == '\0') return -1;
+        errno = 0;
+        char *endp = NULL;
+        long long lv = strtoll(trimmed, &endp, 10);
+        if (errno != 0 || !endp || endp == trimmed || *endp != '\0' ||
+            lv < 1LL || lv > (long long)INT_MAX) {
+            return -1;
+        }
+        *out_limit = (int)lv;
+        return 0;
+    }
+    if (got_buf && got_cap > 0U) {
+        char *raw = yyjson_val_write(vl, 0, NULL);
+        if (raw) {
+            snprintf(got_buf, got_cap, "%s", raw);
+            free(raw);
+        }
+    }
+    return -1;
+}
+
 static void mcp_handle_local_discover(
     mcp_state_t *st,
     yyjson_val *id_val,
+    const char *tool_name,
     yyjson_val *args_val)
 {
     const frdc_pack_t *pack = st->pack;
@@ -760,7 +935,19 @@ static void mcp_handle_local_discover(
         if (vps && yyjson_is_str(vps)) pillars_arg = yyjson_get_str(vps);
 
         yyjson_val *vl = yyjson_obj_get(args_val, "limit");
-        if (vl && yyjson_is_int(vl)) limit = yyjson_get_int(vl);
+        if (vl && !yyjson_is_null(vl)) {
+            char got_buf[64];
+            if (mcp_parse_discover_limit(vl, &limit, got_buf, sizeof(got_buf)) != 0) {
+                char msg[160];
+                snprintf(msg, sizeof(msg),
+                         "Invalid limit value '%.64s': expected integer >= 1.", got_buf);
+                mcp_emit_tool_error_envelope(
+                    st, id_val, tool_name, "usage/invalid-type", 2, true,
+                    msg, "limit", "integer >= 1", got_buf,
+                    "Pass a positive integer for 'limit'.");
+                return;
+            }
+        }
     }
 
     uint16_t eff_mask = opts->pillar_mask;
@@ -768,23 +955,12 @@ static void mcp_handle_local_discover(
         uint16_t arg_mask = 0;
         char perr[256];
         if (frdc_parse_pillar_mask(pillars_arg, &arg_mask, perr, sizeof(perr)) != 0) {
-            yyjson_mut_doc *edoc = yyjson_mut_doc_new(NULL);
-            if (!edoc) return;
-            yyjson_mut_val *eroot = yyjson_mut_obj(edoc);
-            yyjson_mut_val *eo = yyjson_mut_obj(edoc);
-            yyjson_mut_obj_add_str(edoc, eo, "code", "usage/invalid-pillar");
-            yyjson_mut_obj_add_int(edoc, eo, "exit_code", 2);
-            yyjson_mut_obj_add_bool(edoc, eo, "retryable", true);
-            yyjson_mut_obj_add_str(edoc, eo, "message", perr);
-            yyjson_mut_obj_add_val(edoc, eroot, "error", eo);
-            yyjson_mut_doc_set_root(edoc, eroot);
-            size_t elen = 0;
-            char *es = yyjson_mut_write(edoc, 0, &elen);
-            yyjson_mut_doc_free(edoc);
-            if (es) {
-                mcp_emit_tool_text(st, id_val, es, elen, true);
-                free(es);
-            }
+            mcp_emit_tool_error_envelope(
+                st, id_val, tool_name, "usage/invalid-pillar", 2, true,
+                perr, "pillars",
+                "core, math, data, timeseries, multivariate, regression, teststat, structural, io, reporting, plotting",
+                pillars_arg,
+                "Pass 'all' or a comma-separated list of valid pillar names.");
             return;
         }
         eff_mask = (uint16_t)(eff_mask & arg_mask);
@@ -810,26 +986,17 @@ static void mcp_handle_local_discover(
         err_hint, sizeof(err_hint));
 
     if (!payload) {
-        yyjson_mut_val *eroot = yyjson_mut_obj(sdoc);
-        yyjson_mut_val *eo = yyjson_mut_obj(sdoc);
-        yyjson_mut_obj_add_str(sdoc, eo, "code", err_code[0] ? err_code : "usage/invalid-schema-query");
-        yyjson_mut_obj_add_int(sdoc, eo, "exit_code", 2);
-        yyjson_mut_obj_add_bool(sdoc, eo, "retryable",
-                                strcmp(err_code, "usage/pillar-denied") != 0);
-        yyjson_mut_obj_add_str(sdoc, eo, "message", err_msg[0] ? err_msg : "Schema query failed.");
-        if (err_hint[0] != '\0') {
-            yyjson_mut_obj_add_str(sdoc, eo, "fix_hint", err_hint);
-        }
-        yyjson_mut_obj_add_val(sdoc, eroot, "error", eo);
-        yyjson_mut_doc_set_root(sdoc, eroot);
-
-        size_t elen = 0;
-        char *es = yyjson_mut_write(sdoc, 0, &elen);
         yyjson_mut_doc_free(sdoc);
-        if (es) {
-            mcp_emit_tool_text(st, id_val, es, elen, true);
-            free(es);
-        }
+        mcp_emit_tool_error_envelope(
+            st, id_val, tool_name,
+            err_code[0] ? err_code : "usage/invalid-schema-query",
+            2,
+            strcmp(err_code, "usage/pillar-denied") != 0,
+            err_msg[0] ? err_msg : "Schema query failed.",
+            op ? "op" : (pillar ? "pillar" : NULL),
+            NULL,
+            op ? op : (pillar ? pillar : NULL),
+            err_hint[0] ? err_hint : NULL);
         return;
     }
 
@@ -1744,14 +1911,29 @@ static void mcp_forward_compute_call(
         if (data_root && data_root[0] != '\0') {
             yyjson_mut_obj_add_str(wdoc, wroot, "data_root", data_root);
         }
+        yyjson_mut_val *env_obj = yyjson_mut_obj(wdoc);
         if (st->has_sock_path && st->sock_path[0] != '\0') {
-            yyjson_mut_val *env_obj = yyjson_mut_obj(wdoc);
             yyjson_mut_obj_add_str(wdoc, env_obj, "FRDC_SOCKET", st->sock_path);
-            if (data_root && data_root[0] != '\0') {
-                yyjson_mut_obj_add_str(wdoc, env_obj, "FRDC_DATA_ROOT", data_root);
-            }
-            yyjson_mut_obj_add_val(wdoc, wroot, "env", env_obj);
         }
+        if (data_root && data_root[0] != '\0') {
+            yyjson_mut_obj_add_str(wdoc, env_obj, "FRDC_DATA_ROOT", data_root);
+        }
+        static const char *const mcp_fwd_env_keys[] = {
+            "HOME",
+            "USERPROFILE",
+            "FRDC_WORKER_MEM_BUDGET_MB",
+            "FRDC_MAX_OUTPUT_BYTES",
+            "FRDC_CACHE_PACK",
+            "FRDC_AGENT_ID",
+        };
+        for (size_t ei = 0U; ei < sizeof(mcp_fwd_env_keys) / sizeof(mcp_fwd_env_keys[0]); ei++) {
+            const char *ek = mcp_fwd_env_keys[ei];
+            const char *ev = getenv(ek);
+            if (ev && ev[0] != '\0') {
+                yyjson_mut_obj_add_str(wdoc, env_obj, ek, ev);
+            }
+        }
+        yyjson_mut_obj_add_val(wdoc, wroot, "env", env_obj);
 
         char agent_buf[64];
         mcp_effective_agent_id(st, agent_buf, sizeof(agent_buf));
@@ -2017,7 +2199,7 @@ static void mcp_dispatch_json_line(mcp_state_t *st, const char *line, size_t lin
                 if (strcmp(tname, "frdc_discover") == 0 ||
                     strcmp(tname, "frdc_schema") == 0) {
                     yyjson_val *args_val = yyjson_obj_get(params_val, "arguments");
-                    mcp_handle_local_discover(st, id_val, args_val);
+                    mcp_handle_local_discover(st, id_val, tname, args_val);
                 } else {
                     mcp_forward_compute_call(st, root, params_val, id_val, p, trimmed_len);
                 }
