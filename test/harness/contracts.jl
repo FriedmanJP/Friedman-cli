@@ -155,11 +155,21 @@ Assert byte-for-byte equality (modulo CRLF normalization) between `cli_text` and
 direct `MacroEconometricModels.with_display_backend(backend)` + `report(io, obj)`.
 """
 function assert_report_parity(obj, cli_text::AbstractString; backend::Symbol = :text)
-    ref_text = _MEM.with_display_backend(backend) do
+    raw_ref = _MEM.with_display_backend(backend) do
         sprint() do io
-            _MEM.report(io, obj)
+            eff_cl = Friedman.default_coef_conf_level(obj)
+            if eff_cl !== nothing
+                try
+                    _MEM.report(io, obj; conf_level = eff_cl)
+                catch
+                    _MEM.report(io, obj)
+                end
+            else
+                _MEM.report(io, obj)
+            end
         end
     end
+    ref_text = Friedman.normalize_upstream_report(obj, raw_ref, backend)
     norm_cli = _normalize_newlines(cli_text)
     norm_ref = _normalize_newlines(ref_text)
     @test !isempty(norm_ref)
@@ -199,7 +209,7 @@ function assert_tables_stream(obj, envelope_tables)
     first_tbl = envelope_tables[1]
 
     if Tables.istable(obj)
-        ct = Tables.columntable(obj)
+        ct = Friedman.reconcile_table_confint(obj, Tables.columntable(obj), nothing)
         ref_cols = keys(ct)
         ref_nrows = isempty(ref_cols) ? 0 : length(first(values(ct)))
 

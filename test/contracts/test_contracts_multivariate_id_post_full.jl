@@ -160,7 +160,7 @@ end
             # HD: with method, with conf_level, invalid conf_level
             _mvip_ok("hd", Dict{String,Any}("handle" => "var2.jld2", "method" => "cholesky"), ctx)
             _mvip_ok("hd", Dict{String,Any}("handle" => "bvar2.jld2", "conf_level" => 0.68), ctx)
-            _mvip_err("hd", Dict{String,Any}("handle" => "var2.jld2", "conf_level" => 1.5), ctx, "usage/invalid-type")
+            _mvip_err("hd", Dict{String,Any}("handle" => "var2.jld2", "conf_level" => 1.5), ctx, "usage/out-of-range")
 
             # forecast.run, forecast.conditional, forecast.evaluate, forecast.combine, forecast.gar
             _mvip_ok("forecast.run", Dict{String,Any}("handle" => "var2.jld2", "horizons" => 4), ctx; save = "fc2.jld2")

@@ -351,7 +351,7 @@ end
                 () -> Friedman.save_bundle_batch!(["k1" => ts_sample], "bad.jld2"; ctx = ctx, mode = :append),
                 () -> Friedman.save_bundle_batch!(["" => ts_sample], "bad.jld2"; ctx = ctx),
                 () -> Friedman.save_bundle_batch!(["a#b" => ts_sample], "bad.jld2"; ctx = ctx),
-                () -> Friedman.save_bundle_batch!(["a/b" => ts_sample], "bad.jld2"; ctx = ctx),
+                () -> Friedman.save_bundle_batch!(["a b" => ts_sample], "bad.jld2"; ctx = ctx),
                 () -> Friedman.save_bundle_batch!(["dup" => ts_sample, "dup" => ts_sample], "bad.jld2"; ctx = ctx),
             )
                 err = _gd_capture_err(bad_call)

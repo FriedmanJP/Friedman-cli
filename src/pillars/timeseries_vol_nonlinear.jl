@@ -52,11 +52,13 @@ _tsvn_threshold_tail_params()::Vector{ParamSpec} = ParamSpec[
 
 function _tsvn_find_col(col::String, names::Vector{String}, field::String)::Int
     pos = findfirst(==(col), names)
-    pos === nothing && _tsvn_err(
+    pos !== nothing && return pos
+    idx = tryparse(Int, strip(col))
+    (idx !== nothing && 1 <= idx <= length(names)) && return idx
+    _tsvn_err(
         "data/missing-column", "Column '$(col)' not found in input data.", 3, field;
         expected = join(names, ", "), got = col,
     )
-    return pos
 end
 
 function _tsvn_parse_delay_spec(raw::String)

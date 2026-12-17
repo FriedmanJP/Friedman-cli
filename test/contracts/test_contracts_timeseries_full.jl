@@ -184,18 +184,18 @@ end
             _tsf_ok("estimate.timeseries.bekk", Dict{String,Any}("data" => "ret2.jld2", "kind" => "scalar", "max_iter" => 200), ctx)
 
             # Markov-switching: univariate, with indep, with data_x, and MS-AR
-            _tsf_ok("estimate.timeseries.ms", Dict{String,Any}("data" => ":gnp_hamilton", "k_regimes" => 2, "max_iter" => 100), ctx)
+            _tsf_ok("estimate.timeseries.ms", Dict{String,Any}("data" => ":gnp_hamilton", "dep" => "1", "k_regimes" => 2, "max_iter" => 100), ctx)
             _tsf_ok("estimate.timeseries.ms", Dict{String,Any}("data" => "yx2.jld2", "dep" => "y", "indep" => ["x"], "k_regimes" => 2, "max_iter" => 80), ctx)
-            _tsf_ok("estimate.timeseries.ms", Dict{String,Any}("data" => "y1.jld2", "data_x" => "x1.jld2", "k_regimes" => 2, "max_iter" => 80), ctx)
+            _tsf_ok("estimate.timeseries.ms", Dict{String,Any}("data" => "y1.jld2", "dep" => "y", "data_x" => "x1.jld2", "k_regimes" => 2, "max_iter" => 80), ctx)
             _tsf_ok("estimate.timeseries.ms-ar", Dict{String,Any}("data" => ":gnp_hamilton", "ar_order" => 1, "k_regimes" => 2, "max_iter" => 100), ctx)
 
             # Threshold regression: all input wiring paths + error branches
             _tsf_ok("estimate.timeseries.threshold", Dict{String,Any}("data" => "thr3.jld2", "dep" => "y", "indep" => ["x"], "threshold_col" => "q", "n_boot" => 25), ctx)
-            _tsf_ok("estimate.timeseries.threshold", Dict{String,Any}("data" => "y1.jld2", "data_x" => "x1.jld2", "data_q" => "q1.jld2", "n_boot" => 25), ctx)
-            _tsf_ok("estimate.timeseries.threshold", Dict{String,Any}("data" => "yx2.jld2", "data_q" => "q1.jld2", "n_boot" => 25), ctx)
-            _tsf_ok("estimate.timeseries.threshold", Dict{String,Any}("data" => "thr3.jld2", "data_x" => "x1.jld2", "n_boot" => 25), ctx)
-            _tsf_err("estimate.timeseries.threshold", Dict{String,Any}("data" => "y1.jld2"), ctx, "data/insufficient-columns")
-            _tsf_err("estimate.timeseries.threshold", Dict{String,Any}("data" => "yx2.jld2", "include_intercept" => false), ctx, "data/insufficient-columns")
+            _tsf_ok("estimate.timeseries.threshold", Dict{String,Any}("data" => "y1.jld2", "dep" => "y", "data_x" => "x1.jld2", "data_q" => "q1.jld2", "n_boot" => 25), ctx)
+            _tsf_ok("estimate.timeseries.threshold", Dict{String,Any}("data" => "yx2.jld2", "dep" => "y", "data_q" => "q1.jld2", "n_boot" => 25), ctx)
+            _tsf_ok("estimate.timeseries.threshold", Dict{String,Any}("data" => "thr3.jld2", "dep" => "y", "data_x" => "x1.jld2", "n_boot" => 25), ctx)
+            _tsf_err("estimate.timeseries.threshold", Dict{String,Any}("data" => "y1.jld2", "dep" => "y"), ctx, "data/insufficient-columns")
+            _tsf_err("estimate.timeseries.threshold", Dict{String,Any}("data" => "yx2.jld2", "dep" => "y", "include_intercept" => false), ctx, "data/insufficient-columns")
 
             # SETAR (int delay, range delay, auto delay, invalid delays) & STAR (self-exciting, transition_col, data_s)
             _tsf_ok("estimate.timeseries.setar", Dict{String,Any}("data" => "y1.jld2", "ar_order" => 1, "delay" => "1", "n_boot" => 25), ctx)

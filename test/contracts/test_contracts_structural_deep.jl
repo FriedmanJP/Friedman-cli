@@ -357,7 +357,7 @@ const _SD2_MEM = MacroEconometricModels
             ), ctx).status == "ok"
             @test Friedman.execute_op("structural.stochastic-steady-state", Dict{String,Any}(
                 "handle" => "rbc.jld2", "order" => 0,
-            ), ctx).error.code == "usage/invalid-type"
+            ), ctx).error.code == "usage/out-of-range"
             @test Friedman.execute_op("structural.stochastic-steady-state", Dict{String,Any}(
                 "handle" => "rbc_y.jld2",
             ), ctx).error.code == "spec/wrong-handle-type"

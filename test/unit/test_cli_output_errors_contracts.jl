@@ -305,7 +305,10 @@ using Friedman
         env_multi = Friedman.Envelope(2, "single", "ok", "test", Dict{String,Any}(), [t1, t2], Dict{String,String}(), Friedman.ArtifactPayload[], nothing, String[], nothing)
         nd_out = Friedman.render_output(env_multi, ctx_nd)
         @test occursin("\"_table\":\"t1\"", nd_out) && occursin("\"_table\":\"t2\"", nd_out)
-        @test occursin("a\n", Friedman.render_output(env_multi, ctx_csv))
+        env_single = Friedman.Envelope(2, "single", "ok", "test", Dict{String,Any}(), [t1], Dict{String,String}(), Friedman.ArtifactPayload[], nothing, String[], nothing)
+        @test occursin("a\n", Friedman.render_output(env_single, ctx_csv))
+        err_csv_multi = try Friedman.render_output(env_multi, ctx_csv); nothing catch ex; ex end
+        @test err_csv_multi isa Friedman.FrdcError && err_csv_multi.code == "usage/ambiguous-view" && err_csv_multi.exit_code == 2
         txt_fb_out = Friedman.render_output(env_multi, ctx_txt)
         @test occursin("# t1", txt_fb_out) && occursin("truncated", txt_fb_out)
         rows_out = JSON3.read(Friedman.render_output(env_multi, ctx_rows))

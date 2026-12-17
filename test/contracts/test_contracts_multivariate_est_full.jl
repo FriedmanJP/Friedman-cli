@@ -126,7 +126,7 @@ end
 
             # Local Projections full suite
             _mvef_ok("estimate.multivariate.lp", Dict{String,Any}("data" => "var3.jld2", "shock" => "y1", "horizons" => 4, "lags" => 1), ctx)
-            _mvef_ok("estimate.multivariate.lp", Dict{String,Any}("data" => "var3.jld2", "shock" => "y1", "horizons" => 4, "lags" => 1, "control_vars" => [1, 2]), ctx)
+            _mvef_ok("estimate.multivariate.lp", Dict{String,Any}("data" => "var3.jld2", "shock" => "y1", "horizons" => 4, "lags" => 1, "control_vars" => ["1", "2"]), ctx)
             _mvef_ok("estimate.multivariate.lp-iv", Dict{String,Any}("data" => "lpiv_y.jld2", "instruments" => "lpiv_z.jld2", "shock" => "s", "horizons" => 4, "lags" => 1), ctx)
             _mvef_ok("estimate.multivariate.smooth-lp", Dict{String,Any}("data" => "var2.jld2", "shock" => "1", "horizons" => 6, "lags" => 1, "degree" => 2, "n_knots" => 2, "lambda" => 1.0), ctx)
             _mvef_ok("estimate.multivariate.state-lp", Dict{String,Any}("data" => "var3.jld2", "state_col" => "y3", "shock" => "y1", "horizons" => 3, "lags" => 1, "gamma" => "1.5", "threshold" => "0.0"), ctx)
@@ -152,7 +152,7 @@ end
                   hasproperty(env_lpc.tables[1].columns, :shock) && hasproperty(env_lpc.tables[1].columns, :std_error)
             _mvef_ok("estimate.multivariate.lp-gmm", Dict{String,Any}("data" => "var2.jld2", "shock" => "1", "horizons" => 3, "lags" => 1), ctx)
             _mvef_ok("estimate.multivariate.lp-gmm", Dict{String,Any}(
-                "data" => "var2.jld2", "shock" => "1", "response_var" => 2, "horizons" => 3, "lags" => 1, "hac" => false, "bandwidth" => 2,
+                "data" => "var2.jld2", "shock" => "1", "response_var" => "2", "horizons" => 3, "lags" => 1, "hac" => false, "bandwidth" => 2,
             ), ctx)
             _mvef_ok("estimate.multivariate.lp-multi", Dict{String,Any}("data" => "var3.jld2", "shocks" => ["y1", "y2"], "horizons" => 3, "lags" => 1), ctx)
         end
