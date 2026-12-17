@@ -367,7 +367,7 @@ function _execute_mcp_tool_call(
     fmt = Symbol(lowercase(String(get(args, "format", "json"))))
     seed_raw = get(args, "seed", 42)
     eff_env = env === nothing ? ENV : env
-    eff_cwd = (cwd === nothing || isempty(strip(String(cwd)))) ? pwd() : String(cwd)
+    eff_cwd = (cwd === nothing || isempty(strip(String(cwd)))) ? _safe_pwd() : String(cwd)
     eff_root = (data_root !== nothing && !isempty(strip(String(data_root)))) ?
         String(data_root) : get(eff_env, "FRDC_DATA_ROOT", nothing)
     arg_agent = get(args, "agent_id", nothing)

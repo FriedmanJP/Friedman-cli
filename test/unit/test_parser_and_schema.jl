@@ -161,6 +161,128 @@ using Friedman
         end
     end
 
+    @testset "--params @file FRDC_DATA_ROOT confinement, ctx.cwd resolution & error scrubbing" begin
+        mktempdir() do base_dir
+            safe_root = joinpath(base_dir, "safe_root")
+            work_sub = joinpath(safe_root, "nested_cwd")
+            outside_dir = joinpath(base_dir, "outside")
+            mkpath(work_sub)
+            mkpath(outside_dir)
+
+            outside_secret = joinpath(outside_dir, "secret.txt")
+            write(outside_secret, "SUPER_SECRET_CANARY_LINE:x:0:0:root\n")
+            escape_file = joinpath(base_dir, "escape.json")
+            write(escape_file, "SUPER_SECRET_CANARY_LINE_REL\n")
+            valid_file = joinpath(work_sub, "valid.json")
+            write(valid_file, """{"dataset":"denmark"}""")
+            bad_file = joinpath(work_sub, "bad.json")
+            write(bad_file, """{"SECRET_LINE_NEVER_LEAK": broken_token}""")
+            bad_esc_file = joinpath(work_sub, "bad_esc.json")
+            write(bad_esc_file, "{\"k\":\"\\qSECRET_LINE_NEVER_LEAK\"}")
+
+            ctx = Friedman.ExecutionContext(; cwd = work_sub, data_root = safe_root)
+            ctx_root = Friedman.ExecutionContext(; cwd = safe_root, data_root = safe_root)
+
+            # 1. Outside absolute file blocked before read with zero canary disclosure
+            ec_abs, out_abs = Friedman.dispatch(["data", "example", "--params", "@" * outside_secret]; ctx = ctx)
+            @test ec_abs == 2
+            env_abs = JSON3.read(out_abs)
+            @test Int(env_abs["schema_version"]) == 2
+            @test env_abs["status"] == "error"
+            @test env_abs["error"]["code"] == "usage/path-denied"
+            @test Int(env_abs["error"]["exit_code"]) == 2
+            @test !occursin("SUPER_SECRET_CANARY_LINE", out_abs)
+
+            if !Sys.iswindows() && isfile("/etc/passwd")
+                ec_pw, out_pw = Friedman.dispatch(["data", "example", "--params", "@/etc/passwd"]; ctx = ctx)
+                @test ec_pw == 2
+                env_pw = JSON3.read(out_pw)
+                @test Int(env_pw["schema_version"]) == 2
+                @test env_pw["status"] == "error"
+                @test env_pw["error"]["code"] == "usage/path-denied"
+                @test !occursin("root:", out_pw)
+            end
+
+            # 2. Relative traversal escapes blocked
+            ec_rel, out_rel = Friedman.dispatch(["data", "example", "--params", "@../escape.json"]; ctx = ctx_root)
+            @test ec_rel == 2
+            @test JSON3.read(out_rel)["error"]["code"] == "usage/path-denied"
+            @test !occursin("SUPER_SECRET_CANARY_LINE_REL", out_rel)
+
+            ec_rel2, out_rel2 = Friedman.dispatch(["data", "example", "--params", "@../../escape.json"]; ctx = ctx)
+            @test ec_rel2 == 2
+            @test JSON3.read(out_rel2)["error"]["code"] == "usage/path-denied"
+            @test !occursin("SUPER_SECRET_CANARY_LINE_REL", out_rel2)
+
+            # 3. Symlink-to-outside blocked with zero content disclosure
+            link_path = joinpath(work_sub, "link.json")
+            sym_ok = try
+                symlink(outside_secret, link_path)
+                true
+            catch
+                false
+            end
+            if sym_ok
+                ec_sym, out_sym = Friedman.dispatch(["data", "example", "--params", "@link.json"]; ctx = ctx)
+                @test ec_sym == 2
+                @test JSON3.read(out_sym)["error"]["code"] == "usage/path-denied"
+                @test !occursin("SUPER_SECRET_CANARY_LINE", out_sym)
+            end
+
+            # 4. Direct parse_cli_args enforces ctx.data_root and ENV["FRDC_DATA_ROOT"]
+            err_ctx = try
+                Friedman.parse_cli_args(["data", "example", "--params", "@" * outside_secret]; ctx = ctx)
+                nothing
+            catch e
+                e
+            end
+            @test err_ctx isa Friedman.FrdcError && err_ctx.code == "usage/path-denied" && err_ctx.exit_code == 2
+
+            withenv("FRDC_DATA_ROOT" => safe_root) do
+                err_env = try
+                    Friedman.parse_cli_args(["data", "example", "--params", "@" * outside_secret])
+                    nothing
+                catch e
+                    e
+                end
+                @test err_env isa Friedman.FrdcError && err_env.code == "usage/path-denied" && err_env.exit_code == 2
+            end
+
+            # 5. Relative @valid.json resolves against ctx.cwd (not worker pwd()) inside FRDC_DATA_ROOT
+            parsed_rel = Friedman.parse_cli_args(["data", "example", "--params", "@valid.json"]; ctx = ctx)
+            @test parsed_rel.raw_params["dataset"] == "denmark"
+            ec_ok, out_ok = Friedman.dispatch(["data", "example", "--params", "@valid.json"]; ctx = ctx)
+            @test ec_ok == 0
+            env_ok = JSON3.read(out_ok)
+            @test env_ok["status"] == "ok"
+            @test env_ok["op"] == "data.example"
+            @test Int(env_ok["tables"][1]["nrows_total"]) == 55
+
+            # 6. Malformed confined @bad.json returns usage/invalid-json without leaking raw file lines
+            for bad_arg in ("@bad.json", "@bad_esc.json")
+                ec_bad, out_bad = Friedman.dispatch(["data", "example", "--params", bad_arg]; ctx = ctx)
+                @test ec_bad == 2
+                env_bad = JSON3.read(out_bad)
+                @test Int(env_bad["schema_version"]) == 2
+                @test env_bad["status"] == "error"
+                @test env_bad["error"]["code"] == "usage/invalid-json"
+                @test Int(env_bad["error"]["exit_code"]) == 2
+                @test !occursin("SECRET_LINE_NEVER_LEAK", String(env_bad["error"]["message"]))
+                @test !occursin("SECRET_LINE_NEVER_LEAK", out_bad)
+            end
+
+            # 7. CLI conflict detection still fires on deferred @file resolution in dispatch
+            ec_conf, out_conf = Friedman.dispatch(
+                ["data", "example", "--dataset", "denmark", "--params", "@valid.json"];
+                ctx = ctx,
+            )
+            @test ec_conf == 2
+            env_conf = JSON3.read(out_conf)
+            @test env_conf["error"]["code"] == "usage/conflicting-options"
+            @test env_conf["error"]["suggested_patch"] !== nothing
+        end
+    end
+
     @testset "coerce_and_validate_params self-healing diagnostics" begin
         spec = Friedman.get_op("report")
         @test spec !== nothing

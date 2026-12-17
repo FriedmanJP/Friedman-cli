@@ -274,7 +274,8 @@ function _handle_daemon_exec(
             _dag_materialize(JSON3.read(String(frame.payload)))
         argv_raw = get(req, "argv", Any[])
         argv = String[string(a) for a in argv_raw]
-        req_cwd = String(get(req, "cwd", pwd()))
+        req_cwd_raw = get(_safe_pwd, req, "cwd")
+        req_cwd = (req_cwd_raw isa AbstractString && !isempty(strip(String(req_cwd_raw)))) ? String(req_cwd_raw) : _safe_pwd()
         req_env_raw = get(req, "env", nothing)
         req_env = if req_env_raw isa AbstractDict
             Dict{String,String}(String(k) => String(v) for (k, v) in pairs(req_env_raw))
@@ -316,9 +317,10 @@ function _handle_daemon_exec(
         )
     catch ex
         err = map_exception(ex)
+        err_ctx = ExecutionContext(; request_id = "ipc-" * string(frame.req_id), cwd = _safe_pwd(), data_root = nothing, env = Dict{String,String}())
         resp = Dict{String,Any}(
             "exit_code" => err.exit_code,
-            "output" => JSON3.write(Dict{String,Any}("error" => error_to_dict(err))),
+            "output" => render_output(error_envelope("", err, err_ctx), err_ctx),
             "stderr" => err.message,
         )
         _write_locked_frame(

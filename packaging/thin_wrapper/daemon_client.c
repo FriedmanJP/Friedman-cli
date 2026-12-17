@@ -482,6 +482,25 @@ static int win_ends_with_cmd(const char *path) {
               tolower((unsigned char)ext[3]) == 't')));
 }
 
+static const wchar_t *win_resolve_stable_cwd(wchar_t *buf, DWORD cap) {
+    if (!buf || cap < 4UL) return NULL;
+    DWORD n = GetEnvironmentVariableW(L"LOCALAPPDATA", buf, cap);
+    if (n > 0UL && n < cap) {
+        DWORD attr = GetFileAttributesW(buf);
+        if (attr != INVALID_FILE_ATTRIBUTES && (attr & FILE_ATTRIBUTE_DIRECTORY) != 0UL) {
+            return buf;
+        }
+    }
+    UINT wn = GetWindowsDirectoryW(buf, (UINT)cap);
+    if (wn > 0U && wn < (UINT)cap) {
+        DWORD attr = GetFileAttributesW(buf);
+        if (attr != INVALID_FILE_ATTRIBUTES && (attr & FILE_ATTRIBUTE_DIRECTORY) != 0UL) {
+            return buf;
+        }
+    }
+    return NULL;
+}
+
 static HANDLE win_connect_or_start_impl(
     const char *sock_path,
     const char *engine_path,
@@ -580,13 +599,15 @@ static HANDLE win_connect_or_start_impl(
         if (wcmd && win_utf8_to_wide(cmd_utf8, wcmd, (int)(FRDC_PATH_MAX * 3)) == 0) {
             STARTUPINFOW si;
             PROCESS_INFORMATION pi;
+            wchar_t stable_cwd[FRDC_PATH_MAX];
+            const wchar_t *child_cwd = win_resolve_stable_cwd(stable_cwd, (DWORD)FRDC_PATH_MAX);
             memset(&si, 0, sizeof(si));
             memset(&pi, 0, sizeof(pi));
             si.cb = sizeof(si);
             if (CreateProcessW(
                     NULL, wcmd, NULL, NULL, FALSE,
                     DETACHED_PROCESS | CREATE_NO_WINDOW,
-                    NULL, NULL, &si, &pi)) {
+                    NULL, child_cwd, &si, &pi)) {
                 CloseHandle(pi.hThread);
                 child_proc = pi.hProcess;
             }
@@ -949,6 +970,7 @@ static int posix_connect_or_start_impl(
     pid_t mid = fork();
     if (mid == 0) {
         (void)setsid();
+        if (chdir("/") != 0) {}
         if (lock_fd >= 0) close(lock_fd);
         pid_t grand = fork();
         if (grand < 0) {

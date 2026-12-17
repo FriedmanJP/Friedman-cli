@@ -596,4 +596,191 @@ end
             end
         end
     end
+
+    @testset "3. Outer daemon/worker Envelope v2 error fallback & deleted-boot-CWD resilience" begin
+        mktempdir() do work_dir
+            setup_ctx = Friedman.ExecutionContext(;
+                request_id = "dm-cwd-setup",
+                cwd = work_dir,
+                data_root = work_dir,
+                seed = UInt64(9100),
+                rng = Random.Xoshiro(9100),
+            )
+            Friedman.save_handle(fixture_ts_data(), "cwd_ts.jld2"; ctx = setup_ctx)
+
+            # 3a. In-process serve_daemon + serve_worker outer catch Envelope v2 validation (all platforms)
+            dsock, d_extra = _dm_short_socket(work_dir, "errd")
+            wsock, w_extra = _dm_short_socket(work_dir, "errw")
+            dtask = Threads.@spawn Friedman.serve_daemon(;
+                socket = dsock, idle_seconds = 0, soft_rss_mb = 32768, hard_rss_mb = 65536,
+            )
+            broker_srv = Sockets.listen(wsock)
+            acc_task = Threads.@spawn Sockets.accept(broker_srv)
+            wtask = Threads.@spawn Friedman.serve_worker(; pipe_path = wsock)
+            broker_conn = nothing
+            d_stopped = false
+            try
+                @test _dm_wait_daemon_ready(dsock)["ok"] === true
+                @test timedwait(() -> istaskdone(acc_task), 15.0; pollint = 0.02) == :ok
+                broker_conn = fetch(acc_task)
+                hello_fr = Friedman.read_frame(broker_conn)
+                @test hello_fr !== nothing && hello_fr.msg_type == Friedman.MSG_WORKER_HELLO
+
+                # Daemon outer catch emits schema-valid Envelope v2
+                bad_d = Friedman.daemon_request(dsock, Friedman.MSG_EXEC_REQ, Vector{UInt8}(codeunits("{bad_daemon")); req_id = UInt32(301))
+                @test bad_d.msg_type == Friedman.MSG_EXEC_DONE
+                bad_d_body = JSON3.read(String(bad_d.payload))
+                @test Int(bad_d_body["exit_code"]) in 1:6
+                bad_d_env = assert_envelope_v2(String(bad_d_body["output"]))
+                @test bad_d_env["status"] == "error"
+
+                # Worker outer catch emits schema-valid Envelope v2 + warm_cache without cwd succeeds
+                Friedman.write_frame(broker_conn, Friedman.IPCFrame(
+                    Friedman.MSG_EXEC_REQ, Vector{UInt8}(codeunits("{bad_worker"));
+                    version = Friedman.FRDIPC_VERSION_3, stream_id = UInt64(401),
+                ))
+                bad_w = Friedman.read_frame(broker_conn)
+                @test bad_w !== nothing && bad_w.msg_type == Friedman.MSG_EXEC_DONE
+                bad_w_body = JSON3.read(String(bad_w.payload))
+                @test Int(bad_w_body["exit_code"]) in 1:6
+                bad_w_env = assert_envelope_v2(String(bad_w_body["output"]))
+                @test bad_w_env["status"] == "error"
+
+                Friedman.write_frame(broker_conn, Friedman.IPCFrame(
+                    Friedman.MSG_WORKER_CONTROL,
+                    _dm_json_bytes(Dict{String,Any}("action" => "warm_cache", "path" => joinpath(work_dir, "cwd_ts.jld2"), "data_root" => work_dir));
+                    version = Friedman.FRDIPC_VERSION_3, stream_id = UInt64(402),
+                ))
+                warm_w = Friedman.read_frame(broker_conn)
+                @test warm_w !== nothing && warm_w.msg_type == Friedman.MSG_WORKER_CONTROL
+                warm_w_body = JSON3.read(String(warm_w.payload))
+                @test warm_w_body["ok"] === true && warm_w_body["accepted"] === true
+
+                Friedman.write_frame(broker_conn, Friedman.IPCFrame(
+                    Friedman.MSG_SHUTDOWN, UInt8[];
+                    version = Friedman.FRDIPC_VERSION_3, stream_id = UInt64(403),
+                ))
+                stop_w = Friedman.read_frame(broker_conn)
+                @test stop_w !== nothing && stop_w.msg_type == Friedman.MSG_PONG
+                @test fetch(wtask) == 0
+
+                @test Friedman.daemon_stop(dsock)["stopping"] === true
+                wait(dtask)
+                d_stopped = true
+            finally
+                if !d_stopped
+                    try Friedman.daemon_stop(dsock) catch; end
+                    try wait(dtask) catch; end
+                end
+                broker_conn !== nothing && isopen(broker_conn) && close(broker_conn)
+                isopen(broker_srv) && close(broker_srv)
+                try wait(acc_task) catch; end
+                try wait(wtask) catch; end
+                d_extra !== nothing && isdir(d_extra) && rm(d_extra; recursive = true, force = true)
+                w_extra !== nothing && isdir(w_extra) && rm(w_extra; recursive = true, force = true)
+            end
+
+            # 3b. Real deleted-boot-CWD child subprocess (POSIX): delete boot_dir while daemon & worker live
+            if !Sys.iswindows()
+                boot_dir = mktempdir()
+                cd_sock, cd_extra = _dm_short_socket(work_dir, "cd_d")
+                cw_sock, cw_extra = _dm_short_socket(work_dir, "cd_w")
+                c_srv = Sockets.listen(cw_sock)
+                c_acc = Threads.@spawn Sockets.accept(c_srv)
+                repo_root = normpath(joinpath(@__DIR__, "..", ".."))
+                child_script = "using Friedman; td = Threads.@spawn Friedman.serve_daemon(; socket = ARGS[1], idle_seconds = 0, soft_rss_mb = 32768, hard_rss_mb = 65536); tw = Threads.@spawn Friedman.serve_worker(; pipe_path = ARGS[2]); wait(td); wait(tw)"
+                child_cmd = addenv(Cmd(
+                    `$(Base.julia_cmd()) --startup-file=no --project=$(repo_root) -e $(child_script) -- $(cd_sock) $(cw_sock)`;
+                    dir = boot_dir,
+                ), "OPENBLAS_NUM_THREADS" => "1")
+                child_out, child_err = IOBuffer(), IOBuffer()
+                child_proc = run(pipeline(ignorestatus(child_cmd); stdin = devnull, stdout = child_out, stderr = child_err); wait = false)
+                c_conn = nothing
+                try
+                    @test _dm_wait_daemon_ready(cd_sock; timeout_s = 60.0)["ok"] === true
+                    @test timedwait(() -> istaskdone(c_acc), 60.0; pollint = 0.05) == :ok
+                    c_conn = fetch(c_acc)
+                    c_hello = Friedman.read_frame(c_conn)
+                    @test c_hello !== nothing && c_hello.msg_type == Friedman.MSG_WORKER_HELLO
+
+                    # Delete the directory from which both daemon and worker booted
+                    rm(boot_dir; recursive = true, force = true)
+                    @test !isdir(boot_dir)
+
+                    # Daemon: compute with valid cwd, compute without cwd, MCP without cwd, outer error fallback
+                    r_d1 = _dm_exec_via_daemon(cd_sock, String["estimate", "multivariate", "var", "--data", "cwd_ts.jld2", "--lags", "1"], UInt32(501); cwd = work_dir, data_root = work_dir)
+                    @test Int(r_d1.body["exit_code"]) == 0
+                    @test assert_envelope_v2(String(r_d1.body["output"]))["status"] == "ok"
+
+                    fr_d2 = Friedman.daemon_request(cd_sock, Friedman.MSG_EXEC_REQ, _dm_json_bytes(Dict{String,Any}("argv" => String["data", "example", "--dataset", "denmark"])); req_id = UInt32(502))
+                    b_d2 = JSON3.read(String(fr_d2.payload))
+                    @test Int(b_d2["exit_code"]) == 0
+                    @test assert_envelope_v2(String(b_d2["output"]))["status"] == "ok"
+
+                    mcp_req = Dict{String,Any}(
+                        "mode" => "all", "pillars" => "all",
+                        "message" => Dict{String,Any}(
+                            "jsonrpc" => "2.0", "id" => 77, "method" => "tools/call",
+                            "params" => Dict{String,Any}("name" => "frdc_data", "arguments" => Dict{String,Any}("op" => "data.example", "params" => Dict{String,Any}("dataset" => "denmark"))),
+                        ),
+                    )
+                    fr_mcp = Friedman.daemon_request(cd_sock, Friedman.MSG_MCP_CALL, _dm_json_bytes(mcp_req); req_id = UInt32(503))
+                    b_mcp = JSON3.read(String(fr_mcp.payload))
+                    @test b_mcp["result"]["isError"] === false
+                    @test assert_envelope_v2(String(b_mcp["result"]["content"][1]["text"]))["status"] == "ok"
+
+                    fr_derr = Friedman.daemon_request(cd_sock, Friedman.MSG_EXEC_REQ, Vector{UInt8}(codeunits("{bad_after_rm")); req_id = UInt32(504))
+                    b_derr = JSON3.read(String(fr_derr.payload))
+                    @test Int(b_derr["exit_code"]) in 1:6
+                    @test assert_envelope_v2(String(b_derr["output"]))["status"] == "error"
+
+                    # Worker: compute with cwd, compute without cwd, warm_cache, and outer error fallback
+                    for (sid, payload_obj) in (
+                        (UInt64(601), Dict{String,Any}("argv" => String["data", "example", "--dataset", "denmark"], "cwd" => work_dir, "data_root" => work_dir)),
+                        (UInt64(602), Dict{String,Any}("argv" => String["data", "example", "--dataset", "denmark"])),
+                    )
+                        Friedman.write_frame(c_conn, Friedman.IPCFrame(Friedman.MSG_EXEC_REQ, _dm_json_bytes(payload_obj); version = Friedman.FRDIPC_VERSION_3, stream_id = sid))
+                        wr = Friedman.read_frame(c_conn)
+                        @test wr !== nothing && wr.msg_type == Friedman.MSG_EXEC_DONE
+                        wb = JSON3.read(String(wr.payload))
+                        @test Int(wb["exit_code"]) == 0
+                        @test assert_envelope_v2(String(wb["output"]))["status"] == "ok"
+                    end
+
+                    for (sid, w_ctrl) in (
+                        (UInt64(603), Dict{String,Any}("action" => "warm_cache", "path" => "cwd_ts.jld2", "cwd" => work_dir, "data_root" => work_dir)),
+                        (UInt64(604), Dict{String,Any}("action" => "warm_cache", "path" => joinpath(work_dir, "cwd_ts.jld2"), "data_root" => work_dir)),
+                    )
+                        Friedman.write_frame(c_conn, Friedman.IPCFrame(Friedman.MSG_WORKER_CONTROL, _dm_json_bytes(w_ctrl); version = Friedman.FRDIPC_VERSION_3, stream_id = sid))
+                        w_warm = Friedman.read_frame(c_conn)
+                        @test w_warm !== nothing && JSON3.read(String(w_warm.payload))["accepted"] === true
+                    end
+
+                    Friedman.write_frame(c_conn, Friedman.IPCFrame(Friedman.MSG_EXEC_REQ, Vector{UInt8}(codeunits("{bad_w_after_rm")); version = Friedman.FRDIPC_VERSION_3, stream_id = UInt64(605)))
+                    w_err = Friedman.read_frame(c_conn)
+                    @test w_err !== nothing && w_err.msg_type == Friedman.MSG_EXEC_DONE
+                    @test assert_envelope_v2(String(JSON3.read(String(w_err.payload))["output"]))["status"] == "error"
+
+                    # Graceful shutdown of both child daemon and child worker
+                    Friedman.write_frame(c_conn, Friedman.IPCFrame(Friedman.MSG_SHUTDOWN, UInt8[]; version = Friedman.FRDIPC_VERSION_3, stream_id = UInt64(606)))
+                    @test Friedman.read_frame(c_conn) !== nothing
+                    @test Friedman.daemon_stop(cd_sock)["stopping"] === true
+                    @test timedwait(() -> !process_running(child_proc), 20.0; pollint = 0.05) == :ok
+                    wait(child_proc)
+                    @test child_proc.exitcode == 0
+                finally
+                    if process_running(child_proc)
+                        try kill(child_proc) catch; end
+                    end
+                    try wait(child_proc) catch; end
+                    c_conn !== nothing && isopen(c_conn) && close(c_conn)
+                    isopen(c_srv) && close(c_srv)
+                    try wait(c_acc) catch; end
+                    isdir(boot_dir) && rm(boot_dir; recursive = true, force = true)
+                    cd_extra !== nothing && isdir(cd_extra) && rm(cd_extra; recursive = true, force = true)
+                    cw_extra !== nothing && isdir(cw_extra) && rm(cw_extra; recursive = true, force = true)
+                end
+            end
+        end
+    end
 end

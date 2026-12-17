@@ -77,6 +77,25 @@ static int win_ends_with_cmd(const char *path) {
               tolower((unsigned char)ext[3]) == 't')));
 }
 
+static const wchar_t *win_resolve_stable_cwd(wchar_t *buf, DWORD cap) {
+    if (!buf || cap < 4UL) return NULL;
+    DWORD n = GetEnvironmentVariableW(L"LOCALAPPDATA", buf, cap);
+    if (n > 0UL && n < cap) {
+        DWORD attr = GetFileAttributesW(buf);
+        if (attr != INVALID_FILE_ATTRIBUTES && (attr & FILE_ATTRIBUTE_DIRECTORY) != 0UL) {
+            return buf;
+        }
+    }
+    UINT wn = GetWindowsDirectoryW(buf, (UINT)cap);
+    if (wn > 0U && wn < (UINT)cap) {
+        DWORD attr = GetFileAttributesW(buf);
+        if (attr != INVALID_FILE_ATTRIBUTES && (attr & FILE_ATTRIBUTE_DIRECTORY) != 0UL) {
+            return buf;
+        }
+    }
+    return NULL;
+}
+
 static int win_popcount_mask(ULONG_PTR mask) {
     int c = 0;
     while (mask != 0) {
@@ -1253,6 +1272,8 @@ int frdc_sys_spawn_worker(
 
     STARTUPINFOW si;
     PROCESS_INFORMATION pi;
+    wchar_t stable_cwd[FRDC_PATH_MAX];
+    const wchar_t *child_cwd = win_resolve_stable_cwd(stable_cwd, (DWORD)FRDC_PATH_MAX);
     memset(&si, 0, sizeof(si));
     memset(&pi, 0, sizeof(pi));
     si.cb = (DWORD)sizeof(si);
@@ -1267,7 +1288,7 @@ int frdc_sys_spawn_worker(
         FALSE,
         CREATE_UNICODE_ENVIRONMENT | CREATE_NO_WINDOW,
         env_block,
-        NULL,
+        child_cwd,
         &si,
         &pi);
     DWORD create_err = created ? 0UL : GetLastError();

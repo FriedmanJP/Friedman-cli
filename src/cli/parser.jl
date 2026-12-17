@@ -158,60 +158,70 @@ function _consume_flag_value(
     return (nxt, idx + 2)
 end
 
-function _load_json_params(raw::AbstractString; stdin_io::Union{Nothing,IO} = nothing)::Dict{String,Any}
+function _sanitize_json_parse_error(ex)::String
+    msg = ex isa ArgumentError ? String(ex.msg) : sprint(showerror, ex)
+    first_line = strip(first(split(msg, '\n')))
+    m = match(r"^invalid JSON at byte position (\d+) while parsing type [^:]+: ([A-Za-z0-9_]+)", first_line)
+    m !== nothing && return "invalid JSON at byte position $(m.captures[1]) ($(m.captures[2]))"
+    startswith(first_line, "encountered invalid escape character") && return "invalid escape character in JSON string"
+    startswith(first_line, "encountered unescaped control character") && return "unescaped control character in JSON string"
+    startswith(first_line, "JSON invalid unicode hex value") && return "invalid unicode hex escape in JSON string"
+    return "malformed JSON syntax"
+end
+
+function _load_json_params(raw::AbstractString; stdin_io::Union{Nothing,IO} = nothing, ctx::ExecutionContext = ExecutionContext())::Dict{String,Any}
     s = String(raw)
     json_text = if s == "-"
-        io = stdin_io === nothing ? Base.stdin : stdin_io
-        read(io, String)
+        read(stdin_io === nothing ? Base.stdin : stdin_io, String)
     elseif startswith(s, "@")
-        fpath = s[2:end]
-        if isempty(fpath) || !isfile(fpath)
-            throw(FrdcError(
-                "data/io-error",
-                "JSON parameter file not found: '$(fpath)'.";
-                exit_code = 3,
-                retryable = true,
-                field = "params",
-                got = s,
-                fix_hint = "Pass an existing JSON file path via --params @file.json.",
-            ))
-        end
-        read(fpath, String)
+        fpath = strip(s[2:end])
+        resolved = isempty(fpath) ? "" : resolve_confined_path(fpath, ctx)
+        (isempty(resolved) || !isfile(resolved)) && throw(FrdcError(
+            "data/io-error", "JSON parameter file not found: '$(fpath)'.";
+            exit_code = 3, retryable = true, field = "params", got = s,
+            fix_hint = "Pass an existing JSON file path via --params @file.json.",
+        ))
+        read(resolved, String)
     else
         s
     end
-
-    parsed = try
-        JSON3.read(json_text)
+    return try
+        parsed = JSON3.read(json_text)
+        parsed isa AbstractDict || throw(FrdcError(
+            "usage/invalid-json", "--params payload must be a JSON object.";
+            exit_code = 2, retryable = true, field = "params",
+            expected = "JSON object", got = string(typeof(parsed)),
+            fix_hint = "Wrap parameters in a JSON object: {\"key\": value}.",
+        ))
+        Dict{String,Any}(string(k) => _materialize_json(v) for (k, v) in pairs(parsed))
     catch ex
+        ex isa FrdcError && rethrow()
         throw(FrdcError(
             "usage/invalid-json",
-            "Failed to parse --params JSON payload: $(sprint(showerror, ex))";
-            exit_code = 2,
-            retryable = true,
-            field = "params",
+            "Failed to parse --params JSON payload: $(_sanitize_json_parse_error(ex)).";
+            exit_code = 2, retryable = true, field = "params",
             fix_hint = "Provide a valid JSON object via --params '{...}', --params @file.json, or --params -.",
         ))
     end
+end
 
-    if !(parsed isa AbstractDict)
-        throw(FrdcError(
-            "usage/invalid-json",
-            "--params payload must be a JSON object.";
-            exit_code = 2,
-            retryable = true,
-            field = "params",
-            expected = "JSON object",
-            got = string(typeof(parsed)),
-            fix_hint = "Wrap parameters in a JSON object: {\"key\": value}.",
-        ))
+function _merge_json_params(cli_params::Dict{String,Any}, params_raw::AbstractString, ctx::ExecutionContext; stdin_io::Union{Nothing,IO} = nothing)::Dict{String,Any}
+    json_dict = _load_json_params(params_raw; stdin_io = stdin_io, ctx = ctx)
+    cli_norm = Set{String}(replace(k, "-" => "_") for k in keys(cli_params))
+    for jk in keys(json_dict)
+        canon_jk = replace(jk, "-" => "_")
+        if canon_jk in cli_norm
+            cli_flag_name = "--" * replace(canon_jk, "_" => "-")
+            throw(FrdcError(
+                "usage/conflicting-options",
+                "Parameter '$(canon_jk)' was provided in both --params and CLI flag '$(cli_flag_name)'.";
+                exit_code = 2, retryable = true, field = canon_jk,
+                fix_hint = "Pass '$(canon_jk)' either inside --params OR via '$(cli_flag_name)', not both.",
+                suggested_patch = Dict{String,Any}[Dict{String,Any}("op" => "remove", "path" => "/params/$(jk)")],
+            ))
+        end
     end
-
-    out = Dict{String,Any}()
-    for (k, v) in pairs(parsed)
-        out[string(k)] = _materialize_json(v)
-    end
-    return out
+    return merge(json_dict, cli_params)
 end
 
 mutable struct _GlobalBuilder
@@ -499,7 +509,7 @@ function _apply_positional_shorthand!(
 end
 
 """
-    parse_cli_args(args::Vector{String}; stdin_io::Union{Nothing,IO}=nothing) -> ParsedCommand
+    parse_cli_args(args::Vector{String}; stdin_io=nothing, ctx=nothing, defer_params=false) -> ParsedCommand
 
 Parse long-only CLI arguments against the registered operation tree. Rejects
 single-letter short flags (`usage/short-flag-unsupported`), supports `--params`
@@ -509,6 +519,8 @@ and explicit CLI flags (`usage/conflicting-options`).
 function parse_cli_args(
     args::Vector{String};
     stdin_io::Union{Nothing,IO} = nothing,
+    ctx::Union{Nothing,ExecutionContext} = nothing,
+    defer_params::Bool = false,
 )::ParsedCommand
     if isempty(args)
         return ParsedCommand("", nothing, Dict{String,Any}(), GlobalOpts(), :help)
@@ -751,33 +763,12 @@ function parse_cli_args(
         push!(cli_keys, unknown_key)
     end
 
-    # Merge --params JSON payload and detect any conflict with explicit CLI flags
-    merged = Dict{String,Any}()
-    if gb.params_raw !== nothing && meta_action === nothing
-        json_dict = _load_json_params(gb.params_raw; stdin_io = stdin_io)
-        cli_norm = Set{String}(replace(k, "-" => "_") for k in cli_keys)
-        for (jk, jv) in pairs(json_dict)
-            canon_jk = replace(jk, "-" => "_")
-            if canon_jk in cli_norm
-                cli_flag_name = "--" * replace(canon_jk, "_" => "-")
-                throw(FrdcError(
-                    "usage/conflicting-options",
-                    "Parameter '$(canon_jk)' was provided in both --params and CLI flag '$(cli_flag_name)'.";
-                    exit_code = 2,
-                    retryable = true,
-                    field = canon_jk,
-                    fix_hint = "Pass '$(canon_jk)' either inside --params OR via '$(cli_flag_name)', not both.",
-                    suggested_patch = Dict{String,Any}[
-                        Dict{String,Any}("op" => "remove", "path" => "/params/$(jk)"),
-                    ],
-                ))
-            end
-            merged[jk] = jv
-        end
-    end
-
-    for (ck, cv) in pairs(cli_params)
-        merged[ck] = cv
+    # Merge --params JSON payload unless deferred until after _build_effective_ctx
+    merged = if !defer_params && gb.params_raw !== nothing && meta_action === nothing
+        eff_ctx = ctx === nothing ? ExecutionContext() : ctx
+        _merge_json_params(cli_params, gb.params_raw, eff_ctx; stdin_io = stdin_io)
+    else
+        cli_params
     end
 
     return ParsedCommand(matched_op.id, matched_op, merged, _build_globals(gb), meta_action)

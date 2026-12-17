@@ -4088,6 +4088,27 @@ static int ow_shutdown_complete(const ow_broker_t *ow, uint64_t now) {
             (now - ow->shutdown_start_ms) >= OW_SHUTDOWN_FLUSH_MIN_MS) ? 1 : 0;
 }
 
+#ifdef _WIN32
+static const wchar_t *ow_win_resolve_stable_cwd(wchar_t *buf, DWORD cap) {
+    if (!buf || cap < 4UL) return NULL;
+    DWORD n = GetEnvironmentVariableW(L"LOCALAPPDATA", buf, cap);
+    if (n > 0UL && n < cap) {
+        DWORD attr = GetFileAttributesW(buf);
+        if (attr != INVALID_FILE_ATTRIBUTES && (attr & FILE_ATTRIBUTE_DIRECTORY) != 0UL) {
+            return buf;
+        }
+    }
+    UINT wn = GetWindowsDirectoryW(buf, (UINT)cap);
+    if (wn > 0U && wn < (UINT)cap) {
+        DWORD attr = GetFileAttributesW(buf);
+        if (attr != INVALID_FILE_ATTRIBUTES && (attr & FILE_ATTRIBUTE_DIRECTORY) != 0UL) {
+            return buf;
+        }
+    }
+    return NULL;
+}
+#endif
+
 int frdc_overwatch_main(
     const frdc_pack_t *pack,
     const char *engine_path,
@@ -4174,6 +4195,19 @@ int frdc_overwatch_main(
         free(ow);
         return 6;
     }
+
+    /* Detach Overwatch and all spawned workers from any transient caller CWD */
+#ifdef _WIN32
+    {
+        wchar_t stable_cwd[FRDC_PATH_MAX];
+        const wchar_t *cwd_target = ow_win_resolve_stable_cwd(stable_cwd, (DWORD)FRDC_PATH_MAX);
+        if (cwd_target != NULL) {
+            (void)SetCurrentDirectoryW(cwd_target);
+        }
+    }
+#else
+    if (chdir("/") != 0) {}
+#endif
 
     /* Spawn initial w_min workers immediately */
     int init_workers = ow->plan.w_min;

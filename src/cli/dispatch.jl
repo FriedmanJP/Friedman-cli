@@ -401,17 +401,26 @@ function dispatch(
     ctx::Union{Nothing,ExecutionContext} = nothing,
     stdin_io::Union{Nothing,IO} = nothing,
 )::Tuple{Int,String}
+    eff_ctx = nothing
+    op_id = ""
     try
-        parsed = parse_cli_args(args; stdin_io = stdin_io)
+        parsed = parse_cli_args(args; stdin_io = stdin_io, ctx = ctx, defer_params = true)
         eff_ctx = _build_effective_ctx(ctx, parsed.globals)
+        op_id = parsed.op_id
 
         if parsed.meta_action !== nothing
             return _dispatch_meta_action(parsed.meta_action, parsed.op, eff_ctx)
         end
 
+        raw_params = if parsed.globals.params_raw !== nothing
+            _merge_json_params(parsed.raw_params, parsed.globals.params_raw, eff_ctx; stdin_io = stdin_io)
+        else
+            parsed.raw_params
+        end
+
         if parsed.op_id == "serve"
             spec = parsed.op
-            params = coerce_and_validate_params(spec, parsed.raw_params)
+            params = coerce_and_validate_params(spec, raw_params)
             eff_mask = eff_ctx.pillar_mask & parse_pillar_mask(String(params[:pillars]))
             in_stream = stdin_io !== nothing ? stdin_io : (ctx === nothing ? Base.stdin : IOBuffer())
             out_stream = (ctx === nothing && (stdin_io === nothing || stdin_io === Base.stdin)) ? Base.stdout : eff_ctx.stdout_io
@@ -435,7 +444,7 @@ function dispatch(
             try
                 _check_agent_budgets!(parsed.globals, eff_ctx)
                 check_cancelled!(eff_ctx.cancel)
-                params = coerce_and_validate_params(parsed.op, parsed.raw_params)
+                params = coerce_and_validate_params(parsed.op, raw_params)
                 schema_dict = build_schema_response(params, eff_ctx)
                 _check_agent_budgets!(parsed.globals, eff_ctx)
                 return (0, _render_schema_json(schema_dict))
@@ -446,20 +455,20 @@ function dispatch(
             end
         end
 
-        eff_params = if parsed.op_id == "run" && get(parsed.raw_params, "spec", nothing) == "-" && stdin_io !== nothing
-            raw_copy = copy(parsed.raw_params)
+        eff_params = if parsed.op_id == "run" && get(raw_params, "spec", nothing) == "-" && stdin_io !== nothing
+            raw_copy = copy(raw_params)
             raw_copy["spec"] = read(stdin_io, String)
             raw_copy
         else
-            parsed.raw_params
+            raw_params
         end
 
         env = _dispatch_exec_with_budget(parsed.op_id, eff_params, eff_ctx, parsed.globals)
         return (_envelope_exit_code(env), render_output(env, eff_ctx))
     catch ex
-        err = map_exception(ex)
-        fallback_ctx = ctx === nothing ? ExecutionContext() : ctx
-        env = error_envelope("", err, fallback_ctx)
+        err = map_exception(ex; op = isempty(op_id) ? nothing : op_id)
+        fallback_ctx = eff_ctx !== nothing ? eff_ctx : (ctx === nothing ? ExecutionContext() : ctx)
+        env = error_envelope(op_id, err, fallback_ctx)
         return (err.exit_code, render_output(env, fallback_ctx))
     end
 end
