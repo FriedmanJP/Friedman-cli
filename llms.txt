@@ -1,6 +1,6 @@
 # Friedman-cli (frdc)
 
-> Agent-native econometric and structural macroeconomics CLI/MCP runtime (v2.0.0) over MacroEconometricModels.jl (v2.1.3): 403 operations across 11 pillars + control, pure JLD2 v2 handles, zero-eval structural DSL, single-shot parallel DAGs, homotopy parameter sweeps, durable async jobs, and C99 Overwatch/MCP proxy.
+> Agent-native econometric and structural macroeconomics CLI/MCP runtime (v2.0.1) over MacroEconometricModels.jl (v2.1.3): 403 operations across 11 pillars + control, pure JLD2 v2 handles, zero-eval structural DSL, single-shot parallel DAGs, homotopy parameter sweeps, durable async jobs, and C99 Overwatch/MCP proxy.
 
 Prefer live 3-depth discovery (`frdc schema`, `frdc schema --search <kw>`, `frdc schema --op <id>`) for leaf parameter schemas rather than guessing flags.
 
