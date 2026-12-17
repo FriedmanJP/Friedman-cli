@@ -4,8 +4,17 @@
 # This file is part of Friedman-cli.
 # Licensed under GPL-3.0-only. See LICENSE for details.
 
-_rp_err(code::String, msg::String; field::Union{Nothing,String} = nothing, got = nothing) =
-    throw(FrdcError(code, msg; field = field, got = got === nothing ? nothing : string(got)))
+_rp_err(code::String, msg::String; field::Union{Nothing,String} = nothing, got = nothing, exit_code::Int = exit_code_for(code), retryable::Bool = exit_code == 2) =
+    throw(FrdcError(code, msg; exit_code = exit_code, retryable = retryable, field = field, got = got === nothing ? nothing : string(got)))
+
+function _rp_check_conf_level(params::Dict{Symbol,Any})::Nothing
+    cl = get(params, :conf_level, nothing)
+    if cl !== nothing && (!isfinite(cl) || !(0.0 < cl < 1.0))
+        throw(FrdcError("usage/out-of-range", "Parameter '--conf-level' must lie strictly in (0, 1) (got $(cl)).";
+            exit_code = 2, retryable = true, field = "conf_level", expected = "0 < conf_level < 1", got = string(cl)))
+    end
+    return nothing
+end
 
 _rp_p(name::Symbol, ptype::Symbol; req::Bool = false, def = nothing, ch = nothing, desc::String = "", ukw::Union{Nothing,Symbol} = nothing) =
     ParamSpec(name; type = ptype, required = req, default = def, choices = ch, description = desc, upstream_kwarg = ukw)
@@ -96,6 +105,7 @@ function _rp_find_col(names::Vector{String}, sel::AbstractString, field::String)
 end
 
 function _handle_panel_reg(params::Dict{Symbol,Any}, ctx::ExecutionContext)
+    _rp_check_conf_level(params)
     pd = _rp_load_panel(params, ctx)
     indep = isempty(params[:indepvars]) ? String[v for v in pd.varnames if v != params[:depvar]] : params[:indepvars]
     kw = Pair{Symbol,Any}[
@@ -174,6 +184,7 @@ function _handle_did_lp(params::Dict{Symbol,Any}, ctx::ExecutionContext)
 end
 
 function _handle_gmm(params::Dict{Symbol,Any}, ctx::ExecutionContext)
+    _rp_check_conf_level(params)
     mat, names = load_matrix_input(params[:data]; ctx = ctx)
     n, ncols = size(mat)
     yi = params[:depvar] === nothing ? 1 : _rp_find_col(names, params[:depvar], "depvar")
@@ -295,6 +306,19 @@ end
 function _handle_marginal_effects(params::Dict{Symbol,Any}, ctx::ExecutionContext)
     obj = load_handle(params[:handle]; ctx = ctx)
     cl = params[:conf_level]
+    if !(obj isa MEM.TobitModel || obj isa MEM.LogitModel || obj isa MEM.ProbitModel)
+        if params[:at] !== nothing || (params[:type] !== nothing && params[:type] !== :ame)
+            throw(FrdcError(
+                "usage/conflicting-options",
+                "--at and --type=$(params[:type]) are not supported for $(nameof(typeof(obj))) marginal effects (only sample-average --type ame is supported).";
+                exit_code = 2, retryable = true, field = params[:at] !== nothing ? "at" : "type",
+            ))
+        end
+        if obj isa MEM.PanelLogitModel || obj isa MEM.PanelProbitModel
+            return MEM.marginal_effects(obj; conf_level = cl, n_quadrature = params[:n_quadrature])
+        end
+        return MEM.marginal_effects(obj; conf_level = cl)
+    end
     at_dict = if params[:at] !== nothing
         params[:at] isa AbstractDict || _rp_err("usage/invalid-type", "Parameter '--at' must be a JSON object mapping variable names or 1-based indices to values."; field = "at")
         vnames = hasproperty(obj, :varnames) ? String[String(v) for v in getproperty(obj, :varnames)] : String[]
@@ -310,12 +334,8 @@ function _handle_marginal_effects(params::Dict{Symbol,Any}, ctx::ExecutionContex
     end
     if obj isa MEM.TobitModel
         return MEM.marginal_effects(obj; type = params[:type], target = params[:target], at = at_dict, conf_level = cl)
-    elseif obj isa MEM.LogitModel || obj isa MEM.ProbitModel
-        return MEM.marginal_effects(obj; type = params[:type], at = at_dict, conf_level = cl)
-    elseif obj isa MEM.PanelLogitModel || obj isa MEM.PanelProbitModel
-        return MEM.marginal_effects(obj; conf_level = cl, n_quadrature = params[:n_quadrature])
     end
-    return MEM.marginal_effects(obj; conf_level = cl)
+    return MEM.marginal_effects(obj; type = params[:type], at = at_dict, conf_level = cl)
 end
 
 _handle_vif(params::Dict{Symbol,Any}, ctx::ExecutionContext) = MEM.vif(load_handle(params[:handle]; ctx = ctx))
@@ -330,13 +350,28 @@ end
 
 function _handle_honest_did(params::Dict{Symbol,Any}, ctx::ExecutionContext)
     kw = Pair{Symbol,Any}[:restriction => params[:restriction], :Mbar => params[:m_bar], :M => params[:m_bound], :conf_level => params[:conf_level]]
+    params[:l_vec] !== nothing && push!(kw, :l_vec => params[:l_vec])
     if params[:handle] !== nothing
-        return MEM.sensitivity_honest_did(load_handle(params[:handle]; ctx = ctx); kw...)
+        obj = load_handle(params[:handle]; ctx = ctx)
+        if params[:l_vec] !== nothing && (obj isa MEM.DIDResult || obj isa MEM.EventStudyLP || obj isa MEM.LPDiDResult)
+            att = obj isa MEM.DIDResult ? obj.att : obj.coefficients
+            se, et, ref_p = obj.se, obj.event_times, obj.reference_period
+            vc = obj isa MEM.DIDResult ? obj.att_vcov : nothing
+            valid = Int[i for i in eachindex(att) if isfinite(att[i]) && et[i] != ref_p]
+            pre_idx = Int[i for i in valid if et[i] < ref_p]
+            post_idx = Int[i for i in valid if et[i] > ref_p]
+            (isempty(pre_idx) || isempty(post_idx)) && _rp_err("data/validation", "Handle lacks pre- and/or post-treatment coefficients for HonestDiD."; field = "handle", exit_code = 3, retryable = false)
+            ord = vcat(pre_idx, post_idx)
+            bh = Float64[Float64(att[i]) for i in ord]
+            sig = vc === nothing ? Matrix{Float64}(Diagonal(Float64[Float64(se[i])^2 for i in ord])) : Matrix{Float64}(vc[ord, ord])
+            push!(kw, :num_pre => length(pre_idx), :num_post => length(post_idx))
+            return MEM.sensitivity_honest_did(bh, sig; kw...)
+        end
+        return MEM.sensitivity_honest_did(obj; kw...)
     end
     (params[:betahat] !== nothing && params[:sigma] !== nothing && params[:num_pre] !== nothing && params[:num_post] !== nothing) ||
         _rp_err("usage/missing-required", "Specify --handle (DIDResult/EventStudyLP) OR --betahat, --sigma, --num-pre, --num-post."; field = "handle")
     push!(kw, :num_pre => params[:num_pre], :num_post => params[:num_post])
-    params[:l_vec] !== nothing && push!(kw, :l_vec => params[:l_vec])
     return MEM.sensitivity_honest_did(params[:betahat], _rp_json_mat(params[:sigma], "sigma"); kw...)
 end
 
@@ -408,6 +443,7 @@ function register_regression_panel_gmm_ops!()::Nothing
         _rp_p(:max_lag_endo, :int; def = 99, desc = "Maximum endogenous GMM lag (AB/BB).", ukw = :max_lag_endo),
         _rp_p(:pca_instruments, :bool; def = false, desc = "Compress AB/BB instruments via PCA.", ukw = :pca_instruments),
         _rp_p(:pca_max_components, :int; def = 0, desc = "Maximum PCA instrument components (0=auto).", ukw = :pca_max_components),
+        _rp_p(:conf_level, :float; def = 0.95, desc = "Confidence level in (0, 1) for reported intervals."),
     ]), "Estimate linear panel regression (FE, RE, FD, Between, CRE, Arellano-Bond, Blundell-Bond, HDFE).",
         ["regression", "panel", "fe", "re", "hdfe", "estimate"])
 
@@ -497,7 +533,7 @@ function register_regression_panel_gmm_ops!()::Nothing
     _rp_reg!("estimate.regression.gmm", :estimate_gmm, _handle_gmm, ParamSpec[
         _rp_p(:data, :path; req = true, desc = "Input dataset (.csv, .tsv, .json, .jld2, :example, or \$node)."),
         _rp_p(:moment_spec, :symbol; def = :linear_iv, ch = ["linear_iv", "poisson", "logit", "mean_var"], desc = "Built-in moment condition family."),
-        _rp_p(:depvar, :string; desc = "Dependent variable column (default: column 1)."),
+        _rp_p(:depvar, :string; req = true, desc = "Dependent variable column."),
         _rp_p(:indepvars, :array_string; desc = "Regressor columns (default: remaining numeric columns)."),
         _rp_p(:instruments, :array_string; desc = "Instrument columns (defaults to regressors)."),
         _rp_p(:intercept, :bool; def = true, desc = "Include intercept column."),
@@ -509,6 +545,7 @@ function register_regression_panel_gmm_ops!()::Nothing
         _rp_p(:bandwidth, :int; def = 0, desc = "HAC bandwidth (0=Andrews auto).", ukw = :bandwidth),
         _rp_p(:bounds, :json; desc = "Optional {\"lower\":[...],\"upper\":[...]} parameter bounds.", ukw = :bounds),
         _rp_p(:endogenous, :array_int; desc = "1-based endogenous regressor indices for first-stage F.", ukw = :endogenous),
+        _rp_p(:conf_level, :float; def = 0.95, desc = "Confidence level in (0, 1) for reported intervals."),
     ], "Estimate Generalized Method of Moments (1-step, 2-step, iterated, CUE).",
         ["regression", "gmm", "iv", "moments", "estimate"]; extra_ukw = [:X, :Z])
 
@@ -603,7 +640,7 @@ function register_regression_panel_gmm_ops!()::Nothing
 
     _rp_reg!("select.variables", :select_variables, _handle_select_variables, ParamSpec[
         _rp_p(:data, :path; req = true, desc = "Input dataset containing response and candidate regressors."),
-        _rp_p(:depvar, :string; desc = "Dependent variable column (default: column 1)."),
+        _rp_p(:depvar, :string; req = true, desc = "Dependent variable column."),
         _rp_p(:indepvars, :array_string; desc = "Candidate regressor columns (default: remaining numeric columns)."),
         _rp_p(:intercept, :bool; def = true, desc = "Include intercept column."),
         _rp_p(:method, :symbol; def = :bidirectional, ch = ["forward", "backward", "bidirectional", "best_subset", "gets"], desc = "Selection strategy.", ukw = :method),

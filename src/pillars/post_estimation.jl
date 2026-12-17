@@ -119,6 +119,63 @@ function _pe_append_extra!(cands::Vector{Pair{Symbol,Any}}, extra)
     return nothing
 end
 
+function _pe_check_horizons(params::Dict{Symbol,Any}; min_h::Int = 1)::Nothing
+    h = get(params, :horizons, nothing)
+    if h !== nothing && h < min_h
+        _pe_err("usage/out-of-range", "Parameter '--horizons' must be >= $(min_h) (got $(h)).", "horizons";
+            exit_code = 2, expected = ">= $(min_h)", got = string(h))
+    end
+    return nothing
+end
+
+function _pe_resolve_col_idx(sel::AbstractString, names::Vector{String}, field::String)::Int
+    s = strip(String(sel))
+    pos = findfirst(==(s), names)
+    pos !== nothing && return pos
+    p = tryparse(Int, s)
+    if p !== nothing
+        (1 <= p <= length(names)) && return p
+        _pe_err("usage/out-of-range", "Column index $(p) out of range 1..$(length(names)) for $(field).", field;
+            exit_code = 2, expected = "1..$(length(names))", got = s)
+    end
+    _pe_err("data/missing-column", "Column '$(s)' not found for $(field).", field;
+        exit_code = 3, expected = "1..$(length(names)) or " * join(names, ", "), got = s)
+end
+
+function _pe_resolve_target_var(raw, obj, fallback_names::Vector{String} = String[])::Union{Nothing,Int}
+    raw === nothing && return nothing
+    s = strip(string(raw))
+    vnames_raw = _safe_getprop(obj, :varnames, nothing)
+    vnames = (vnames_raw isa AbstractVector && !isempty(vnames_raw)) ? String[string(v) for v in vnames_raw] : fallback_names
+    n_cols = if !isempty(vnames)
+        length(vnames)
+    elseif hasproperty(obj, :X_sm)
+        size(getproperty(obj, :X_sm), 2)
+    elseif hasproperty(obj, :nM) && hasproperty(obj, :nQ)
+        Int(getproperty(obj, :nM)) + Int(getproperty(obj, :nQ))
+    else
+        0
+    end
+    p = tryparse(Int, s)
+    if p !== nothing
+        if p < 1 || (n_cols > 0 && p > n_cols)
+            exp_s = n_cols > 0 ? "1..$(n_cols)" : ">= 1"
+            _pe_err("usage/out-of-range", "Target variable index $(p) out of range ($(exp_s)).", "target_var";
+                exit_code = 2, expected = exp_s, got = s)
+        end
+        return p
+    end
+    if !isempty(vnames)
+        pos = findfirst(==(s), vnames)
+        pos !== nothing && return pos
+        _pe_err("data/missing-column", "Target variable '$(s)' not found.", "target_var";
+            exit_code = 3, expected = "1..$(length(vnames)) or " * join(vnames, ", "), got = s)
+    end
+    exp_hint = n_cols > 0 ? "1..$(n_cols)" : "positive integer"
+    _pe_err("data/missing-column", "Target variable name '$(s)' cannot be resolved because $(nameof(typeof(obj))) does not store column names; pass a 1-based column index ($(exp_hint)).", "target_var";
+        exit_code = 3, expected = exp_hint, got = s)
+end
+
 function _pe_extract_forecast_array(ref::String, cols, ctx::ExecutionContext)
     raw = strip(ref)
     if startswith(raw, "\$") || endswith(lowercase(split(raw, "#")[1]), ".jld2")
@@ -128,11 +185,33 @@ function _pe_extract_forecast_array(ref::String, cols, ctx::ExecutionContext)
             if fc isa AbstractVector
                 return Float64[Float64(x) for x in fc]
             elseif fc isa AbstractMatrix
+                if cols !== nothing && !isempty(cols)
+                    vn = _safe_getprop(obj, :varnames, _safe_getprop(obj, :variables, nothing))
+                    vnames = vn isa AbstractVector ? String[string(v) for v in vn] : String["x$(j)" for j in 1:size(fc, 2)]
+                    idxs = Int[_pe_resolve_col_idx(String(c), vnames, "forecast_cols") for c in cols]
+                    sub = Matrix{Float64}(fc[:, idxs])
+                    return size(sub, 2) == 1 ? vec(sub[:, 1]) : sub
+                end
                 return Matrix{Float64}(fc)
             end
+        elseif obj isa MEM.TimeSeriesData || obj isa MEM.CrossSectionData || obj isa MEM.PanelData
+            vnames = String[String(v) for v in obj.varnames]
+            mat = if cols !== nothing && !isempty(cols)
+                idxs = Int[_pe_resolve_col_idx(String(c), vnames, "forecast_cols") for c in cols]
+                Matrix{Float64}(obj.data[:, idxs])
+            else
+                Matrix{Float64}(obj.data)
+            end
+            return size(mat, 2) == 1 ? vec(mat[:, 1]) : mat
         elseif obj isa AbstractVector
             return Float64[Float64(x) for x in obj]
         elseif obj isa AbstractMatrix
+            if cols !== nothing && !isempty(cols)
+                vnames = String["x$(j)" for j in 1:size(obj, 2)]
+                idxs = Int[_pe_resolve_col_idx(String(c), vnames, "forecast_cols") for c in cols]
+                sub = Matrix{Float64}(obj[:, idxs])
+                return size(sub, 2) == 1 ? vec(sub[:, 1]) : sub
+            end
             return Matrix{Float64}(obj)
         end
     end
@@ -180,6 +259,7 @@ end
 # --- Handlers ---
 
 function _handle_irf(params::Dict{Symbol,Any}, ctx::ExecutionContext)
+    _pe_check_horizons(params)
     obj = load_handle(params[:handle]; ctx = ctx)
     eff_method = params[:method]
     if params[:orth] !== nothing && eff_method === nothing
@@ -193,13 +273,26 @@ function _handle_irf(params::Dict{Symbol,Any}, ctx::ExecutionContext)
     end
 
     args = _pe_choose_horizon_args(MEM.irf, obj, params[:horizons], 20, "irf")
+    eff_conf = params[:conf_level]
+    if eff_conf !== nothing && (!isfinite(eff_conf) || !(0.0 < eff_conf < 1.0))
+        _pe_err("usage/out-of-range", "Parameter '--conf-level' must lie strictly in (0, 1) (got $(eff_conf)).", "conf_level";
+            exit_code = 2, expected = "0 < conf_level < 1", got = string(eff_conf))
+    elseif eff_conf === nothing && hasproperty(obj, :conf_level)
+        cval = getproperty(obj, :conf_level)
+        if cval isa Real && !(cval isa Bool) && isfinite(cval) && 0.0 < Float64(cval) < 1.0
+            expl, has_sl = _pe_method_kwargs(MEM.irf, Tuple{map(typeof, args)...})
+            if (:conf_level in expl) || has_sl
+                eff_conf = Float64(cval)
+            end
+        end
+    end
     cands = Pair{Symbol,Any}[
         :method => eff_method,
         :shock => params[:shock] === nothing ? nothing : _pe_parse_int_or_str(params[:shock]),
         :central => params[:central],
         :ci_method => params[:ci_method],
         :n_boot => params[:n_boot],
-        :conf_level => params[:conf_level],
+        :conf_level => eff_conf,
         :quantiles => params[:quantiles],
         :shock_names => params[:shock_names],
         :space => params[:space],
@@ -224,6 +317,7 @@ function _handle_irf(params::Dict{Symbol,Any}, ctx::ExecutionContext)
 end
 
 function _handle_fevd(params::Dict{Symbol,Any}, ctx::ExecutionContext)
+    _pe_check_horizons(params)
     obj = load_handle(params[:handle]; ctx = ctx)
     gen = params[:generalized]
     fn = gen ? MEM.generalized_fevd : MEM.fevd
@@ -261,6 +355,7 @@ function _handle_fevd(params::Dict{Symbol,Any}, ctx::ExecutionContext)
 end
 
 function _handle_hd(params::Dict{Symbol,Any}, ctx::ExecutionContext)
+    _pe_check_horizons(params)
     obj = load_handle(params[:handle]; ctx = ctx)
     args = if params[:identified] !== nothing
         id_obj = load_handle(params[:identified]; ctx = ctx)
@@ -292,6 +387,7 @@ function _handle_hd(params::Dict{Symbol,Any}, ctx::ExecutionContext)
 end
 
 function _handle_forecast_run(params::Dict{Symbol,Any}, ctx::ExecutionContext)
+    _pe_check_horizons(params)
     obj = load_handle(params[:handle]; ctx = ctx)
     h = params[:horizons]
     args = if params[:shock_path] !== nothing
@@ -300,11 +396,14 @@ function _handle_forecast_run(params::Dict{Symbol,Any}, ctx::ExecutionContext)
         elseif hasmethod(MEM.forecast, Tuple{typeof(obj),Vector{Float64}})
             (obj, params[:shock_path])
         else
-            (obj, h)
+            _pe_err("usage/conflicting-options",
+                "Parameter '--shock-path' is not supported for $(nameof(typeof(obj))) forecasts.", "shock_path";
+                exit_code = 2, fix_hint = "Omit --shock-path for unconditional forecasts on $(nameof(typeof(obj))).")
         end
     else
         (obj, h)
     end
+    tvar = _pe_resolve_target_var(params[:target_var], obj)
     cands = Pair{Symbol,Any}[
         :central => params[:central],
         :ci_method => params[:ci_method],
@@ -314,7 +413,7 @@ function _handle_forecast_run(params::Dict{Symbol,Any}, ctx::ExecutionContext)
         :n_sim => params[:n_sim],
         :method => params[:method],
         :space => params[:space],
-        :target_var => params[:target_var],
+        :target_var => tvar,
         :stationary_only => params[:stationary_only],
         :rearrange => params[:rearrange],
     ]
@@ -322,6 +421,7 @@ function _handle_forecast_run(params::Dict{Symbol,Any}, ctx::ExecutionContext)
 end
 
 function _handle_forecast_conditional(params::Dict{Symbol,Any}, ctx::ExecutionContext)
+    _pe_check_horizons(params)
     obj = load_handle(params[:handle]; ctx = ctx)
     conds = _pe_parse_conditions(params[:conditions])
     cands = Pair{Symbol,Any}[
@@ -347,6 +447,7 @@ function _handle_forecast_combine(params::Dict{Symbol,Any}, ctx::ExecutionContex
 end
 
 function _handle_forecast_gar(params::Dict{Symbol,Any}, ctx::ExecutionContext)
+    _pe_check_horizons(params)
     obj = load_handle(params[:handle]; ctx = ctx)
     tgt = _pe_parse_int_or_str(params[:target])
     cands = Pair{Symbol,Any}[
@@ -363,6 +464,7 @@ function _handle_forecast_gar(params::Dict{Symbol,Any}, ctx::ExecutionContext)
 end
 
 function _handle_nowcast_run(params::Dict{Symbol,Any}, ctx::ExecutionContext)
+    _pe_check_horizons(params)
     obj = load_handle(params[:handle]; ctx = ctx)
     if obj isa MEM.GeneralizedDynamicFactorModel
         params[:data] === nothing && _pe_err("usage/missing-required", "Nowcasting with a GeneralizedDynamicFactorModel requires --data.", "data")
@@ -370,15 +472,17 @@ function _handle_nowcast_run(params::Dict{Symbol,Any}, ctx::ExecutionContext)
         args = params[:horizons] === nothing ? (obj, ts) : (obj, ts, params[:horizons])
         return _pe_invoke_dynamic(MEM.nowcast, args, Pair{Symbol,Any}[:n_lags => params[:n_lags]], ctx; op_id = "nowcast.run")
     end
-    return _pe_invoke_dynamic(MEM.nowcast, (obj,), Pair{Symbol,Any}[:target_var => params[:target_var]], ctx; op_id = "nowcast.run")
+    tvar = _pe_resolve_target_var(params[:target_var], obj)
+    return _pe_invoke_dynamic(MEM.nowcast, (obj,), Pair{Symbol,Any}[:target_var => tvar], ctx; op_id = "nowcast.run")
 end
 
 function _handle_nowcast_news(params::Dict{Symbol,Any}, ctx::ExecutionContext)
     obj = load_handle(params[:handle]; ctx = ctx)
     X_old, _ = load_matrix_input(params[:old_data]; ctx = ctx)
-    X_new, _ = load_matrix_input(params[:new_data]; ctx = ctx)
+    X_new, new_names = load_matrix_input(params[:new_data]; ctx = ctx)
+    tvar = _pe_resolve_target_var(params[:target_var], obj, new_names)
     cands = Pair{Symbol,Any}[
-        :target_var => params[:target_var],
+        :target_var => tvar,
         :groups => params[:groups],
         :group_names => params[:group_names],
     ]
@@ -386,6 +490,7 @@ function _handle_nowcast_news(params::Dict{Symbol,Any}, ctx::ExecutionContext)
 end
 
 function _handle_predict(params::Dict{Symbol,Any}, ctx::ExecutionContext)
+    _pe_check_horizons(params)
     obj = load_handle(params[:handle]; ctx = ctx)
     if params[:fitted]
         hasmethod(MEM.fitted, Tuple{typeof(obj)}) || _pe_err("spec/unsupported-model",
@@ -396,7 +501,12 @@ function _handle_predict(params::Dict{Symbol,Any}, ctx::ExecutionContext)
     elseif params[:newdata] !== nothing
         X_new, _ = load_matrix_input(params[:newdata]; ctx = ctx)
         return _pe_invoke_dynamic(MEM.predict, (obj, X_new), Pair{Symbol,Any}[:kind => params[:kind]], ctx; op_id = "predict")
-    elseif params[:horizons] !== nothing && hasmethod(MEM.predict, Tuple{typeof(obj),Int})
+    elseif params[:horizons] !== nothing
+        hasmethod(MEM.predict, Tuple{typeof(obj),Int}) || _pe_err(
+            "usage/conflicting-options",
+            "Parameter '--horizons' is not supported by predict() for $(nameof(typeof(obj))); omit --horizons for in-sample predictions or use 'forecast.run'.",
+            "horizons"; exit_code = 2,
+            fix_hint = "Use 'forecast.run' for multi-step forecasts on $(nameof(typeof(obj))).")
         return _pe_invoke_dynamic(MEM.predict, (obj, params[:horizons]), Pair{Symbol,Any}[:kind => params[:kind]], ctx; op_id = "predict")
     elseif hasmethod(MEM.predict, Tuple{typeof(obj)})
         return _pe_invoke_dynamic(MEM.predict, (obj,), Pair{Symbol,Any}[:kind => params[:kind]], ctx; op_id = "predict")
@@ -410,6 +520,7 @@ function _handle_predict(params::Dict{Symbol,Any}, ctx::ExecutionContext)
 end
 
 function _handle_residuals(params::Dict{Symbol,Any}, ctx::ExecutionContext)
+    _pe_check_horizons(params; min_h = 0)
     obj = load_handle(params[:handle]; ctx = ctx)
     if params[:horizons] !== nothing && hasmethod(MEM.residuals, Tuple{typeof(obj),Int})
         return MEM.residuals(obj, params[:horizons])
@@ -437,7 +548,7 @@ function register_post_estimation_ops!()::Nothing
         "Compute structural or reduced-form impulse response functions for any supported model handle.",
         ParamSpec[
             h_model,
-            _pe_p(:horizons, :int; desc = "Forecast horizon H (defaults to 20 when required by model)."),
+            _pe_p(:horizons, :int; desc = "Forecast horizon H >= 1 (defaults to 20 when required by model; covers horizons 0..H-1 for VAR/SVAR/BVAR/VECM IRFs and 0..H for LP IRFs)."),
             _pe_p(:method, :symbol; desc = "Structural identification method (e.g. cholesky, long_run, sign, fastica, oirf, girf).", uk = :method),
             _pe_p(:shock, :string; desc = "Shock index or name (used by QVAR and single-shock models).", uk = :shock),
             _pe_p(:central, :symbol; choices = ["mean", "median"], desc = "Posterior central tendency for Bayesian handles.", uk = :central),
@@ -463,7 +574,7 @@ function register_post_estimation_ops!()::Nothing
         ParamSpec[
             h_model,
             _pe_p(:identified, :handle; desc = "Optional identified SVAR handle (SignIdentifiedSet, AriasSVARResult, UhligSVARResult)."),
-            _pe_p(:horizons, :int; desc = "Forecast horizon H (defaults to 20 when required by model)."),
+            _pe_p(:horizons, :int; desc = "Forecast horizon H >= 1 (defaults to 20 when required by model; covers horizons 1..H)."),
             _pe_p(:generalized, :bool; default = false, desc = "Compute order-invariant Pesaran-Shin generalized FEVD."),
             _pe_p(:method, :symbol; desc = "Structural identification method.", uk = :method),
             _pe_p(:central, :symbol; choices = ["mean", "median"], desc = "Posterior central tendency for Bayesian handles.", uk = :central),
@@ -510,7 +621,7 @@ function register_post_estimation_ops!()::Nothing
             _pe_p(:n_sim, :int; desc = "Simulation paths.", uk = :n_sim),
             _pe_p(:method, :symbol; desc = "Model-specific forecast algorithm.", uk = :method),
             _pe_p(:space, :symbol; choices = ["factor", "panel"], desc = "Forecast space for FAVAR/QFAVAR.", uk = :space),
-            _pe_p(:target_var, :int; desc = "Target variable index for nowcast models.", uk = :target_var),
+            _pe_p(:target_var, :string; desc = "Target variable 1-based index or column name for nowcast models.", uk = :target_var),
             _pe_p(:stationary_only, :bool; desc = "Filter non-stationary bootstrap draws.", uk = :stationary_only),
             _pe_p(:rearrange, :bool; desc = "Monotone quantile rearrangement.", uk = :rearrange),
             _pe_p(:shock_path, :array_float; desc = "Optional shock path for LP / StructuralLP forecasts."),
@@ -584,7 +695,7 @@ function register_post_estimation_ops!()::Nothing
             h_model,
             _pe_p(:data, :handle; desc = "Updated data matrix/TS (required for GeneralizedDynamicFactorModel handles)."),
             _pe_p(:horizons, :int; desc = "Optional horizon for GeneralizedDynamicFactorModel nowcast."),
-            _pe_p(:target_var, :int; desc = "Target variable column index.", uk = :target_var),
+            _pe_p(:target_var, :string; desc = "Target variable 1-based column index or name.", uk = :target_var),
             _pe_p(:n_lags, :int; desc = "Projection lags for GDFM nowcast.", uk = :n_lags),
         ],
         :nowcast, [:target_var, :n_lags],
@@ -597,7 +708,7 @@ function register_post_estimation_ops!()::Nothing
             _pe_p(:old_data, :handle; required = true, desc = "Earlier vintage data matrix/TS handle."),
             _pe_p(:new_data, :handle; required = true, desc = "Updated vintage data matrix/TS handle."),
             _pe_p(:target_period, :int; required = true, desc = "1-based target observation period index."),
-            _pe_p(:target_var, :int; desc = "Target variable column index.", uk = :target_var),
+            _pe_p(:target_var, :string; desc = "Target variable 1-based column index or name.", uk = :target_var),
             _pe_p(:groups, :array_int; desc = "Group assignment vector for series.", uk = :groups),
             _pe_p(:group_names, :array_string; desc = "Human-readable group labels.", uk = :group_names),
         ],

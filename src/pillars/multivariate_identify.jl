@@ -23,13 +23,19 @@ end
 
 function _mvi_var_index(val, varnames::Vector{String}, field::String)::Int
     n = length(varnames)
-    if val isa Integer
+    if val isa Bool
+        _mvi_err("usage/invalid-type", "Variable selector in $(field) cannot be a boolean.", field; got = string(val))
+    elseif val isa Integer
         i = Int(val)
         (1 <= i <= n) && return i
+        _mvi_err("usage/out-of-range", "Variable index $(i) out of range 1..$(n) in $(field).", field; exit_code = 2, expected = "1..$(n)", got = string(i))
     else
         s = strip(string(val))
         p = tryparse(Int, s)
-        (p !== nothing && 1 <= p <= n) && return p
+        if p !== nothing
+            (1 <= p <= n) && return p
+            _mvi_err("usage/out-of-range", "Variable index $(p) out of range 1..$(n) in $(field).", field; exit_code = 2, expected = "1..$(n)", got = s)
+        end
         pos = findfirst(==(s), varnames)
         pos !== nothing && return pos
     end
@@ -37,12 +43,52 @@ function _mvi_var_index(val, varnames::Vector{String}, field::String)::Int
         exit_code = 3, expected = "1..$(n) or " * join(varnames, ", "), got = string(val))
 end
 
+function _mvi_obj_shock_names(obj, params::Dict{Symbol,Any})::Vector{String}
+    sn = _safe_getprop(obj, :shock_names, nothing)
+    (sn isa AbstractVector && !isempty(sn)) && return String[string(x) for x in sn]
+    psn = get(params, :shock_names, nothing)
+    (psn isa AbstractVector && !isempty(psn)) && return String[string(x) for x in psn]
+    return String[]
+end
+
+function _mvi_shock_index(val, n_vars::Int, shock_names::Vector{String}, varnames::Vector{String}, field::String)::Int
+    if val isa Bool
+        _mvi_err("usage/invalid-type", "Shock selector in $(field) cannot be a boolean.", field; got = string(val))
+    elseif val isa Integer || (val isa AbstractFloat && isfinite(val) && isinteger(val))
+        i = Int(val)
+        (1 <= i <= n_vars) && return i
+        _mvi_err("usage/out-of-range", "Shock index $(i) out of range 1..$(n_vars) in $(field).", field; exit_code = 2, expected = "1..$(n_vars)", got = string(i))
+    elseif val isa AbstractFloat
+        _mvi_err("usage/invalid-type", "Shock selector '$(val)' in $(field) must be a 1-based integer or name.", field; got = string(val))
+    end
+    s = strip(string(val))
+    p = tryparse(Int, s)
+    if p !== nothing
+        (1 <= p <= n_vars) && return p
+        _mvi_err("usage/out-of-range", "Shock index $(p) out of range 1..$(n_vars) in $(field).", field; exit_code = 2, expected = "1..$(n_vars)", got = s)
+    end
+    pos = findfirst(==(s), shock_names)
+    pos !== nothing && return pos
+    pos = findfirst(==(s), varnames)
+    pos !== nothing && return pos
+    cands = isempty(shock_names) ? varnames : unique(vcat(shock_names, varnames))
+    _mvi_err("data/missing-column", "Shock '$(val)' not found for $(field).", field;
+        exit_code = 3, expected = "1..$(n_vars) or " * join(cands, ", "), got = s)
+end
+
 function _mvi_parse_sign(raw, field::String)::Symbol
-    raw isa Integer && return Int(raw) >= 0 ? :positive : :negative
+    if raw isa Bool
+        _mvi_err("usage/invalid-choice", "Invalid boolean sign '$(raw)' in $(field).", field; expected = "positive, negative, +, -, 1, -1", got = string(raw))
+    elseif raw isa Integer
+        v = Int(raw)
+        v > 0 && return :positive
+        v < 0 && return :negative
+        _mvi_err("usage/invalid-choice", "Invalid sign '0' in $(field): must be positive (>0) or negative (<0).", field; expected = "positive, negative, +, -, 1, -1", got = "0")
+    end
     s = lowercase(strip(string(raw)))
     s in ("positive", "pos", "+", "1") && return :positive
     s in ("negative", "neg", "-", "-1") && return :negative
-    _mvi_err("usage/invalid-choice", "Invalid sign '$(raw)' in $(field).", field; expected = "positive, negative, +, -", got = string(raw))
+    _mvi_err("usage/invalid-choice", "Invalid sign '$(raw)' in $(field).", field; expected = "positive, negative, +, -, 1, -1", got = string(raw))
 end
 
 function _mvi_parse_range(raw, field::String)::UnitRange{Int}
@@ -93,6 +139,24 @@ function _mvi_parse_nan_matrix(raw, field::String)::Union{Nothing,Matrix{Float64
     return mat
 end
 
+function _mvi_check_keys(d::AbstractDict, allowed::Tuple{Vararg{String}}, fld::String)::Nothing
+    for k in keys(d)
+        ks = string(k)
+        ks in allowed || _mvi_err("usage/unknown-param", "Unrecognized key '$(ks)' in $(fld).", fld; expected = join(allowed, ", "), got = ks)
+    end
+    return nothing
+end
+
+function _mvi_req_key(d::AbstractDict, ks::Tuple{Vararg{String}}, label::String, fld::String)
+    for k in ks
+        haskey(d, k) && d[k] !== nothing && return d[k]
+    end
+    _mvi_err("usage/missing-required", "Missing required key '$(label)' in $(fld).", fld)
+end
+
+const _MVI_WRAPPER_SECTIONS = (("zeros", "zero"), ("zero", "zero"), ("signs", "sign"), ("sign", "sign"), ("narrative", "narrative_shock"), ("bounds", "magnitude_bound"), ("restrictions", "sign"))
+const _MVI_WRAPPER_KEYS = ("restrictions", "zeros", "zero", "signs", "sign", "narrative", "bounds")
+
 function _mvi_collect_restriction_items(raw)::Vector{Dict{String,Any}}
     items = Dict{String,Any}[]
     if raw isa AbstractVector
@@ -101,17 +165,28 @@ function _mvi_collect_restriction_items(raw)::Vector{Dict{String,Any}}
             push!(items, Dict{String,Any}(string(k) => v for (k, v) in pairs(el)))
         end
     elseif raw isa AbstractDict
-        for (sec_key, default_t) in (("zeros", "zero"), ("signs", "sign"), ("narrative", "narrative_shock"), ("bounds", "magnitude_bound"), ("restrictions", "sign"))
-            arr = get(raw, sec_key, nothing)
+        raw_d = Dict{String,Any}(string(k) => v for (k, v) in pairs(raw))
+        is_single = (haskey(raw_d, "variable") || haskey(raw_d, "var") || haskey(raw_d, "equation") || haskey(raw_d, "shock") || haskey(raw_d, "numerator")) &&
+                    !any(k -> haskey(raw_d, k), ("restrictions", "zeros", "signs", "narrative", "bounds")) &&
+                    !(get(raw_d, "sign", nothing) isa AbstractVector) && !(get(raw_d, "zero", nothing) isa AbstractVector)
+        if is_single
+            push!(items, raw_d)
+            return items
+        end
+        has_sec = any(k -> haskey(raw_d, k), _MVI_WRAPPER_KEYS)
+        has_sec || _mvi_err("usage/invalid-type", "Restriction JSON object must contain wrapper key(s) ($(join(_MVI_WRAPPER_KEYS, ", "))) or specify a single restriction ({variable, shock, ...}).", "restrictions")
+        for k in keys(raw_d)
+            k in _MVI_WRAPPER_KEYS || _mvi_err("usage/unknown-param", "Unrecognized top-level restriction key '$(k)'.", "restrictions"; expected = join(_MVI_WRAPPER_KEYS, ", "), got = k)
+        end
+        for (sec_key, default_t) in _MVI_WRAPPER_SECTIONS
+            arr = get(raw_d, sec_key, nothing)
             arr === nothing && continue
             arr isa AbstractVector || _mvi_err("usage/invalid-type", "Restriction section '$(sec_key)' must be a JSON array.", "restrictions")
             for el in arr
                 el isa AbstractDict || _mvi_err("usage/invalid-type", "Each entry in '$(sec_key)' must be a JSON object.", "restrictions")
                 d = Dict{String,Any}(string(k) => v for (k, v) in pairs(el))
                 if !haskey(d, "type")
-                    d["type"] = haskey(d, "window") ? "narrative_contribution" :
-                                (haskey(d, "dates") ? "narrative_shock" :
-                                (haskey(d, "numerator") ? "elasticity_bound" : default_t))
+                    d["type"] = haskey(d, "window") ? "narrative_contribution" : (haskey(d, "dates") ? "narrative_shock" : (haskey(d, "numerator") ? "elasticity_bound" : default_t))
                 end
                 push!(items, d)
             end
@@ -122,88 +197,107 @@ function _mvi_collect_restriction_items(raw)::Vector{Dict{String,Any}}
     return items
 end
 
-function _mvi_parse_restrictions(raw, n_vars::Int, varnames::Vector{String})
+function _mvi_parse_restrictions(raw, n_vars::Int, varnames::Vector{String}; shock_names::Vector{String} = String[])
     items = _mvi_collect_restriction_items(raw)
+    isempty(items) && _mvi_err("usage/invalid-type", "At least one restriction is required.", "restrictions")
     zeros_r = MEM.AbstractSVARRestriction[]
     signs_r = MEM.AbstractSVARRestriction[]
     for (idx, d) in enumerate(items)
         fld = "restrictions[$(idx)]"
         rtype = lowercase(strip(string(get(d, "type", haskey(d, "sign") ? "sign" : "zero"))))
-        s = Int(get(d, "shock", 1))
+        s = _mvi_shock_index(_mvi_req_key(d, ("shock",), "shock", fld), n_vars, shock_names, varnames, fld)
         if rtype in ("zero", "irf_zero")
-            v = _mvi_var_index(get(d, "variable", get(d, "var", 1)), varnames, fld)
+            _mvi_check_keys(d, ("type", "variable", "var", "shock", "horizon"), fld)
+            v = _mvi_var_index(_mvi_req_key(d, ("variable", "var"), "variable", fld), varnames, fld)
             h_raw = get(d, "horizon", 0)
             h = (h_raw isa AbstractString && lowercase(strip(h_raw)) == "long_run") ? :long_run : Int(h_raw)
             push!(zeros_r, MEM.zero_restriction(v, s; horizon = h))
         elseif rtype in ("long_run_zero", "long_run")
-            v = _mvi_var_index(get(d, "variable", get(d, "var", 1)), varnames, fld)
+            _mvi_check_keys(d, ("type", "variable", "var", "shock"), fld)
+            v = _mvi_var_index(_mvi_req_key(d, ("variable", "var"), "variable", fld), varnames, fld)
             push!(zeros_r, MEM.zero_restriction(v, s; horizon = :long_run))
         elseif rtype == "a0_zero"
-            v = _mvi_var_index(get(d, "variable", get(d, "equation", 1)), varnames, fld)
+            _mvi_check_keys(d, ("type", "variable", "var", "equation", "shock"), fld)
+            v = _mvi_var_index(_mvi_req_key(d, ("variable", "var", "equation"), "variable", fld), varnames, fld)
             push!(zeros_r, MEM.a0_zero_restriction(v, s))
         elseif rtype == "aplus_zero"
-            v = _mvi_var_index(get(d, "variable", get(d, "equation", 1)), varnames, fld)
+            _mvi_check_keys(d, ("type", "variable", "var", "equation", "shock", "lag"), fld)
+            v = _mvi_var_index(_mvi_req_key(d, ("variable", "var", "equation"), "variable", fld), varnames, fld)
             push!(zeros_r, MEM.aplus_zero_restriction(v, s; lag = Int(get(d, "lag", 1))))
         elseif rtype in ("sign", "irf_sign")
-            v = _mvi_var_index(get(d, "variable", get(d, "var", 1)), varnames, fld)
-            sg = _mvi_parse_sign(get(d, "sign", "positive"), fld)
+            _mvi_check_keys(d, ("type", "variable", "var", "shock", "sign", "horizon", "horizons"), fld)
+            v = _mvi_var_index(_mvi_req_key(d, ("variable", "var"), "variable", fld), varnames, fld)
+            sg = _mvi_parse_sign(_mvi_req_key(d, ("sign",), "sign", fld), fld)
             if haskey(d, "horizons") && d["horizons"] !== nothing
-                for r in MEM.sign_restriction(v, s, sg; horizons = _mvi_parse_range(d["horizons"], fld))
-                    push!(signs_r, r)
-                end
+                for r in MEM.sign_restriction(v, s, sg; horizons = _mvi_parse_range(d["horizons"], fld)); push!(signs_r, r); end
             else
                 push!(signs_r, MEM.sign_restriction(v, s, sg; horizon = Int(get(d, "horizon", 0))))
             end
         elseif rtype == "a0_sign"
-            v = _mvi_var_index(get(d, "variable", get(d, "equation", 1)), varnames, fld)
-            push!(signs_r, MEM.a0_sign_restriction(v, s, _mvi_parse_sign(get(d, "sign", "positive"), fld)))
+            _mvi_check_keys(d, ("type", "variable", "var", "equation", "shock", "sign"), fld)
+            v = _mvi_var_index(_mvi_req_key(d, ("variable", "var", "equation"), "variable", fld), varnames, fld)
+            push!(signs_r, MEM.a0_sign_restriction(v, s, _mvi_parse_sign(_mvi_req_key(d, ("sign",), "sign", fld), fld)))
         elseif rtype == "aplus_sign"
-            v = _mvi_var_index(get(d, "variable", get(d, "equation", 1)), varnames, fld)
-            push!(signs_r, MEM.aplus_sign_restriction(v, s, _mvi_parse_sign(get(d, "sign", "positive"), fld); lag = Int(get(d, "lag", 1))))
+            _mvi_check_keys(d, ("type", "variable", "var", "equation", "shock", "sign", "lag"), fld)
+            v = _mvi_var_index(_mvi_req_key(d, ("variable", "var", "equation"), "variable", fld), varnames, fld)
+            push!(signs_r, MEM.aplus_sign_restriction(v, s, _mvi_parse_sign(_mvi_req_key(d, ("sign",), "sign", fld), fld); lag = Int(get(d, "lag", 1))))
         elseif rtype == "cumulative"
-            v = _mvi_var_index(get(d, "variable", get(d, "var", 1)), varnames, fld)
-            sg = _mvi_parse_sign(get(d, "sign", "positive"), fld)
-            push!(signs_r, MEM.cumulative_restriction(v, s, sg; horizons = _mvi_parse_range(get(d, "horizons", "0:4"), fld)))
+            _mvi_check_keys(d, ("type", "variable", "var", "shock", "sign", "horizons", "horizon"), fld)
+            v = _mvi_var_index(_mvi_req_key(d, ("variable", "var"), "variable", fld), varnames, fld)
+            sg = _mvi_parse_sign(_mvi_req_key(d, ("sign",), "sign", fld), fld)
+            push!(signs_r, MEM.cumulative_restriction(v, s, sg; horizons = _mvi_parse_range(get(d, "horizons", get(d, "horizon", "0:4")), fld)))
         elseif rtype in ("magnitude_bound", "magnitude")
-            v = _mvi_var_index(get(d, "variable", get(d, "var", 1)), varnames, fld)
-            push!(signs_r, MEM.magnitude_bound(v, s; horizon = Int(get(d, "horizon", 0)), lower = Float64(d["lower"]), upper = Float64(d["upper"])))
+            _mvi_check_keys(d, ("type", "variable", "var", "shock", "horizon", "lower", "upper"), fld)
+            v = _mvi_var_index(_mvi_req_key(d, ("variable", "var"), "variable", fld), varnames, fld)
+            lo = Float64(_mvi_req_key(d, ("lower",), "lower", fld)); hi = Float64(_mvi_req_key(d, ("upper",), "upper", fld))
+            push!(signs_r, MEM.magnitude_bound(v, s; horizon = Int(get(d, "horizon", 0)), lower = lo, upper = hi))
         elseif rtype in ("elasticity_bound", "elasticity")
-            num = _mvi_var_index(d["numerator"], varnames, fld)
-            den = _mvi_var_index(d["denominator"], varnames, fld)
-            push!(signs_r, MEM.elasticity_bound(num, den, s; horizon = Int(get(d, "horizon", 0)), lower = Float64(d["lower"]), upper = Float64(d["upper"])))
+            _mvi_check_keys(d, ("type", "numerator", "denominator", "shock", "horizon", "lower", "upper"), fld)
+            num = _mvi_var_index(_mvi_req_key(d, ("numerator",), "numerator", fld), varnames, fld)
+            den = _mvi_var_index(_mvi_req_key(d, ("denominator",), "denominator", fld), varnames, fld)
+            lo = Float64(_mvi_req_key(d, ("lower",), "lower", fld)); hi = Float64(_mvi_req_key(d, ("upper",), "upper", fld))
+            push!(signs_r, MEM.elasticity_bound(num, den, s; horizon = Int(get(d, "horizon", 0)), lower = lo, upper = hi))
         elseif rtype in ("fevd_share", "fevd")
-            v = _mvi_var_index(get(d, "variable", get(d, "var", 1)), varnames, fld)
-            push!(signs_r, MEM.fevd_share_restriction(v, s; horizon = Int(get(d, "horizon", 0)), lower = Float64(d["lower"]), upper = Float64(d["upper"])))
+            _mvi_check_keys(d, ("type", "variable", "var", "shock", "horizon", "lower", "upper"), fld)
+            v = _mvi_var_index(_mvi_req_key(d, ("variable", "var"), "variable", fld), varnames, fld)
+            lo = Float64(_mvi_req_key(d, ("lower",), "lower", fld)); hi = Float64(_mvi_req_key(d, ("upper",), "upper", fld))
+            push!(signs_r, MEM.fevd_share_restriction(v, s; horizon = Int(get(d, "horizon", 0)), lower = lo, upper = hi))
         elseif rtype == "narrative_shock"
-            ds_raw = get(d, "dates", Int[])
+            _mvi_check_keys(d, ("type", "shock", "dates", "sign"), fld)
+            ds_raw = _mvi_req_key(d, ("dates",), "dates", fld)
             ds = ds_raw isa Integer ? Int[Int(ds_raw)] : Int[Int(x) for x in ds_raw]
-            push!(signs_r, MEM.narrative_shock_restriction(s, ds, _mvi_parse_sign(get(d, "sign", "positive"), fld)))
+            push!(signs_r, MEM.narrative_shock_restriction(s, ds, _mvi_parse_sign(_mvi_req_key(d, ("sign",), "sign", fld), fld)))
         elseif rtype == "narrative_contribution"
-            v = _mvi_var_index(get(d, "variable", get(d, "var", 1)), varnames, fld)
-            win = _mvi_parse_range(get(d, "window", get(d, "dates", "1:1")), fld)
+            _mvi_check_keys(d, ("type", "variable", "var", "shock", "window", "dates", "kind"), fld)
+            v = _mvi_var_index(_mvi_req_key(d, ("variable", "var"), "variable", fld), varnames, fld)
+            win = _mvi_parse_range(_mvi_req_key(d, ("window", "dates"), "window", fld), fld)
             push!(signs_r, MEM.narrative_contribution_restriction(v, s, win; kind = Symbol(lowercase(string(get(d, "kind", "most_important"))))))
         else
             _mvi_err("usage/invalid-choice", "Unknown restriction type '$(rtype)' in $(fld).", fld;
-                expected = "sign, zero, long_run_zero, a0_zero, a0_sign, aplus_zero, aplus_sign, cumulative, magnitude_bound, elasticity_bound, fevd_share, narrative_shock, narrative_contribution",
-                got = rtype)
+                expected = "sign, zero, long_run_zero, a0_zero, a0_sign, aplus_zero, aplus_sign, cumulative, magnitude_bound, elasticity_bound, fevd_share, narrative_shock, narrative_contribution", got = rtype)
         end
     end
     return MEM.SVARRestrictions(n_vars; zeros = zeros_r, signs = signs_r)
 end
 
-function _mvi_build_sign_check(raw, varnames::Vector{String})
+function _mvi_build_sign_check(raw, varnames::Vector{String}; shock_names::Vector{String} = String[])
     items = _mvi_collect_restriction_items(raw)
     isempty(items) && _mvi_err("usage/invalid-type", "At least one sign restriction is required.", "restrictions")
+    n_vars = length(varnames)
     rules = Tuple{Int,Int,Int,Int}[]
     for (idx, d) in enumerate(items)
         fld = "restrictions[$(idx)]"
-        v = _mvi_var_index(get(d, "variable", get(d, "var", 1)), varnames, fld)
-        s = Int(get(d, "shock", 1))
-        sg = _mvi_parse_sign(get(d, "sign", "positive"), fld) == :positive ? 1 : -1
+        rtype = lowercase(strip(string(get(d, "type", "sign"))))
+        if !(rtype in ("sign", "irf_sign"))
+            throw(FrdcError("usage/invalid-choice", "identify.sign only supports sign restrictions (got type='$(rtype)'); use 'identify.arias' for zero + sign restrictions.";
+                exit_code = 2, retryable = true, field = "restrictions", expected = "sign", got = rtype))
+        end
+        _mvi_check_keys(d, ("type", "variable", "var", "shock", "sign", "horizon", "horizons"), fld)
+        v = _mvi_var_index(_mvi_req_key(d, ("variable", "var"), "variable", fld), varnames, fld)
+        s = _mvi_shock_index(_mvi_req_key(d, ("shock",), "shock", fld), n_vars, shock_names, varnames, fld)
+        sg = _mvi_parse_sign(_mvi_req_key(d, ("sign",), "sign", fld), fld) == :positive ? 1 : -1
         if haskey(d, "horizons") && d["horizons"] !== nothing
-            for h in _mvi_parse_range(d["horizons"], fld)
-                push!(rules, (h + 1, v, s, sg))
-            end
+            for h in _mvi_parse_range(d["horizons"], fld); push!(rules, (h + 1, v, s, sg)); end
         else
             push!(rules, (Int(get(d, "horizon", 0)) + 1, v, s, sg))
         end
@@ -244,62 +338,35 @@ end
 
 function _handle_id_sign(params::Dict{Symbol,Any}, ctx::ExecutionContext)
     m = _mvi_load_typed(params[:handle], MEM.VARModel, ctx, "identify.sign")
-    chk = _mvi_build_sign_check(params[:restrictions], m.varnames)
-    res = MEM.identify_sign(
-        m, chk, params[:horizons];
-        max_draws = params[:max_draws], store_all = params[:store_all],
-        shock_names = params[:shock_names], rng = ctx.rng,
-    )
-    if res isa Tuple
-        Q, _ = res
-        return _mvi_q_tables(Q, MEM.cholesky_factor(m) * Q, m.varnames)
-    end
+    chk = _mvi_build_sign_check(params[:restrictions], m.varnames; shock_names = _mvi_obj_shock_names(m, params))
+    res = MEM.identify_sign(m, chk, params[:horizons]; max_draws = params[:max_draws], store_all = params[:store_all], shock_names = params[:shock_names], rng = ctx.rng)
+    res isa Tuple && return _mvi_q_tables(res[1], MEM.cholesky_factor(m) * res[1], m.varnames)
     return res
 end
 
 function _handle_id_narrative(params::Dict{Symbol,Any}, ctx::ExecutionContext)
     m = _mvi_load_typed(params[:handle], MEM.VARModel, ctx, "identify.narrative")
-    rest = _mvi_parse_restrictions(params[:restrictions], size(m.Y, 2), m.varnames)
-    return MEM.identify_narrative(
-        m, rest, params[:horizons];
-        n_draws = params[:n_draws], n_rotations = params[:n_rotations],
-        n_narrative_sims = params[:n_narrative_sims], shock_names = params[:shock_names], rng = ctx.rng,
-    )
+    rest = _mvi_parse_restrictions(params[:restrictions], size(m.Y, 2), m.varnames; shock_names = _mvi_obj_shock_names(m, params))
+    return MEM.identify_narrative(m, rest, params[:horizons]; n_draws = params[:n_draws], n_rotations = params[:n_rotations], n_narrative_sims = params[:n_narrative_sims], shock_names = params[:shock_names], rng = ctx.rng)
 end
 
 function _handle_id_uhlig(params::Dict{Symbol,Any}, ctx::ExecutionContext)
     m = _mvi_load_typed(params[:handle], MEM.VARModel, ctx, "identify.uhlig")
-    rest = _mvi_parse_restrictions(params[:restrictions], size(m.Y, 2), m.varnames)
-    return MEM.identify_uhlig(
-        m, rest, params[:horizons];
-        shock_names = params[:shock_names], n_starts = params[:n_starts], n_refine = params[:n_refine],
-        max_iter_coarse = params[:max_iter_coarse], max_iter_fine = params[:max_iter_fine],
-        tol_coarse = params[:tol_coarse], tol_fine = params[:tol_fine],
-        penalty_weight = params[:penalty_weight], scale = params[:scale], rng = ctx.rng,
-    )
+    rest = _mvi_parse_restrictions(params[:restrictions], size(m.Y, 2), m.varnames; shock_names = _mvi_obj_shock_names(m, params))
+    return MEM.identify_uhlig(m, rest, params[:horizons]; shock_names = params[:shock_names], n_starts = params[:n_starts], n_refine = params[:n_refine], max_iter_coarse = params[:max_iter_coarse], max_iter_fine = params[:max_iter_fine], tol_coarse = params[:tol_coarse], tol_fine = params[:tol_fine], penalty_weight = params[:penalty_weight], scale = params[:scale], rng = ctx.rng)
 end
 
 function _handle_id_arias(params::Dict{Symbol,Any}, ctx::ExecutionContext)
     m = _mvi_load_typed(params[:handle], MEM.VARModel, ctx, "identify.arias")
-    rest = _mvi_parse_restrictions(params[:restrictions], size(m.Y, 2), m.varnames)
-    return MEM.identify_arias(
-        m, rest, params[:horizons];
-        n_draws = params[:n_draws], n_rotations = params[:n_rotations],
-        compute_weights = params[:compute_weights], normalize_weights = params[:normalize_weights],
-        check_id = params[:check_id], n_narrative_sims = params[:n_narrative_sims],
-        shock_names = params[:shock_names], rng = ctx.rng,
-    )
+    rest = _mvi_parse_restrictions(params[:restrictions], size(m.Y, 2), m.varnames; shock_names = _mvi_obj_shock_names(m, params))
+    return MEM.identify_arias(m, rest, params[:horizons]; n_draws = params[:n_draws], n_rotations = params[:n_rotations], compute_weights = params[:compute_weights], normalize_weights = params[:normalize_weights], check_id = params[:check_id], n_narrative_sims = params[:n_narrative_sims], shock_names = params[:shock_names], rng = ctx.rng)
 end
 
 function _handle_id_arias_bayesian(params::Dict{Symbol,Any}, ctx::ExecutionContext)
     post = _mvi_load_typed(params[:handle], MEM.BVARPosterior, ctx, "identify.arias-bayesian")
-    rest = _mvi_parse_restrictions(params[:restrictions], post.n, post.varnames)
+    rest = _mvi_parse_restrictions(params[:restrictions], post.n, post.varnames; shock_names = _mvi_obj_shock_names(post, params))
     ext_data = params[:data] === nothing ? nothing : load_matrix_input(params[:data]; ctx = ctx)[1]
-    return MEM.identify_arias_bayesian(
-        post, rest, params[:horizons];
-        data = ext_data, n_rotations = params[:n_rotations], quantiles = params[:quantiles],
-        compute_weights = params[:compute_weights], n_narrative_sims = params[:n_narrative_sims], rng = ctx.rng,
-    )
+    return MEM.identify_arias_bayesian(post, rest, params[:horizons]; data = ext_data, n_rotations = params[:n_rotations], quantiles = params[:quantiles], compute_weights = params[:compute_weights], n_narrative_sims = params[:n_narrative_sims], rng = ctx.rng)
 end
 
 function _handle_id_proxy(params::Dict{Symbol,Any}, ctx::ExecutionContext)
@@ -307,12 +374,8 @@ function _handle_id_proxy(params::Dict{Symbol,Any}, ctx::ExecutionContext)
     Z_mat, Z_names = load_matrix_input(params[:instruments]; ctx = ctx, cols = params[:instrument_cols])
     inames = params[:instrument_names] === nothing ? Z_names : params[:instrument_names]
     shocks_arg = params[:shocks] === nothing ? (1:size(Z_mat, 2)) : params[:shocks]
-    return MEM.identify_proxy(
-        m, Z_mat;
-        shocks = shocks_arg, normalize = params[:normalize], align = params[:align],
-        normalize_var = params[:normalize_var], normalize_value = params[:normalize_value],
-        instrument_names = inames, shock_names = params[:shock_names],
-    )
+    nvar = _mvi_var_index(params[:normalize_var], m.varnames, "normalize_var")
+    return MEM.identify_proxy(m, Z_mat; shocks = shocks_arg, normalize = params[:normalize], align = params[:align], normalize_var = nvar, normalize_value = params[:normalize_value], instrument_names = inames, shock_names = params[:shock_names])
 end
 
 function _handle_id_max_share(params::Dict{Symbol,Any}, ctx::ExecutionContext)
@@ -326,40 +389,22 @@ function _handle_id_max_share(params::Dict{Symbol,Any}, ctx::ExecutionContext)
         length(params[:band]) == 2 || _mvi_err("usage/invalid-type", "Parameter '--band' must have 2 frequencies [low, high].", "band")
         (params[:band][1], params[:band][2])
     end
-    return MEM.identify_max_share(
-        m; target = tgt, horizons = params[:horizons], band = band_arg,
-        cumulative = params[:cumulative], n_shocks = params[:n_shocks],
-        n_quad = params[:n_quad], shock_names = params[:shock_names],
-    )
+    return MEM.identify_max_share(m; target = tgt, horizons = params[:horizons], band = band_arg, cumulative = params[:cumulative], n_shocks = params[:n_shocks], n_quad = params[:n_quad], shock_names = params[:shock_names])
 end
 
 function _handle_id_robust_bayes(params::Dict{Symbol,Any}, ctx::ExecutionContext)
     post = _mvi_load_typed(params[:handle], MEM.BVARPosterior, ctx, "identify.robust-bayes")
-    rest = _mvi_parse_restrictions(params[:restrictions], post.n, post.varnames)
+    rest = _mvi_parse_restrictions(params[:restrictions], post.n, post.varnames; shock_names = _mvi_obj_shock_names(post, params))
     ext_data = params[:data] === nothing ? nothing : load_matrix_input(params[:data]; ctx = ctx)[1]
-    return MEM.identify_robust_bayes(
-        post, rest, params[:horizons];
-        shock_names = params[:shock_names], conf_level = params[:conf_level], solver = params[:solver],
-        n_draws = params[:n_draws], n_rotations = params[:n_rotations], data = ext_data, rng = ctx.rng,
-    )
+    return MEM.identify_robust_bayes(post, rest, params[:horizons]; shock_names = params[:shock_names], conf_level = params[:conf_level], solver = params[:solver], n_draws = params[:n_draws], n_rotations = params[:n_rotations], data = ext_data, rng = ctx.rng)
 end
 
 function _handle_id_svec(params::Dict{Symbol,Any}, ctx::ExecutionContext)
     vecm = _mvi_load_typed(params[:handle], MEM.VECMModel, ctx, "identify.svec")
-    return MEM.identify_svec(
-        vecm;
-        shock_names = params[:shock_names],
-        long_run_zeros = _mvi_parse_nan_matrix(params[:long_run_zeros], "long_run_zeros"),
-        short_run_zeros = _mvi_parse_nan_matrix(params[:short_run_zeros], "short_run_zeros"),
-        n_starts = params[:n_starts], max_iter = params[:max_iter], rng = ctx.rng,
-    )
+    return MEM.identify_svec(vecm; shock_names = params[:shock_names], long_run_zeros = _mvi_parse_nan_matrix(params[:long_run_zeros], "long_run_zeros"), short_run_zeros = _mvi_parse_nan_matrix(params[:short_run_zeros], "short_run_zeros"), n_starts = params[:n_starts], max_iter = params[:max_iter], rng = ctx.rng)
 end
 
-function _handle_id_fastica(params::Dict{Symbol,Any}, ctx::ExecutionContext)
-    m = _mvi_load_typed(params[:handle], MEM.VARModel, ctx, "identify.fastica")
-    return MEM.identify_fastica(m; contrast = params[:contrast], approach = params[:approach], max_iter = params[:max_iter], tol = params[:tol], rng = ctx.rng)
-end
-
+_handle_id_fastica(params::Dict{Symbol,Any}, ctx::ExecutionContext) = MEM.identify_fastica(_mvi_load_typed(params[:handle], MEM.VARModel, ctx, "identify.fastica"); contrast = params[:contrast], approach = params[:approach], max_iter = params[:max_iter], tol = params[:tol], rng = ctx.rng)
 _handle_id_jade(params::Dict{Symbol,Any}, ctx::ExecutionContext) = MEM.identify_jade(_mvi_load_typed(params[:handle], MEM.VARModel, ctx, "identify.jade"); max_iter = params[:max_iter], tol = params[:tol])
 _handle_id_sobi(params::Dict{Symbol,Any}, ctx::ExecutionContext) = MEM.identify_sobi(_mvi_load_typed(params[:handle], MEM.VARModel, ctx, "identify.sobi"); lags = 1:params[:max_lag], max_iter = params[:max_iter], tol = params[:tol])
 _handle_id_dcov(params::Dict{Symbol,Any}, ctx::ExecutionContext) = MEM.identify_dcov(_mvi_load_typed(params[:handle], MEM.VARModel, ctx, "identify.dcov"); max_iter = params[:max_iter], tol = params[:tol])
@@ -376,22 +421,8 @@ _handle_id_student_t(params::Dict{Symbol,Any}, ctx::ExecutionContext) = _mvi_run
 _handle_id_skew_normal(params::Dict{Symbol,Any}, ctx::ExecutionContext) = _mvi_run_ngml(MEM.identify_skew_normal, "identify.skew-normal", params, ctx)
 _handle_id_garch(params::Dict{Symbol,Any}, ctx::ExecutionContext) = MEM.identify_garch(_mvi_load_typed(params[:handle], MEM.VARModel, ctx, "identify.garch"); max_iter = params[:max_iter], tol = params[:tol])
 _handle_id_markov_switching(params::Dict{Symbol,Any}, ctx::ExecutionContext) = MEM.identify_markov_switching(_mvi_load_typed(params[:handle], MEM.VARModel, ctx, "identify.markov-switching"); n_regimes = params[:n_regimes], max_iter = params[:max_iter], tol = params[:tol], n_starts = params[:n_starts], rng = ctx.rng)
-
-function _handle_id_mixture_normal(params::Dict{Symbol,Any}, ctx::ExecutionContext)
-    m = _mvi_load_typed(params[:handle], MEM.VARModel, ctx, "identify.mixture-normal")
-    return MEM.identify_mixture_normal(
-        m; n_components = params[:n_components], asymmetric = params[:asymmetric],
-        max_iter = params[:max_iter], tol = params[:tol], cov_type = params[:cov_type], n_starts = params[:n_starts], rng = ctx.rng,
-    )
-end
-
-function _handle_id_nongaussian_ml(params::Dict{Symbol,Any}, ctx::ExecutionContext)
-    m = _mvi_load_typed(params[:handle], MEM.VARModel, ctx, "identify.nongaussian-ml")
-    return MEM.identify_nongaussian_ml(
-        m; distribution = params[:distribution], asymmetric = params[:asymmetric],
-        max_iter = params[:max_iter], tol = params[:tol], cov_type = params[:cov_type], n_starts = params[:n_starts], rng = ctx.rng,
-    )
-end
+_handle_id_mixture_normal(params::Dict{Symbol,Any}, ctx::ExecutionContext) = MEM.identify_mixture_normal(_mvi_load_typed(params[:handle], MEM.VARModel, ctx, "identify.mixture-normal"); n_components = params[:n_components], asymmetric = params[:asymmetric], max_iter = params[:max_iter], tol = params[:tol], cov_type = params[:cov_type], n_starts = params[:n_starts], rng = ctx.rng)
+_handle_id_nongaussian_ml(params::Dict{Symbol,Any}, ctx::ExecutionContext) = MEM.identify_nongaussian_ml(_mvi_load_typed(params[:handle], MEM.VARModel, ctx, "identify.nongaussian-ml"); distribution = params[:distribution], asymmetric = params[:asymmetric], max_iter = params[:max_iter], tol = params[:tol], cov_type = params[:cov_type], n_starts = params[:n_starts], rng = ctx.rng)
 
 function _handle_id_smooth_transition(params::Dict{Symbol,Any}, ctx::ExecutionContext)
     m = _mvi_load_typed(params[:handle], MEM.VARModel, ctx, "identify.smooth-transition")
@@ -408,20 +439,12 @@ end
 function _handle_id_lewis_tvv(params::Dict{Symbol,Any}, ctx::ExecutionContext)
     m = _mvi_load_typed(params[:handle], MEM.VARModel, ctx, "identify.lewis-tvv")
     lag_vec = params[:lags] === nothing ? collect(1:params[:n_lags]) : params[:lags]
-    return MEM.identify_lewis_tvv(
-        m; K = params[:n_lags], lags = lag_vec, weighting = params[:weighting],
-        hac = params[:hac], bandwidth = params[:bandwidth], n_starts = params[:n_starts],
-        max_iter = params[:max_iter], tol = params[:tol], rng = ctx.rng,
-    )
+    return MEM.identify_lewis_tvv(m; K = params[:n_lags], lags = lag_vec, weighting = params[:weighting], hac = params[:hac], bandwidth = params[:bandwidth], n_starts = params[:n_starts], max_iter = params[:max_iter], tol = params[:tol], rng = ctx.rng)
 end
 
 function _handle_id_gmm_moments(params::Dict{Symbol,Any}, ctx::ExecutionContext)
     m = _mvi_load_typed(params[:handle], MEM.VARModel, ctx, "identify.gmm-moments")
-    return MEM.identify_gmm_moments(
-        m; moments = params[:moments], weighting = params[:weighting], cov_type = params[:cov_type],
-        hac = params[:hac], bandwidth = params[:bandwidth], max_iter = params[:max_iter],
-        tol = params[:tol], n_starts = params[:n_starts], rng = ctx.rng,
-    )
+    return MEM.identify_gmm_moments(m; moments = params[:moments], weighting = params[:weighting], cov_type = params[:cov_type], hac = params[:hac], bandwidth = params[:bandwidth], max_iter = params[:max_iter], tol = params[:tol], n_starts = params[:n_starts], rng = ctx.rng)
 end
 
 # --- Registration ---
@@ -544,7 +567,7 @@ function register_multivariate_identify_ops!()::Nothing
             _mvi_p(:shocks, :array_int; desc = "1-based shock indices to identify.", uk = :shocks),
             _mvi_p(:normalize, :symbol; default = :unit_effect, choices = ["unit_effect", "unit_variance"], desc = "Impact normalization.", uk = :normalize),
             _mvi_p(:align, :bool; default = true, desc = "Align instrument sample with VAR residuals.", uk = :align),
-            _mvi_p(:normalize_var, :int; default = 1, desc = "Variable index normalized to unit effect.", uk = :normalize_var),
+            _mvi_p(:normalize_var, :string; default = "1", desc = "Variable index (1-based) or column name normalized to unit effect.", uk = :normalize_var),
             _mvi_p(:normalize_value, :float; default = 1.0, desc = "Target impact value for unit_effect normalization.", uk = :normalize_value),
             _mvi_p(:instrument_names, :array_string; desc = "Instrument labels.", uk = :instrument_names),
             _mvi_p(:shock_names, :array_string; desc = "Structural shock labels.", uk = :shock_names),

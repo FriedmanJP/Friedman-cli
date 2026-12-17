@@ -502,7 +502,7 @@ function register_timeseries_vol_nonlinear_ops!()::Nothing
         "Estimate a Markov-Switching mean or regression model via Hamilton EM / MLE.",
         vcat(ParamSpec[
             ParamSpec(:data; type = :string, required = true, description = "Input data source with dependent variable y (and optional regressors X)."),
-            ParamSpec(:dep; type = :string, default = nothing, description = "Dependent variable column name (defaults to first column)."),
+            ParamSpec(:dep; type = :string, required = true, description = "Dependent variable column name."),
             ParamSpec(:indep; type = :array_string, default = nothing, description = "Optional regressor column names (omit for univariate switching mean)."),
             ParamSpec(:data_x; type = :string, default = nothing, description = "Optional separate data source for regressor matrix X."),
             ParamSpec(:include_intercept; type = :bool, default = true, description = "Prepend intercept column of ones when regressors X are supplied."),
@@ -526,7 +526,7 @@ function register_timeseries_vol_nonlinear_ops!()::Nothing
         "Estimate a Hansen (2000) two-regime threshold regression with bootstrap linearity test.",
         vcat(ParamSpec[
             ParamSpec(:data; type = :string, required = true, description = "Primary data source with y, regressors X, and threshold variable q."),
-            ParamSpec(:dep; type = :string, default = nothing, description = "Dependent variable column name (defaults to first column)."),
+            ParamSpec(:dep; type = :string, required = true, description = "Dependent variable column name."),
             ParamSpec(:indep; type = :array_string, default = nothing, description = "Regressor column names (defaults to remaining columns other than dep and threshold_col)."),
             ParamSpec(:threshold_col; type = :string, default = nothing, description = "Threshold variable column name (defaults to last column)."),
             ParamSpec(:data_x; type = :string, default = nothing, description = "Optional separate data source for regressor matrix X."),

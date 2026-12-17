@@ -408,6 +408,16 @@ function _handle_data_simulate(params::Dict{Symbol,Any}, ctx::ExecutionContext)
     n_units = params[:n_units]
     n_vars = params[:n_vars]
 
+    if n_obs !== nothing && n_units !== nothing && !(:T in spec.kwargs) && (:N in spec.kwargs)
+        throw(FrdcError(
+            "usage/conflicting-options",
+            "DGP '$(spec.name)' only accepts sample size N (no time dimension T); pass either --n-obs or --n-units, not both.";
+            exit_code = 2,
+            retryable = true,
+            field = "n_units",
+            fix_hint = "Remove --n-units or --n-obs.",
+        ))
+    end
     if n_obs !== nothing
         if :T in spec.kwargs
             kw_dict[:T] = n_obs
@@ -424,8 +434,19 @@ function _handle_data_simulate(params::Dict{Symbol,Any}, ctx::ExecutionContext)
             kw_dict[:n_vars] = n_units
         end
     end
+    var_resize_k = nothing
     if n_vars !== nothing
-        if :n_vars in spec.kwargs
+        if n_vars < 1
+            throw(FrdcError(
+                "usage/out-of-range",
+                "Parameter '--n-vars' must be >= 1 (got $(n_vars)).";
+                exit_code = 2,
+                retryable = true,
+                field = "n_vars",
+                expected = ">= 1",
+                got = string(n_vars),
+            ))
+        elseif :n_vars in spec.kwargs
             kw_dict[:n_vars] = n_vars
         elseif :k in spec.kwargs
             kw_dict[:k] = n_vars
@@ -433,6 +454,16 @@ function _handle_data_simulate(params::Dict{Symbol,Any}, ctx::ExecutionContext)
             kw_dict[:r] = n_vars
         elseif :q in spec.kwargs
             kw_dict[:q] = n_vars
+        elseif spec.name in ("var", "bvar")
+            var_resize_k = n_vars
+        elseif !(spec.name in ("pce_draws", "dsge_observed"))
+            throw(FrdcError(
+                "usage/conflicting-options",
+                "DGP '$(spec.name)' has fixed dimension and does not accept --n-vars=$(n_vars).";
+                exit_code = 2,
+                retryable = true,
+                field = "n_vars",
+            ))
         end
     end
     if params[:burn] !== nothing && (:burn in spec.kwargs)
@@ -481,6 +512,28 @@ function _handle_data_simulate(params::Dict{Symbol,Any}, ctx::ExecutionContext)
                 ))
             end
             kw_dict[ksym] = _sim_coerce_kwarg(spec.name, ksym, v_raw)
+        end
+    end
+
+    if var_resize_k !== nothing
+        if !haskey(kw_dict, :A) && !haskey(kw_dict, :B0) && !haskey(kw_dict, :Sigma)
+            kw_dict[:A] = 0.4 * Matrix{Float64}(I, var_resize_k, var_resize_k)
+            kw_dict[:Sigma] = Matrix{Float64}(I, var_resize_k, var_resize_k)
+        else
+            for mk in (:A, :B0, :Sigma)
+                haskey(kw_dict, mk) || continue
+                mv = kw_dict[mk]
+                dim = mv isa AbstractMatrix ? size(mv, 1) : (mv isa AbstractVector && !isempty(mv) && mv[1] isa AbstractMatrix ? size(mv[1], 1) : var_resize_k)
+                if dim != var_resize_k
+                    throw(FrdcError(
+                        "usage/conflicting-options",
+                        "Parameter --n-vars=$(var_resize_k) conflicts with $(mk) dimension $(dim) in --dgp-params.";
+                        exit_code = 2,
+                        retryable = true,
+                        field = "n_vars",
+                    ))
+                end
+            end
         end
     end
 
@@ -574,13 +627,27 @@ function _handle_data_truth(params::Dict{Symbol,Any}, ctx::ExecutionContext)
     if t == "var_irf"
         A = _sim_to_mat_or_mats(_truth_require(sp, ("A", "a"), "A"), "A")
         B0 = _sim_to_matrix(_truth_require(sp, ("B0", "b0"), "B0"), "B0")
-        H = Int(get(sp, "H", get(sp, "horizon", params[:horizon])))
+        spec_has_h = haskey(sp, "H") || haskey(sp, "horizon")
+        if params[:horizon] !== nothing && spec_has_h
+            throw(FrdcError("usage/conflicting-options", "Horizon was supplied both via --horizon and inside --spec; specify only one.";
+                exit_code = 2, retryable = true, field = "horizon"))
+        end
+        H = params[:horizon] !== nothing ? params[:horizon] : (spec_has_h ? Int(haskey(sp, "H") ? sp["H"] : sp["horizon"]) : 12)
+        H >= 0 || throw(FrdcError("usage/out-of-range", "Parameter '--horizon' must be >= 0 for var_irf (got $(H)).";
+            exit_code = 2, retryable = true, field = "horizon", expected = ">= 0", got = string(H)))
         return _truth_3d_table(MEM.true_var_irf(A, B0, H), :horizon, :value, true)
     elseif t == "var_fevd"
         A = _sim_to_mat_or_mats(_truth_require(sp, ("A", "a"), "A"), "A")
         B0 = _sim_to_matrix(_truth_require(sp, ("B0", "b0"), "B0"), "B0")
-        H = Int(get(sp, "H", get(sp, "horizon", params[:horizon])))
-        return _truth_3d_table(MEM.true_var_fevd(A, B0, H), :horizon, :share, true)
+        spec_has_h = haskey(sp, "H") || haskey(sp, "horizon")
+        if params[:horizon] !== nothing && spec_has_h
+            throw(FrdcError("usage/conflicting-options", "Horizon was supplied both via --horizon and inside --spec; specify only one.";
+                exit_code = 2, retryable = true, field = "horizon"))
+        end
+        H = params[:horizon] !== nothing ? params[:horizon] : (spec_has_h ? Int(haskey(sp, "H") ? sp["H"] : sp["horizon"]) : 12)
+        H >= 1 || throw(FrdcError("usage/out-of-range", "Parameter '--horizon' must be >= 1 for var_fevd (got $(H)).";
+            exit_code = 2, retryable = true, field = "horizon", expected = ">= 1", got = string(H)))
+        return _truth_3d_table(MEM.true_var_fevd(A, B0, H - 1), :horizon, :share, false)
     elseif t == "var_hd"
         A = _sim_to_mat_or_mats(_truth_require(sp, ("A", "a"), "A"), "A")
         B0 = _sim_to_matrix(_truth_require(sp, ("B0", "b0"), "B0"), "B0")
@@ -604,7 +671,11 @@ function _handle_data_truth(params::Dict{Symbol,Any}, ctx::ExecutionContext)
               (haskey(sp, "phi") ? Float64[_coerce_json_float(x) for x in sp["phi"]] : Float64[])
         theta = params[:theta] !== nothing ? params[:theta] :
                 (haskey(sp, "theta") ? Float64[_coerce_json_float(x) for x in sp["theta"]] : Float64[])
-        sig = haskey(sp, "sigma") ? Float64(sp["sigma"]) : params[:sigma]
+        if params[:sigma] !== nothing && haskey(sp, "sigma")
+            throw(FrdcError("usage/conflicting-options", "Sigma was supplied both via --sigma and inside --spec; specify only one.";
+                exit_code = 2, retryable = true, field = "sigma"))
+        end
+        sig = params[:sigma] !== nothing ? Float64(params[:sigma]) : (haskey(sp, "sigma") ? Float64(sp["sigma"]) : 1.0)
         freqs = if params[:freqs] !== nothing && !isempty(params[:freqs])
             params[:freqs]
         elseif haskey(sp, "freqs")
@@ -696,10 +767,10 @@ function register_data_simulate_ops!()::Nothing
             ParamSpec(:truth; type = :string, default = nothing, choices = _TRUTH_CHOICES, description = "Analytical truth oracle name (required unless --list is set)."),
             ParamSpec(:list; type = :bool, default = false, description = "Enumerate all 8 supported analytical truth oracles and their inputs."),
             ParamSpec(:spec; type = :json, default = nothing, description = "JSON object supplying oracle inputs (A, B0, Sigma, eps, F, Lambda_Q, etc.)."),
-            ParamSpec(:horizon; type = :int, default = 12, description = "Maximum horizon H for var_irf and var_fevd."),
+            ParamSpec(:horizon; type = :int, default = nothing, description = "Maximum horizon H for var_irf (0..H) and var_fevd (1..H) (default: 12)."),
             ParamSpec(:phi; type = :array_float, default = nothing, description = "AR polynomial coefficients for arma_spectrum."),
             ParamSpec(:theta; type = :array_float, default = nothing, description = "MA polynomial coefficients for arma_spectrum."),
-            ParamSpec(:sigma; type = :float, default = 1.0, description = "Innovation standard deviation for arma_spectrum."),
+            ParamSpec(:sigma; type = :float, default = nothing, description = "Innovation standard deviation for arma_spectrum (default: 1.0)."),
             ParamSpec(:freqs; type = :array_float, default = nothing, description = "Evaluation angular frequencies in [0, pi] for arma_spectrum."),
             ParamSpec(:n_freqs; type = :int, default = 64, description = "Number of grid frequencies when --freqs is omitted."),
             ParamSpec(:design; type = :path, default = nothing, description = "Design matrix X (inline JSON, file, or handle) for logit_ame / probit_ame."),

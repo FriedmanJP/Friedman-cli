@@ -199,8 +199,36 @@ end
 function _handle_math_vcov(params::Dict{Symbol,Any}, ctx::ExecutionContext)
     method = params[:method]
     if method === :varhac
-        U, names = if params[:residuals] !== nothing
-            load_matrix_input(params[:residuals]; ctx = ctx)
+        U, names = if params[:design] !== nothing && params[:residuals] !== nothing
+            X, xnames = load_matrix_input(params[:design]; ctx = ctx)
+            u_vec = if _math_is_inline_1d_json(params[:residuals])
+                load_vector_input(params[:residuals]; ctx = ctx)[1]
+            else
+                u_mat, _ = load_matrix_input(params[:residuals]; ctx = ctx)
+                size(u_mat, 2) == 1 || throw(FrdcError(
+                    "spec/dimension-mismatch",
+                    "VARHAC with both --design and --residuals requires a single residual column (got $(size(u_mat, 2))).";
+                    exit_code = 4,
+                    retryable = true,
+                    field = "residuals",
+                ))
+                vec(u_mat[:, 1])
+            end
+            size(X, 1) == length(u_vec) || throw(FrdcError(
+                "spec/dimension-mismatch",
+                "Row count mismatch between --design ($(size(X, 1))) and --residuals ($(length(u_vec))).";
+                exit_code = 4,
+                retryable = true,
+                field = "residuals",
+            ))
+            (X .* vec(u_vec), xnames)
+        elseif params[:residuals] !== nothing
+            if _math_is_inline_1d_json(params[:residuals])
+                uv, unm = load_vector_input(params[:residuals]; ctx = ctx)
+                (reshape(uv, :, 1), String[unm])
+            else
+                load_matrix_input(params[:residuals]; ctx = ctx)
+            end
         elseif params[:design] !== nothing
             load_matrix_input(params[:design]; ctx = ctx)
         elseif params[:handle] !== nothing

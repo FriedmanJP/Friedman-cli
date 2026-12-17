@@ -48,9 +48,25 @@ _tsest_ss_init_params()::Vector{ParamSpec} = ParamSpec[
     ParamSpec(:kappa; type = :float, default = 1.0e6, upstream_kwarg = :kappa, description = "Diffuse prior variance scale when init_mode=kappa."),
 ]
 
+const _TSEST_TREND_CHOICES = String["none", "const", "constant", "linear", "trend"]
+
+function _tsest_norm_cointreg_trend(t::Symbol)::Symbol
+    t === :none && return :none
+    (t === :const || t === :constant) && return :const
+    (t === :linear || t === :trend) && return :linear
+    return t
+end
+
+function _tsest_norm_pmg_trend(t::Symbol)::Symbol
+    t === :none && return :none
+    (t === :const || t === :constant) && return :constant
+    (t === :linear || t === :trend) && return :trend
+    return t
+end
+
 _tsest_cointreg_tail_params(method_choices::Vector{String})::Vector{ParamSpec} = ParamSpec[
     ParamSpec(:method; type = :symbol, default = :fmols, choices = method_choices, upstream_kwarg = :method, description = "Cointegrating regression estimator."),
-    ParamSpec(:trend; type = :symbol, default = :const, choices = ["none", "const", "linear"], upstream_kwarg = :trend, description = "Deterministic trend specification."),
+    ParamSpec(:trend; type = :symbol, default = :const, choices = _TSEST_TREND_CHOICES, upstream_kwarg = :trend, description = "Deterministic trend specification (none, const/constant, linear/trend)."),
     ParamSpec(:kernel; type = :symbol, default = :bartlett, choices = ["bartlett", "parzen", "qs", "quadratic_spectral", "tukey_hanning"], upstream_kwarg = :kernel, description = "HAC kernel for long-run covariance."),
     ParamSpec(:bandwidth; type = :string, default = "andrews", upstream_kwarg = :bandwidth, description = "Bandwidth rule ('andrews', 'nw94', or numeric value)."),
     ParamSpec(:leads; type = :string, default = "auto", upstream_kwarg = :leads, description = "DOLS lead order ('auto' or integer >= 0)."),
@@ -381,7 +397,7 @@ end
 function _handle_estimate_cointreg(params::Dict{Symbol,Any}, ctx::ExecutionContext)
     y, X, _, _ = _tsest_load_y_X(params, ctx)
     return MEM.estimate_cointreg(y, X;
-        method = params[:method], trend = params[:trend], kernel = params[:kernel],
+        method = params[:method], trend = _tsest_norm_cointreg_trend(params[:trend]), kernel = params[:kernel],
         bandwidth = _tsest_parse_bandwidth(params[:bandwidth]),
         leads = _tsest_parse_int_or_auto(params[:leads], "leads", 0),
         lags = _tsest_parse_int_or_auto(params[:lags], "lags", 0),
@@ -392,7 +408,7 @@ function _handle_estimate_panel_cointreg(params::Dict{Symbol,Any}, ctx::Executio
     pd = load_panel_input(params[:data]; ctx = ctx, id_col = params[:id_col], time_col = params[:time_col])
     yname, xnames = _tsest_resolve_panel_vars(pd, params[:dep], params[:indep])
     return MEM.estimate_panel_cointreg(pd, yname, xnames;
-        method = params[:method], pooling = params[:pooling], trend = params[:trend],
+        method = params[:method], pooling = params[:pooling], trend = _tsest_norm_cointreg_trend(params[:trend]),
         kernel = params[:kernel], bandwidth = _tsest_parse_bandwidth(params[:bandwidth]),
         leads = _tsest_parse_int_or_auto(params[:leads], "leads", 0),
         lags = _tsest_parse_int_or_auto(params[:lags], "lags", 0),
@@ -403,14 +419,15 @@ function _handle_estimate_pmg(params::Dict{Symbol,Any}, ctx::ExecutionContext)
     pd = load_panel_input(params[:data]; ctx = ctx, id_col = params[:id_col], time_col = params[:time_col])
     yname, xnames = _tsest_resolve_panel_vars(pd, params[:dep], params[:indep])
     xsyms = Symbol[Symbol(x) for x in xnames]
+    eff_trend = _tsest_norm_pmg_trend(params[:trend])
     if params[:tol] === nothing
         return MEM.estimate_pmg(pd, Symbol(yname), xsyms...;
             p = params[:ar_order], q = params[:lag_order], method = params[:method],
-            trend = params[:trend], max_iter = params[:max_iter])
+            trend = eff_trend, max_iter = params[:max_iter])
     end
     return MEM.estimate_pmg(pd, Symbol(yname), xsyms...;
         p = params[:ar_order], q = params[:lag_order], method = params[:method],
-        trend = params[:trend], max_iter = params[:max_iter], tol = params[:tol])
+        trend = eff_trend, max_iter = params[:max_iter], tol = params[:tol])
 end
 
 function _handle_estimate_tvp_reg(params::Dict{Symbol,Any}, ctx::ExecutionContext)
@@ -681,8 +698,8 @@ function register_timeseries_estimate_ops!()::Nothing
             ParamSpec(:lag_order; type = :int, default = 1, upstream_kwarg = :q, description = "Distributed-lag order q >= 0."),
             ParamSpec(:method; type = :symbol, default = :pmg, choices = ["pmg", "mg", "dfe"],
                 upstream_kwarg = :method, description = "Panel ARDL estimator: pmg, mg, or dfe."),
-            ParamSpec(:trend; type = :symbol, default = :constant, choices = ["none", "constant", "trend"],
-                upstream_kwarg = :trend, description = "Deterministic specification."),
+            ParamSpec(:trend; type = :symbol, default = :constant, choices = _TSEST_TREND_CHOICES,
+                upstream_kwarg = :trend, description = "Deterministic specification (none, constant/const, trend/linear)."),
             ParamSpec(:max_iter; type = :int, default = 100, upstream_kwarg = :max_iter,
                 description = "Maximum PMG outer-loop iterations."),
             ParamSpec(:tol; type = :float, default = nothing, upstream_kwarg = :tol,
