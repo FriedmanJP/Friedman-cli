@@ -15,7 +15,7 @@
       font-family: "Lucida Sans", "Lucida Grande", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
       line-height: 1.65;
     }
-    main { max-width: 760px; margin: 0 auto; }
+    main { max-width: 780px; margin: 0 auto; }
     h1 {
       font-size: 1.9rem;
       margin: 0 0 0.5rem;
@@ -35,8 +35,8 @@
     }
     .meta div { margin: 0.15rem 0; }
     h2 {
-      font-size: 1.15rem;
-      margin: 1.8rem 0 0.5rem;
+      font-size: 1.12rem;
+      margin: 1.75rem 0 0.5rem;
       padding-bottom: 0.25rem;
       border-bottom: 1px solid #e2e8f0;
       color: #3274B5;
@@ -72,28 +72,47 @@
       <div><strong>Source Code:</strong> <a href="https://github.com/FriedmanJP/Friedman-cli">https://github.com/FriedmanJP/Friedman-cli</a> (<code>GPL-3.0-only</code>)</div>
     </div>
 
-    <h2>1. No Personal Data Collection</h2>
-    <p><strong>Friedman-cli (<code>frdc</code>) does not collect, store, transmit, share, or sell any personal data, usage analytics, diagnostics, or telemetry.</strong></p>
+    <h2>1. Scope</h2>
+    <p>This Privacy Policy applies to official, unmodified releases of <strong>Friedman-cli (<code>frdc</code>)</strong> distributed by <strong>FriedmanJP</strong> via the Microsoft Store and official GitHub Releases. It does not govern third-party forks, modified builds, external Model Context Protocol (MCP) or AI clients, user-initiated Julia package-manager downloads during source builds, or external platforms such as Microsoft Store, <code>winget</code>, or GitHub. Nothing in this Privacy Policy limits or modifies any rights granted under the GNU General Public License v3.0 (<code>GPL-3.0-only</code>).</p>
 
-    <h2>2. Offline, Local-Only Execution</h2>
-    <p><code>frdc</code> is an open-source (<code>GPL-3.0-only</code>) local command-line and Model Context Protocol (MCP) econometric runtime. It performs all statistical estimation, structural-macro simulation, reporting, and plotting entirely on your local machine and makes <strong>no outbound internet connections</strong>.</p>
+    <h2>2. No Personal Data Collection, Sale, or Third-Party Disclosure</h2>
+    <p><strong>Friedman-cli (<code>frdc</code>) does not collect, store, transmit, share, disclose, or sell any personal data, usage analytics, crash diagnostics, or telemetry to FriedmanJP or to any third party.</strong></p>
 
-    <h2>3. Local Files, Runtime State, and Inter-Process Communication</h2>
+    <h2>3. Offline, Local-Only Execution and User Datasets</h2>
+    <p><code>frdc</code> is an open-source (<code>GPL-3.0-only</code>) local command-line and MCP econometric runtime. It performs all statistical estimation, structural-macro simulation, reporting, and headless plotting (including offline self-contained SVG, PNG, PDF, and HTML exports) entirely on your local device and makes <strong>no outbound internet connections</strong>.</p>
+    <p>If you process datasets that contain personal or confidential information (for example, microdata or survey files), <code>frdc</code> executes solely on your device under your sole control. FriedmanJP never receives, accesses, stores, or acts as a data controller or data processor for your datasets or outputs under applicable privacy laws (including GDPR, UK GDPR, CCPA/CPRA, and Japan's APPI).</p>
+
+    <h2>4. Local Files, Runtime State, and Inter-Process Communication</h2>
     <p>During normal operation, <code>frdc</code> accesses only:</p>
     <ul>
       <li><strong>User-specified files:</strong> Input datasets, structural model files, JLD2 handles, optional <code>frdc skill install</code> documentation exports, and output tables or figures explicitly provided by you via CLI arguments or MCP tool calls (optionally confined to <code>FRDC_DATA_ROOT</code>), plus local <code>.frdc-spill/&lt;agent_id&gt;/</code> JLD2 spill files inside your working directory (or <code>FRDC_DATA_ROOT</code>) when an oversized response exceeds the inline output budget.</li>
       <li><strong>Local per-user runtime state:</strong> Owner-scoped local Windows Named Pipes or POSIX Unix domain sockets for the optional resident Overwatch daemon (<code>frdc daemon</code>, plus local loopback worker processes if you explicitly request <code>--parallel distributed</code>), along with local state, lock, and cache directories under your user profile or temporary directory (<code>%LOCALAPPDATA%\frdc\{cache,jobs,locks}</code> on Windows; <code>~/Library/Caches/frdc</code>, <code>$XDG_CACHE_HOME/frdc</code> or <code>~/.cache/frdc</code>, <code>$XDG_STATE_HOME/frdc/jobs</code> or <code>~/.local/state/frdc/jobs</code>, and <code>$XDG_RUNTIME_DIR/frdc-locks</code> / temp fallback on macOS and Linux, overridable via <code>FRDC_CACHE_DIR</code> / <code>FRDC_STATE_DIR</code>).</li>
     </ul>
-    <p>None of these files or messages ever leave your device.</p>
+    <p><code>frdc</code> itself never transmits these files or messages off your device. If you connect <code>frdc serve --mcp</code> to an external MCP or AI client, or store input/output files in a cloud-synced or network directory (such as OneDrive, iCloud Drive, or Dropbox), any onward transmission is controlled by you and governed by that client or storage provider's privacy policy.</p>
 
-    <h2>4. Third-Party Services</h2>
-    <p><code>frdc</code> does not integrate with third-party advertising, analytics, or cloud tracking services. When installed through the Microsoft Store or <code>winget</code>, download and update distribution is governed by the <a href="https://privacy.microsoft.com/privacystatement">Microsoft Privacy Statement</a>.</p>
+    <h2>5. Data Security, Retention, and User Controls</h2>
+    <p>Because FriedmanJP does not collect or store any user data on remote servers, server-side retention is zero. All local files, caches, locks, and IPC endpoints remain on your device under your operating system's standard per-user access controls (owner-scoped pipes/sockets).</p>
+    <p>You retain full control over local data at all times:</p>
+    <ul>
+      <li><strong>Confine filesystem access:</strong> Set <code>FRDC_DATA_ROOT</code> to restrict file reads and writes to a chosen directory.</li>
+      <li><strong>Disable local caching / background daemon:</strong> Set <code>FRDC_OBJCACHE=0</code>, use <code>--no-daemon</code>, or stop active background processes with <code>frdc daemon stop</code>.</li>
+      <li><strong>Inspect or delete data:</strong> Delete any user outputs, <code>.frdc-spill/</code> directories, or per-user cache/state/lock directories directly at any time, or uninstall Friedman-cli.</li>
+    </ul>
 
-    <h2>5. Changes to This Policy</h2>
-    <p>Any material updates to this privacy policy will be published at <a href="https://api.friedman.jp/Friedman-cli/privacy/">https://api.friedman.jp/Friedman-cli/privacy/</a> and recorded in the repository's public Git history (<code>PRIVACY.md</code>).</p>
+    <h2>6. Third-Party Distribution Platforms and External Services</h2>
+    <p><code>frdc</code> does not integrate with third-party advertising, analytics, or cloud tracking services. When you install or update <code>frdc</code> through the Microsoft Store or <code>winget</code>, platform distribution is governed by the <a href="https://privacy.microsoft.com/privacystatement">Microsoft Privacy Statement</a>.</p>
 
-    <h2>6. Contact</h2>
-    <p>For privacy questions or inquiries, contact <strong>Wookyung Chung</strong> at <a href="mailto:chung@friedman.jp">chung@friedman.jp</a> or open an issue at <a href="https://github.com/FriedmanJP/Friedman-cli/issues">github.com/FriedmanJP/Friedman-cli/issues</a>.</p>
+    <h2>7. Voluntary Support Communications</h2>
+    <p>If you choose to email <strong>Wookyung Chung</strong> at <a href="mailto:chung@friedman.jp">chung@friedman.jp</a>, your email address and message are used solely to respond to your inquiry and are never sold or shared for marketing; you may request deletion of your email correspondence at any time. Public issues or discussions opened on GitHub are visible publicly and governed by the <a href="https://docs.github.com/site-policy/privacy-policies/github-general-privacy-statement">GitHub Privacy Statement</a>.</p>
+
+    <h2>8. Children's Privacy</h2>
+    <p>Because <code>frdc</code> collects no personal information from any user, it does not knowingly collect personal information from children under 13 (or the applicable age of digital consent in your jurisdiction).</p>
+
+    <h2>9. Changes to This Policy</h2>
+    <p>Any material updates to this Privacy Policy will be published at <a href="https://api.friedman.jp/Friedman-cli/privacy/">https://api.friedman.jp/Friedman-cli/privacy/</a> and recorded in the repository's public Git history (<code>PRIVACY.md</code>).</p>
+
+    <h2>10. Contact</h2>
+    <p>For privacy questions or deletion requests regarding support emails, contact <strong>Wookyung Chung (FriedmanJP)</strong> at <a href="mailto:chung@friedman.jp">chung@friedman.jp</a> or open an issue at <a href="https://github.com/FriedmanJP/Friedman-cli/issues">github.com/FriedmanJP/Friedman-cli/issues</a>.</p>
 
     <footer>&copy; 2025–2026 Wookyung Chung (FriedmanJP). Licensed under GNU GPL v3.0 (<code>GPL-3.0-only</code>).</footer>
   </main>
