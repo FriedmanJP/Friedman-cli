@@ -163,6 +163,19 @@ function validate_dag(
 )::Vector{Vector{Dict{String,Any}}}
     norm = parse_dag_spec(spec)
     nodes = norm["nodes"]::Vector{Dict{String,Any}}
+    if !ctx.unsafe_allow_heavy && length(nodes) > _HARD_CAP_DAG_NODES
+        throw(FrdcError(
+            "usage/resource-limit-exceeded",
+            "DAG contains $(length(nodes)) nodes, exceeding hard cap of $(_HARD_CAP_DAG_NODES).";
+            exit_code = 2,
+            retryable = true,
+            field = "nodes",
+            expected = "<= $(_HARD_CAP_DAG_NODES) nodes",
+            got = "$(length(nodes)) nodes",
+            fix_hint = "Reduce DAG to <= $(_HARD_CAP_DAG_NODES) nodes or pass --unsafe-allow-heavy to bypass.",
+            schema_ref = _schema_ref_for("run"),
+        ))
+    end
     node_by_id = Dict{String,Dict{String,Any}}()
     index_by_id = Dict{String,Int}()
 
@@ -327,7 +340,7 @@ function _resolve_node_params(spec::OpSpec, raw_params::Dict{String,Any}, arena:
     for (k, v) in pairs(raw_params)
         ks = String(k)
         pt = get(ptype_by_key, ks, :any)
-        if (pt == :handle || pt == :path) && _is_bare_arena_ref(v)
+        if (pt == :handle || pt == :path || pt == :handle_or_json) && _is_bare_arena_ref(v)
             resolved[ks] = String(v)
         elseif pt == :array_string && v isa AbstractVector
             resolved[ks] = Any[
@@ -471,6 +484,7 @@ function _run_dag_node(
             "emitted" => do_emit,
         )
 
+        emit_stderr = ""
         if do_emit
             is_d = emit_raw isa AbstractDict
             emit_detail = is_d && haskey(emit_raw, "detail") ?
@@ -490,14 +504,17 @@ function _run_dag_node(
                 max_rows = is_d ? get(emit_raw, "max_rows", nothing) : nothing,
                 repro_manifest = repro_manifest,
             )
+            emit_ctx !== node_ctx && (emit_stderr = take_stderr_string!(emit_ctx))
             rec["tables"] = Dict{String,Any}[_table_payload_to_dict(tp, emit_layout) for tp in node_env.tables]
         end
 
         !isempty(node_reports) && (rec["reports"] = node_reports)
         !isempty(node_warnings) && (rec["warnings"] = node_warnings)
         !isempty(node_artifacts) && (rec["artifacts"] = Dict{String,Any}[_artifact_payload_to_dict(a) for a in node_artifacts])
+        node_stderr = take_stderr_string!(node_ctx)
+        !isempty(emit_stderr) && (node_stderr *= emit_stderr)
         return (id = nid, ok = true, record = rec, artifacts = node_artifacts,
-                reports = node_reports, warnings = node_warnings, err = nothing)
+                reports = node_reports, warnings = node_warnings, stderr_text = node_stderr, err = nothing)
     catch ex
         err = map_exception(ex; op = op_id)
         on_error == "fail_fast" && cancel!(dag_cancel, "DAG fail_fast triggered by node '$(nid)'")
@@ -508,8 +525,9 @@ function _run_dag_node(
             "emitted" => false,
             "error" => error_to_dict(err),
         )
+        node_stderr = try take_stderr_string!(node_ctx) catch; "" end
         return (id = nid, ok = false, record = rec, artifacts = ArtifactPayload[],
-                reports = Dict{String,String}(), warnings = String[], err = err)
+                reports = Dict{String,String}(), warnings = String[], stderr_text = node_stderr, err = err)
     end
 end
 
@@ -526,6 +544,8 @@ function execute_dag(
     ctx::ExecutionContext = current_ctx(),
 )::Envelope
     norm = parse_dag_spec(spec)
+    run_spec = get_op("run")
+    run_spec !== nothing && check_preflight_guardrails!(run_spec, Dict{Symbol,Any}(:spec => norm), ctx)
     waves = validate_dag(norm, ctx)
     nodes = norm["nodes"]::Vector{Dict{String,Any}}
     on_error = norm["on_error"]::String
@@ -644,6 +664,11 @@ function execute_dag(
         end
 
         for out in outcomes
+            if !isempty(out.stderr_text)
+                lock(_stderr_lock_for(ctx.stderr_io)) do
+                    write(ctx.stderr_io, out.stderr_text)
+                end
+            end
             node_records[out.id] = out.record
             append!(all_artifacts, out.artifacts)
             for (rk, rv) in pairs(out.reports)

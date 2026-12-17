@@ -264,6 +264,13 @@ end
                 @test ver_res.elapsed_ms < 100.0
                 @test Float64(ver_env["meta"]["elapsed_ms"]) < 100.0
 
+                # DOC-B1: --version works without loading FRDCACHE pack (even when FRDC_CACHE_PACK points nowhere)
+                nopack_env = vcat(base_env, Pair{String,String}["FRDC_CACHE_PACK" => joinpath(dir, "missing_pack.bin")])
+                ver_np = _c99_run_cmd(frdc_exe, String["--version"]; env_pairs = nopack_env)
+                @test ver_np.termsignal == 0 && ver_np.exit_code == 0
+                ver_np_env = assert_envelope_v2(ver_np.stdout)
+                @test ver_np_env["meta"]["cli_version"] == Friedman.FRDC_VERSION && ver_np_env["meta"]["mems_version"] == Friedman.MEMS_VERSION
+
                 # --help lists all 11 domain pillars as valid JSON
                 help_res = _c99_run_cmd(frdc_exe, String["--help"]; env_pairs = base_env)
                 @test help_res.termsignal == 0
@@ -710,6 +717,22 @@ end
                     @test cli_env["status"] == "ok"
                     @test cli_env["op"] == "data.example"
                     @test Int(cli_env["tables"][1]["nrows_total"]) == 55
+
+                    # BUG-A8: Structured multi-table daemon.status parity (C99 & Julia) against live Julia serve_daemon
+                    st_c99 = _c99_run_cmd(frdc_exe, String["daemon", "status", "--socket", sock_path]; env_pairs = ipc_env)
+                    @test st_c99.termsignal == 0 && st_c99.exit_code == 0
+                    st_c99_env = assert_envelope_v2(st_c99.stdout)
+                    st_jl_rc, st_jl_out = Friedman.dispatch(String["daemon", "status", "--socket", sock_path])
+                    @test st_jl_rc == 0
+                    st_jl_env = assert_envelope_v2(st_jl_out)
+                    @test String[String(t["name"]) for t in st_c99_env["tables"]] == String["summary", "scheduler", "cache", "compute_dedup"]
+                    @test String[String(t["name"]) for t in st_jl_env["tables"]] == String["summary", "scheduler", "cache", "compute_dedup"]
+                    for env_st in (st_c99_env, st_jl_env)
+                        skv = Dict{String,Any}(String(k) => v for (k, v) in zip(env_st["tables"][1]["columns"]["key"], env_st["tables"][1]["columns"]["value"]))
+                        @test skv["running"] === true && Int(skv["pid"]) == getpid()
+                        @test !occursin("Dict(", JSON3.write(env_st["tables"])) && !occursin("Vector{Any}(", JSON3.write(env_st["tables"]))
+                        @test "active_compute" in String[String(m) for m in env_st["tables"][2]["columns"]["metric"]]
+                    end
 
                     # MCP compute forwarding from C99 mcp_proxy -> Julia daemon over FRDIPC v2 MSG_MCP_CALL
                     mcp_compute_in = JSON3.write(Dict{String,Any}(

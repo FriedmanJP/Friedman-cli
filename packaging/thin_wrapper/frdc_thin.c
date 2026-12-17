@@ -1269,9 +1269,13 @@ void frdc_emit_error_envelope(
 }
 
 static void emit_version_envelope(const frdc_pack_t *pack, int text_mode, double elapsed_ms) {
+    const char *cli_v = (pack && pack->cli_version) ? pack->cli_version : "2.0.0";
+    const char *mems_v = (pack && pack->mems_version) ? pack->mems_version : "2.1.3";
+    const char *jl_v = (pack && pack->julia_version) ? pack->julia_version : "1.13";
+
     if (text_mode) {
         printf("frdc %s (MacroEconometricModels %s, Julia %s)\n",
-               pack->cli_version, pack->mems_version, pack->julia_version);
+               cli_v, mems_v, jl_v);
         (void)fflush(stdout);
         return;
     }
@@ -1316,9 +1320,9 @@ static void emit_version_envelope(const frdc_pack_t *pack, int text_mode, double
     yyjson_mut_obj_add_val(doc, cols, "key", kcol);
 
     yyjson_mut_val *vcol = yyjson_mut_arr(doc);
-    yyjson_mut_arr_add_str(doc, vcol, pack->cli_version);
-    yyjson_mut_arr_add_str(doc, vcol, pack->julia_version);
-    yyjson_mut_arr_add_str(doc, vcol, pack->mems_version);
+    yyjson_mut_arr_add_str(doc, vcol, cli_v);
+    yyjson_mut_arr_add_str(doc, vcol, jl_v);
+    yyjson_mut_arr_add_str(doc, vcol, mems_v);
     yyjson_mut_obj_add_val(doc, cols, "value", vcol);
 
     yyjson_mut_obj_add_val(doc, tbl, "columns", cols);
@@ -2037,6 +2041,8 @@ static int cmp_daemon_kv(const void *a, const void *b) {
     return strcmp(ka->key, kb->key);
 }
 
+static void add_schema_col(yyjson_mut_doc *doc, yyjson_mut_val *schema, const char *name, const char *type);
+
 static void emit_kv_table_envelope(
     const frdc_pack_t *pack,
     const char *op,
@@ -2130,6 +2136,369 @@ static void emit_kv_table_envelope(
         yyjson_mut_obj_add_val(doc, cols, "value", vcol);
         yyjson_mut_obj_add_val(doc, tbl, "columns", cols);
         yyjson_mut_arr_append(tables, tbl);
+    }
+
+    yyjson_mut_obj_add_val(doc, root, "tables", tables);
+    yyjson_mut_obj_add_val(doc, root, "reports", yyjson_mut_obj(doc));
+    yyjson_mut_obj_add_val(doc, root, "artifacts", yyjson_mut_arr(doc));
+    yyjson_mut_obj_add_null(doc, root, "nodes");
+    yyjson_mut_obj_add_val(doc, root, "warnings", yyjson_mut_arr(doc));
+    yyjson_mut_obj_add_null(doc, root, "error");
+
+    write_mut_doc_stdout(doc);
+    yyjson_mut_doc_free(doc);
+}
+
+static void append_json_scalar_cell(yyjson_mut_doc *doc, yyjson_mut_val *arr, yyjson_val *v) {
+    if (!v || yyjson_is_null(v)) {
+        yyjson_mut_arr_add_null(doc, arr);
+    } else if (yyjson_is_bool(v)) {
+        yyjson_mut_arr_add_bool(doc, arr, yyjson_get_bool(v));
+    } else if (yyjson_is_sint(v)) {
+        yyjson_mut_arr_add_sint(doc, arr, yyjson_get_sint(v));
+    } else if (yyjson_is_uint(v)) {
+        yyjson_mut_arr_add_uint(doc, arr, yyjson_get_uint(v));
+    } else if (yyjson_is_real(v)) {
+        yyjson_mut_arr_add_real(doc, arr, yyjson_get_real(v));
+    } else if (yyjson_is_str(v)) {
+        yyjson_mut_arr_add_strncpy(doc, arr, yyjson_get_str(v), yyjson_get_len(v));
+    } else {
+        size_t slen = 0U;
+        char *s = yyjson_val_write(v, 0, &slen);
+        if (s) {
+            yyjson_mut_arr_add_strncpy(doc, arr, s, slen);
+            free(s);
+        } else {
+            yyjson_mut_arr_add_null(doc, arr);
+        }
+    }
+}
+
+static void append_json_int_field(
+    yyjson_mut_doc *doc,
+    yyjson_mut_val *arr,
+    yyjson_val *obj,
+    const char *key,
+    int64_t def_val)
+{
+    yyjson_val *v = obj ? yyjson_obj_get(obj, key) : NULL;
+    if (v && yyjson_is_sint(v)) {
+        yyjson_mut_arr_add_sint(doc, arr, yyjson_get_sint(v));
+    } else if (v && yyjson_is_uint(v)) {
+        yyjson_mut_arr_add_uint(doc, arr, yyjson_get_uint(v));
+    } else if (v && yyjson_is_real(v)) {
+        double d = yyjson_get_real(v);
+        yyjson_mut_arr_add_sint(doc, arr, (int64_t)(d >= 0.0 ? (d + 0.5) : (d - 0.5)));
+    } else {
+        yyjson_mut_arr_add_sint(doc, arr, def_val);
+    }
+}
+
+static void append_daemon_workers_table(
+    yyjson_mut_doc *doc,
+    yyjson_mut_val *tables,
+    yyjson_val *w_arr)
+{
+    size_t n_rows = 0U;
+    int rss_is_real = 0;
+    size_t idx = 0U, max = 0U;
+    yyjson_val *item = NULL;
+    yyjson_arr_foreach(w_arr, idx, max, item) {
+        if (!item || !yyjson_is_obj(item)) continue;
+        n_rows++;
+        yyjson_val *rv = yyjson_obj_get(item, "rss_mb");
+        if (rv && yyjson_is_real(rv)) rss_is_real = 1;
+    }
+
+    yyjson_mut_val *tbl = yyjson_mut_obj(doc);
+    yyjson_mut_obj_add_str(doc, tbl, "name", "workers");
+    yyjson_mut_obj_add_str(doc, tbl, "layout", "columnar");
+
+    yyjson_mut_val *schema = yyjson_mut_arr(doc);
+    add_schema_col(doc, schema, "index", "int64");
+    add_schema_col(doc, schema, "state", "string");
+    add_schema_col(doc, schema, "pid", "int64");
+    add_schema_col(doc, schema, "rss_mb", rss_is_real ? "float64" : "int64");
+    add_schema_col(doc, schema, "active", "int64");
+    add_schema_col(doc, schema, "active_l3", "int64");
+    add_schema_col(doc, schema, "default_threads", "int64");
+    add_schema_col(doc, schema, "interactive_threads", "int64");
+    add_schema_col(doc, schema, "blas_threads", "int64");
+    add_schema_col(doc, schema, "hb_rtt_ms", "int64");
+    add_schema_col(doc, schema, "completed", "int64");
+    yyjson_mut_obj_add_val(doc, tbl, "schema", schema);
+
+    yyjson_mut_obj_add_uint(doc, tbl, "nrows_total", (uint64_t)n_rows);
+    yyjson_mut_obj_add_uint(doc, tbl, "nrows_returned", (uint64_t)n_rows);
+    yyjson_mut_obj_add_bool(doc, tbl, "truncated", false);
+
+    yyjson_mut_val *cols = yyjson_mut_obj(doc);
+    yyjson_mut_val *c_idx = yyjson_mut_arr(doc);
+    yyjson_mut_val *c_st  = yyjson_mut_arr(doc);
+    yyjson_mut_val *c_pid = yyjson_mut_arr(doc);
+    yyjson_mut_val *c_rss = yyjson_mut_arr(doc);
+    yyjson_mut_val *c_act = yyjson_mut_arr(doc);
+    yyjson_mut_val *c_al3 = yyjson_mut_arr(doc);
+    yyjson_mut_val *c_dt  = yyjson_mut_arr(doc);
+    yyjson_mut_val *c_it  = yyjson_mut_arr(doc);
+    yyjson_mut_val *c_bt  = yyjson_mut_arr(doc);
+    yyjson_mut_val *c_hb  = yyjson_mut_arr(doc);
+    yyjson_mut_val *c_cmp = yyjson_mut_arr(doc);
+
+    size_t row_i = 0U;
+    yyjson_arr_foreach(w_arr, idx, max, item) {
+        if (!item || !yyjson_is_obj(item)) continue;
+        append_json_int_field(doc, c_idx, item, "index", (int64_t)row_i);
+        yyjson_val *sv = yyjson_obj_get(item, "state");
+        if (sv && yyjson_is_str(sv)) {
+            yyjson_mut_arr_add_strncpy(doc, c_st, yyjson_get_str(sv), yyjson_get_len(sv));
+        } else {
+            yyjson_mut_arr_add_str(doc, c_st, "");
+        }
+        append_json_int_field(doc, c_pid, item, "pid", 0);
+        if (rss_is_real) {
+            yyjson_val *rv = yyjson_obj_get(item, "rss_mb");
+            if (rv && yyjson_is_real(rv)) yyjson_mut_arr_add_real(doc, c_rss, yyjson_get_real(rv));
+            else if (rv && yyjson_is_sint(rv)) yyjson_mut_arr_add_real(doc, c_rss, (double)yyjson_get_sint(rv));
+            else if (rv && yyjson_is_uint(rv)) yyjson_mut_arr_add_real(doc, c_rss, (double)yyjson_get_uint(rv));
+            else yyjson_mut_arr_add_real(doc, c_rss, 0.0);
+        } else {
+            append_json_int_field(doc, c_rss, item, "rss_mb", 0);
+        }
+        append_json_int_field(doc, c_act, item, "active", 0);
+        append_json_int_field(doc, c_al3, item, "active_l3", 0);
+        append_json_int_field(doc, c_dt,  item, "default_threads", 0);
+        append_json_int_field(doc, c_it,  item, "interactive_threads", 0);
+        append_json_int_field(doc, c_bt,  item, "blas_threads", 0);
+        append_json_int_field(doc, c_hb,  item, "hb_rtt_ms", 0);
+        append_json_int_field(doc, c_cmp, item, "completed", 0);
+        row_i++;
+    }
+
+    yyjson_mut_obj_add_val(doc, cols, "index", c_idx);
+    yyjson_mut_obj_add_val(doc, cols, "state", c_st);
+    yyjson_mut_obj_add_val(doc, cols, "pid", c_pid);
+    yyjson_mut_obj_add_val(doc, cols, "rss_mb", c_rss);
+    yyjson_mut_obj_add_val(doc, cols, "active", c_act);
+    yyjson_mut_obj_add_val(doc, cols, "active_l3", c_al3);
+    yyjson_mut_obj_add_val(doc, cols, "default_threads", c_dt);
+    yyjson_mut_obj_add_val(doc, cols, "interactive_threads", c_it);
+    yyjson_mut_obj_add_val(doc, cols, "blas_threads", c_bt);
+    yyjson_mut_obj_add_val(doc, cols, "hb_rtt_ms", c_hb);
+    yyjson_mut_obj_add_val(doc, cols, "completed", c_cmp);
+    yyjson_mut_obj_add_val(doc, tbl, "columns", cols);
+    yyjson_mut_arr_append(tables, tbl);
+}
+
+static void append_daemon_kv_table(
+    yyjson_mut_doc *doc,
+    yyjson_mut_val *tables,
+    const char *name,
+    yyjson_val *obj)
+{
+    size_t cap = yyjson_obj_size(obj);
+    daemon_kv_t *kv = (daemon_kv_t *)calloc(cap > 0U ? cap : 1U, sizeof(daemon_kv_t));
+    if (!kv) return;
+
+    size_t count = 0U;
+    size_t idx = 0U, max = 0U;
+    yyjson_val *k = NULL, *v = NULL;
+    yyjson_obj_foreach(obj, idx, max, k, v) {
+        if (!k || !yyjson_is_str(k)) continue;
+        if (count < cap) {
+            kv[count].key = yyjson_get_str(k);
+            kv[count].val = v;
+            count++;
+        }
+    }
+    if (count > 1U) {
+        qsort(kv, count, sizeof(daemon_kv_t), cmp_daemon_kv);
+    }
+
+    int all_int = (count > 0U);
+    int all_real = (count > 0U);
+    for (size_t i = 0U; i < count; i++) {
+        if (!kv[i].val || !yyjson_is_int(kv[i].val)) all_int = 0;
+        if (!kv[i].val || !yyjson_is_real(kv[i].val)) all_real = 0;
+    }
+    const char *vtype = all_int ? "int64" : (all_real ? "float64" : "any");
+
+    yyjson_mut_val *tbl = yyjson_mut_obj(doc);
+    yyjson_mut_obj_add_strcpy(doc, tbl, "name", name);
+    yyjson_mut_obj_add_str(doc, tbl, "layout", "columnar");
+
+    yyjson_mut_val *schema = yyjson_mut_arr(doc);
+    add_schema_col(doc, schema, "metric", "string");
+    add_schema_col(doc, schema, "value", vtype);
+    yyjson_mut_obj_add_val(doc, tbl, "schema", schema);
+
+    yyjson_mut_obj_add_uint(doc, tbl, "nrows_total", (uint64_t)count);
+    yyjson_mut_obj_add_uint(doc, tbl, "nrows_returned", (uint64_t)count);
+    yyjson_mut_obj_add_bool(doc, tbl, "truncated", false);
+
+    yyjson_mut_val *cols = yyjson_mut_obj(doc);
+    yyjson_mut_val *mcol = yyjson_mut_arr(doc);
+    yyjson_mut_val *vcol = yyjson_mut_arr(doc);
+    for (size_t i = 0U; i < count; i++) {
+        yyjson_mut_arr_add_strcpy(doc, mcol, kv[i].key);
+        append_json_scalar_cell(doc, vcol, kv[i].val);
+    }
+    yyjson_mut_obj_add_val(doc, cols, "metric", mcol);
+    yyjson_mut_obj_add_val(doc, cols, "value", vcol);
+    yyjson_mut_obj_add_val(doc, tbl, "columns", cols);
+    yyjson_mut_arr_append(tables, tbl);
+    free(kv);
+}
+
+static void emit_daemon_status_envelope(
+    const frdc_pack_t *pack,
+    yyjson_val *pobj,
+    const char *sock_path,
+    int running,
+    double elapsed_ms)
+{
+    yyjson_mut_doc *doc = yyjson_mut_doc_new(NULL);
+    if (!doc) return;
+
+    yyjson_mut_val *root = yyjson_mut_obj(doc);
+    yyjson_mut_doc_set_root(doc, root);
+    yyjson_mut_obj_add_int(doc, root, "schema_version", 2);
+    yyjson_mut_obj_add_str(doc, root, "mode", "single");
+    yyjson_mut_obj_add_str(doc, root, "status", "ok");
+    yyjson_mut_obj_add_str(doc, root, "op", "daemon.status");
+    yyjson_mut_obj_add_val(doc, root, "meta", build_envelope_meta(doc, pack, elapsed_ms));
+
+    yyjson_mut_val *tables = yyjson_mut_arr(doc);
+
+    /* Table 0: "summary" — scalar fields only (no opaque Dict/Vector strings) */
+    size_t cap = (pobj && yyjson_is_obj(pobj)) ? (yyjson_obj_size(pobj) + 3U) : 3U;
+    daemon_kv_t *entries = (daemon_kv_t *)calloc(cap, sizeof(daemon_kv_t));
+    yyjson_val *workers_arr = (pobj && yyjson_is_obj(pobj)) ? yyjson_obj_get(pobj, "workers") : NULL;
+    if (workers_arr && !yyjson_is_arr(workers_arr)) workers_arr = NULL;
+
+    if (entries) {
+        size_t count = 0U;
+        entries[count].key = "running";
+        entries[count].synth_kind = running ? 1 : 2;
+        count++;
+        entries[count].key = "socket";
+        entries[count].synth_kind = 3;
+        count++;
+
+        int has_workers_count = 0;
+        if (pobj && yyjson_is_obj(pobj)) {
+            size_t idx = 0U, max = 0U;
+            yyjson_val *k = NULL, *v = NULL;
+            yyjson_obj_foreach(pobj, idx, max, k, v) {
+                if (!k || !yyjson_is_str(k)) continue;
+                if (v && (yyjson_is_obj(v) || yyjson_is_arr(v))) continue;
+                const char *ks = yyjson_get_str(k);
+                if (strcmp(ks, "workers_count") == 0) has_workers_count = 1;
+                int replaced = 0;
+                for (size_t j = 0U; j < count; j++) {
+                    if (strcmp(entries[j].key, ks) == 0) {
+                        entries[j].val = v;
+                        entries[j].synth_kind = 0;
+                        replaced = 1;
+                        break;
+                    }
+                }
+                if (!replaced && count < cap) {
+                    entries[count].key = ks;
+                    entries[count].val = v;
+                    entries[count].synth_kind = 0;
+                    count++;
+                }
+            }
+        }
+        if (workers_arr && !has_workers_count && count < cap) {
+            entries[count].key = "workers_count";
+            entries[count].synth_kind = 4;
+            entries[count].synth_u64 = (uint64_t)yyjson_arr_size(workers_arr);
+            count++;
+        }
+        if (count > 1U) {
+            qsort(entries, count, sizeof(daemon_kv_t), cmp_daemon_kv);
+        }
+
+        yyjson_mut_val *stbl = yyjson_mut_obj(doc);
+        yyjson_mut_obj_add_str(doc, stbl, "name", "summary");
+        yyjson_mut_obj_add_str(doc, stbl, "layout", "columnar");
+        yyjson_mut_val *sschema = yyjson_mut_arr(doc);
+        add_schema_col(doc, sschema, "key", "string");
+        add_schema_col(doc, sschema, "value", "any");
+        yyjson_mut_obj_add_val(doc, stbl, "schema", sschema);
+        yyjson_mut_obj_add_uint(doc, stbl, "nrows_total", (uint64_t)count);
+        yyjson_mut_obj_add_uint(doc, stbl, "nrows_returned", (uint64_t)count);
+        yyjson_mut_obj_add_bool(doc, stbl, "truncated", false);
+
+        yyjson_mut_val *scols = yyjson_mut_obj(doc);
+        yyjson_mut_val *kcol = yyjson_mut_arr(doc);
+        yyjson_mut_val *vcol = yyjson_mut_arr(doc);
+        for (size_t i = 0U; i < count; i++) {
+            yyjson_mut_arr_add_strcpy(doc, kcol, entries[i].key);
+            if (entries[i].synth_kind == 1) {
+                yyjson_mut_arr_add_bool(doc, vcol, true);
+            } else if (entries[i].synth_kind == 2) {
+                yyjson_mut_arr_add_bool(doc, vcol, false);
+            } else if (entries[i].synth_kind == 3) {
+                yyjson_mut_arr_add_strcpy(doc, vcol, sock_path ? sock_path : "");
+            } else if (entries[i].synth_kind == 4) {
+                yyjson_mut_arr_add_uint(doc, vcol, entries[i].synth_u64);
+            } else {
+                append_json_scalar_cell(doc, vcol, entries[i].val);
+            }
+        }
+        yyjson_mut_obj_add_val(doc, scols, "key", kcol);
+        yyjson_mut_obj_add_val(doc, scols, "value", vcol);
+        yyjson_mut_obj_add_val(doc, stbl, "columns", scols);
+        yyjson_mut_arr_append(tables, stbl);
+        free(entries);
+    }
+
+    /* Typed child tables when present in the ping JSON */
+    if (pobj && yyjson_is_obj(pobj)) {
+        if (workers_arr) {
+            append_daemon_workers_table(doc, tables, workers_arr);
+        }
+        static const char *const known_objs[4] = {
+            "queues", "scheduler", "cache", "compute_dedup"
+        };
+        for (size_t i = 0U; i < 4U; i++) {
+            yyjson_val *sub = yyjson_obj_get(pobj, known_objs[i]);
+            if (sub && yyjson_is_obj(sub)) {
+                append_daemon_kv_table(doc, tables, known_objs[i], sub);
+            }
+        }
+        size_t ecap = yyjson_obj_size(pobj);
+        if (ecap > 0U) {
+            daemon_kv_t *extras = (daemon_kv_t *)calloc(ecap, sizeof(daemon_kv_t));
+            if (extras) {
+                size_t ecount = 0U;
+                size_t idx = 0U, max = 0U;
+                yyjson_val *k = NULL, *v = NULL;
+                yyjson_obj_foreach(pobj, idx, max, k, v) {
+                    if (!k || !yyjson_is_str(k) || !v || !yyjson_is_obj(v)) continue;
+                    const char *ks = yyjson_get_str(k);
+                    if (strcmp(ks, "queues") == 0 || strcmp(ks, "scheduler") == 0 ||
+                        strcmp(ks, "cache") == 0 || strcmp(ks, "compute_dedup") == 0) {
+                        continue;
+                    }
+                    if (ecount < ecap) {
+                        extras[ecount].key = ks;
+                        extras[ecount].val = v;
+                        ecount++;
+                    }
+                }
+                if (ecount > 1U) {
+                    qsort(extras, ecount, sizeof(daemon_kv_t), cmp_daemon_kv);
+                }
+                for (size_t i = 0U; i < ecount; i++) {
+                    append_daemon_kv_table(doc, tables, extras[i].key, extras[i].val);
+                }
+                free(extras);
+            }
+        }
     }
 
     yyjson_mut_obj_add_val(doc, root, "tables", tables);
@@ -2261,64 +2630,18 @@ static int daemon_control_cli(
             yyjson_doc *pdoc = yyjson_read((const char *)reply.payload, (size_t)reply.payload_len, 0);
             yyjson_val *pobj = pdoc ? yyjson_doc_get_root(pdoc) : NULL;
             if (pobj && yyjson_is_obj(pobj)) {
-                size_t cap = yyjson_obj_size(pobj) + 2U;
-                daemon_kv_t *entries = (daemon_kv_t *)calloc(cap, sizeof(daemon_kv_t));
-                if (entries) {
-                    size_t count = 0;
-                    entries[count].key = "running";
-                    entries[count].val = NULL;
-                    entries[count].synth_kind = 1;
-                    count++;
-                    entries[count].key = "socket";
-                    entries[count].val = NULL;
-                    entries[count].synth_kind = 3;
-                    count++;
-
-                    size_t idx = 0, max = 0;
-                    yyjson_val *k = NULL, *v = NULL;
-                    yyjson_obj_foreach(pobj, idx, max, k, v) {
-                        if (!k || !yyjson_is_str(k)) continue;
-                        const char *ks = yyjson_get_str(k);
-                        int replaced = 0;
-                        for (size_t j = 0; j < count; j++) {
-                            if (strcmp(entries[j].key, ks) == 0) {
-                                entries[j].val = v;
-                                entries[j].synth_kind = 0;
-                                replaced = 1;
-                                break;
-                            }
-                        }
-                        if (!replaced && count < cap) {
-                            entries[count].key = ks;
-                            entries[count].val = v;
-                            entries[count].synth_kind = 0;
-                            count++;
-                        }
-                    }
-
-                    emit_kv_table_envelope(
-                        pack, "daemon.status", entries, count, sock_path,
-                        frdc_monotonic_ms() - t0_ms);
-                    free(entries);
-                    yyjson_doc_free(pdoc);
-                    frdc_ipc_frame_free(&reply);
-                    return 0;
-                }
+                emit_daemon_status_envelope(
+                    pack, pobj, sock_path, 1, frdc_monotonic_ms() - t0_ms);
+                yyjson_doc_free(pdoc);
+                frdc_ipc_frame_free(&reply);
+                return 0;
             }
             if (pdoc) yyjson_doc_free(pdoc);
         }
         frdc_ipc_frame_free(&reply);
 
-        daemon_kv_t offline[2];
-        offline[0].key = "running";
-        offline[0].val = NULL;
-        offline[0].synth_kind = 2;
-        offline[1].key = "socket";
-        offline[1].val = NULL;
-        offline[1].synth_kind = 3;
-        emit_kv_table_envelope(
-            pack, "daemon.status", offline, 2U, sock_path,
-            frdc_monotonic_ms() - t0_ms);
+        emit_daemon_status_envelope(
+            pack, NULL, sock_path, 0, frdc_monotonic_ms() - t0_ms);
         return 0;
     }
 
@@ -4372,15 +4695,34 @@ static int handle_skill_cli(
  * Top-level entry point
  * ------------------------------------------------------------------------- */
 
+/* Lazy FRDCACHE v3 loader: avoids disk read + zlib inflate + JSON parse on
+ * invocations that do not inspect the 403-op catalog or skill bundle
+ * (--version, short-flag rejection, daemon.*, job.*, and daemon compute calls). */
+static int ensure_pack_loaded(
+    const char *exe_dir,
+    frdc_pack_t *pack,
+    int *pack_attempted,
+    int *pack_ok)
+{
+    if (*pack_attempted) return *pack_ok;
+    *pack_attempted = 1;
+    char pack_path[FRDC_PATH_MAX];
+    pack_path[0] = '\0';
+    if (exe_dir && exe_dir[0] != '\0' &&
+        resolve_pack_path(exe_dir, pack_path, sizeof(pack_path)) == 0 &&
+        frdc_pack_load(pack_path, pack) == 0) {
+        *pack_ok = 1;
+    }
+    return *pack_ok;
+}
+
 static int frdc_run_main(int argc, char **argv) {
     double t0 = frdc_monotonic_ms();
 
     char exe_dir[FRDC_PATH_MAX];
     char engine_path[FRDC_PATH_MAX];
-    char pack_path[FRDC_PATH_MAX];
     exe_dir[0] = '\0';
     engine_path[0] = '\0';
-    pack_path[0] = '\0';
 
     if (frdc_get_exe_dir(exe_dir, sizeof(exe_dir)) == 0) {
         (void)frdc_resolve_engine_path(exe_dir, engine_path, sizeof(engine_path));
@@ -4388,15 +4730,12 @@ static int frdc_run_main(int argc, char **argv) {
 
     frdc_pack_t pack;
     memset(&pack, 0, sizeof(pack));
+    int pack_attempted = 0;
     int pack_ok = 0;
-    if (exe_dir[0] != '\0' && resolve_pack_path(exe_dir, pack_path, sizeof(pack_path)) == 0) {
-        if (frdc_pack_load(pack_path, &pack) == 0) {
-            pack_ok = 1;
-        }
-    }
 
     /* 0. Internal Overwatch broker supervisor entry point */
     if (argc >= 2 && argv[1] && strcmp(argv[1], "__overwatch") == 0) {
+        (void)ensure_pack_loaded(exe_dir, &pack, &pack_attempted, &pack_ok);
         int rc = frdc_overwatch_main(pack_ok ? &pack : NULL, engine_path, argc, argv);
         frdc_pack_free(&pack);
         return rc;
@@ -4537,7 +4876,7 @@ static int frdc_run_main(int argc, char **argv) {
 
     /* 2. Empty args -> agent-first JSON help */
     if (eff_argc <= 1) {
-        if (pack_ok) {
+        if (ensure_pack_loaded(exe_dir, &pack, &pack_attempted, &pack_ok)) {
             emit_help_json(&pack);
             frdc_pack_free(&pack);
             free(filtered_argv);
@@ -4548,16 +4887,17 @@ static int frdc_run_main(int argc, char **argv) {
         return rc;
     }
 
-    /* 3. Fast-path --version */
-    if (saw_version && !saw_warranty_or_cond && pack_ok && !format_other) {
-        emit_version_envelope(&pack, format_text, frdc_monotonic_ms() - t0);
+    /* 3. Fast-path --version (zero pack load) */
+    if (saw_version && !saw_warranty_or_cond && !format_other) {
+        emit_version_envelope(NULL, format_text, frdc_monotonic_ms() - t0);
         frdc_pack_free(&pack);
         free(filtered_argv);
         return 0;
     }
 
     /* 4. Fast-path --help (top-level or <op> --help) */
-    if (saw_help && !saw_warranty_or_cond && pack_ok) {
+    if (saw_help && !saw_warranty_or_cond &&
+        ensure_pack_loaded(exe_dir, &pack, &pack_attempted, &pack_ok)) {
         if (first_cmd_idx >= 0) {
             /* Match up to 3 contiguous non-flag tokens against registered op IDs */
             const char *ctoks[3];
@@ -4601,24 +4941,28 @@ static int frdc_run_main(int argc, char **argv) {
     /* 5. Fast-path `schema`, `serve --mcp`, `skill print|install`, and `daemon status`/`daemon stop` */
     if (first_cmd_idx >= 0 && !saw_warranty_or_cond && !saw_version && !saw_help) {
         const char *cmd = eff_argv[first_cmd_idx];
-        if (pack_ok && strcmp(cmd, "schema") == 0 && !format_text && !format_other) {
+        if (strcmp(cmd, "schema") == 0 && !format_text && !format_other &&
+            ensure_pack_loaded(exe_dir, &pack, &pack_attempted, &pack_ok)) {
             int rc = handle_schema_cli(&pack, eff_argc, eff_argv, first_cmd_idx, t0);
             if (rc >= 0) {
                 frdc_pack_free(&pack);
                 free(filtered_argv);
                 return rc;
             }
-        } else if (pack_ok && strcmp(cmd, "serve") == 0) {
+        } else if (strcmp(cmd, "serve") == 0 &&
+                   ensure_pack_loaded(exe_dir, &pack, &pack_attempted, &pack_ok)) {
             int rc = handle_serve_cli(&pack, engine_path, eff_argc, eff_argv, first_cmd_idx, saw_no_daemon, t0);
             if (rc >= 0) {
                 frdc_pack_free(&pack);
                 free(filtered_argv);
                 return rc;
             }
-        } else if (pack_ok && pack.skill_bundle != NULL && !format_other &&
+        } else if (!format_other &&
                    (strcmp(cmd, "skill") == 0 ||
                     strcmp(cmd, "skill.print") == 0 ||
-                    strcmp(cmd, "skill.install") == 0)) {
+                    strcmp(cmd, "skill.install") == 0) &&
+                   ensure_pack_loaded(exe_dir, &pack, &pack_attempted, &pack_ok) &&
+                   pack.skill_bundle != NULL) {
             int rc = handle_skill_cli(&pack, eff_argc, eff_argv, first_cmd_idx, t0);
             if (rc >= 0) {
                 frdc_pack_free(&pack);

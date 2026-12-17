@@ -153,6 +153,8 @@ end
 function _handle_run(params::Dict{Symbol,Any}, ctx::ExecutionContext)
     raw_text = _load_dag_spec_input(params[:spec], ctx)
     dag_dict = parse_dag_spec(raw_text)
+    run_spec = get_op("run")
+    run_spec !== nothing && check_preflight_guardrails!(run_spec, Dict{Symbol,Any}(:spec => dag_dict), ctx)
     if params[:on_error] !== nothing
         dag_dict["on_error"] = params[:on_error]
     end
@@ -191,18 +193,66 @@ function _handle_daemon_start(params::Dict{Symbol,Any}, ctx::ExecutionContext)
     )
 end
 
+_daemon_int_cell(d::AbstractDict, k::String, def::Int = 0)::Int =
+    (v = get(d, k, def); (v isa Real && !(v isa Bool) && isfinite(Float64(v))) ? round(Int, v) : def)
+
+function _daemon_kv_view(name::String, d::AbstractDict)::_TableView
+    ks = sort!(String[string(k) for k in keys(d)])
+    m = Dict{String,Any}(string(k) => v for (k, v) in pairs(d))
+    raw = Any[m[k] for k in ks]
+    vals = if !isempty(raw) && all(v -> v isa Integer && !(v isa Bool), raw)
+        Int[Int(v) for v in raw]
+    elseif !isempty(raw) && all(v -> v isa AbstractFloat, raw)
+        Float64[Float64(v) for v in raw]
+    else
+        Any[_to_scalar_cell(v) for v in raw]
+    end
+    return (name = name, columns = (metric = ks, value = vals))
+end
+
+function _daemon_workers_view(ws::AbstractVector)::_TableView
+    rows = AbstractDict[w for w in ws if w isa AbstractDict]
+    any_f = any(w -> get(w, "rss_mb", 0) isa AbstractFloat, rows)
+    rss_col = any_f ? Float64[(v = get(w, "rss_mb", 0.0); (v isa Real && !(v isa Bool)) ? Float64(v) : 0.0) for w in rows] :
+                      Int[_daemon_int_cell(w, "rss_mb") for w in rows]
+    return (name = "workers", columns = (
+        index = Int[_daemon_int_cell(w, "index", i - 1) for (i, w) in enumerate(rows)],
+        state = String[string(something(get(w, "state", ""), "")) for w in rows],
+        pid = Int[_daemon_int_cell(w, "pid") for w in rows],
+        rss_mb = rss_col,
+        active = Int[_daemon_int_cell(w, "active") for w in rows],
+        active_l3 = Int[_daemon_int_cell(w, "active_l3") for w in rows],
+        default_threads = Int[_daemon_int_cell(w, "default_threads") for w in rows],
+        interactive_threads = Int[_daemon_int_cell(w, "interactive_threads") for w in rows],
+        blas_threads = Int[_daemon_int_cell(w, "blas_threads") for w in rows],
+        hb_rtt_ms = Int[_daemon_int_cell(w, "hb_rtt_ms") for w in rows],
+        completed = Int[_daemon_int_cell(w, "completed") for w in rows],
+    ))
+end
+
 function _handle_daemon_status(params::Dict{Symbol,Any}, ctx::ExecutionContext)
     sock = daemon_socket_path(; socket = params[:socket])
-    try
-        info = daemon_ping(sock)
-        out = Dict{String,Any}("running" => true, "socket" => sock)
-        for (k, v) in pairs(info)
-            out[string(k)] = v
-        end
-        return out
-    catch
-        return Dict{String,Any}("running" => false, "socket" => sock)
+    info = try daemon_ping(sock) catch; nothing end
+    info === nothing && return _TableView[(name = "summary", columns = (key = String["running", "socket"], value = Any[false, sock]))]
+    smap, nested = Dict{String,Any}("running" => true, "socket" => sock), Dict{String,Any}()
+    for (k, v) in pairs(info)
+        ks = string(k)
+        (v isa AbstractDict || v isa AbstractVector) ? (nested[ks] = v) : (smap[ks] = v)
     end
+    ws = get(nested, "workers", nothing)
+    (ws isa AbstractVector && !haskey(smap, "workers_count")) && (smap["workers_count"] = length(ws))
+    sks = sort!(collect(keys(smap)))
+    views = _TableView[(name = "summary", columns = (key = sks, value = Any[_to_scalar_cell(smap[k]) for k in sks]))]
+    ws isa AbstractVector && push!(views, _daemon_workers_view(ws))
+    for nk in ("queues", "scheduler", "cache", "compute_dedup")
+        nv = get(nested, nk, nothing)
+        nv isa AbstractDict && push!(views, _daemon_kv_view(nk, nv))
+    end
+    for nk in sort!(collect(keys(nested)))
+        (nk in ("workers", "queues", "scheduler", "cache", "compute_dedup")) && continue
+        nested[nk] isa AbstractDict && push!(views, _daemon_kv_view(nk, nested[nk]))
+    end
+    return views
 end
 
 function _handle_daemon_stop(params::Dict{Symbol,Any}, ctx::ExecutionContext)
@@ -602,111 +652,43 @@ function register_core_ops!()::Nothing
     ))
 
     register_op!(OpSpec(
-        "daemon.start",
-        _handle_daemon_start;
+        "daemon.start", _handle_daemon_start;
         pillar = :control,
         summary = "Start the concurrent resident engine daemon listening on the IPC socket.",
         params = [
-            ParamSpec(
-                :socket;
-                type = :string,
-                required = false,
-                default = nothing,
-                description = "Override Unix socket or Windows Named Pipe path.",
-            ),
-            ParamSpec(
-                :idle_seconds;
-                type = :int,
-                required = false,
-                default = 1800,
-                description = "Idle auto-shutdown timeout in seconds.",
-            ),
-            ParamSpec(
-                :soft_rss_mb;
-                type = :int,
-                required = false,
-                default = 1536,
-                description = "Soft RSS threshold in MiB triggering cache eviction.",
-            ),
-            ParamSpec(
-                :hard_rss_mb;
-                type = :int,
-                required = false,
-                default = 2048,
-                description = "Hard RSS threshold in MiB triggering graceful recycle.",
-            ),
+            ParamSpec(:socket; type = :string, required = false, default = nothing, description = "Override Unix socket or Windows Named Pipe path."),
+            ParamSpec(:idle_seconds; type = :int, required = false, default = 1800, description = "Idle auto-shutdown timeout in seconds."),
+            ParamSpec(:soft_rss_mb; type = :int, required = false, default = 1536, description = "Soft RSS threshold in MiB triggering cache eviction."),
+            ParamSpec(:hard_rss_mb; type = :int, required = false, default = 2048, description = "Hard RSS threshold in MiB triggering graceful recycle."),
         ],
         tags = ["daemon", "start", "ipc", "server", "control"],
     ))
 
     register_op!(OpSpec(
-        "daemon.status",
-        _handle_daemon_status;
+        "daemon.status", _handle_daemon_status;
         pillar = :control,
         summary = "Ping the resident engine daemon and report liveness and pool stats.",
-        params = [
-            ParamSpec(
-                :socket;
-                type = :string,
-                required = false,
-                default = nothing,
-                description = "Override Unix socket or Windows Named Pipe path.",
-            ),
-        ],
+        params = [ParamSpec(:socket; type = :string, required = false, default = nothing, description = "Override Unix socket or Windows Named Pipe path.")],
         tags = ["daemon", "status", "health", "ipc", "control"],
     ))
 
     register_op!(OpSpec(
-        "daemon.stop",
-        _handle_daemon_stop;
+        "daemon.stop", _handle_daemon_stop;
         pillar = :control,
         summary = "Request graceful shutdown of the resident engine daemon.",
-        params = [
-            ParamSpec(
-                :socket;
-                type = :string,
-                required = false,
-                default = nothing,
-                description = "Override Unix socket or Windows Named Pipe path.",
-            ),
-        ],
+        params = [ParamSpec(:socket; type = :string, required = false, default = nothing, description = "Override Unix socket or Windows Named Pipe path.")],
         tags = ["daemon", "stop", "shutdown", "ipc", "control"],
     ))
 
     register_op!(OpSpec(
-        "daemon.restart",
-        _handle_daemon_restart;
+        "daemon.restart", _handle_daemon_restart;
         pillar = :control,
         summary = "Stop any running daemon instance and start a fresh resident engine.",
         params = [
-            ParamSpec(
-                :socket;
-                type = :string,
-                required = false,
-                default = nothing,
-                description = "Override Unix socket or Windows Named Pipe path.",
-            ),
-            ParamSpec(
-                :idle_seconds;
-                type = :int,
-                required = false,
-                default = 1800,
-                description = "Idle auto-shutdown timeout in seconds.",
-            ),
-            ParamSpec(
-                :soft_rss_mb;
-                type = :int,
-                required = false,
-                default = 1536,
-                description = "Soft RSS threshold in MiB.",
-            ),
-            ParamSpec(
-                :hard_rss_mb;
-                type = :int,
-                required = false,
-                default = 2048,
-                description = "Hard RSS threshold in MiB.",
-            ),
+            ParamSpec(:socket; type = :string, required = false, default = nothing, description = "Override Unix socket or Windows Named Pipe path."),
+            ParamSpec(:idle_seconds; type = :int, required = false, default = 1800, description = "Idle auto-shutdown timeout in seconds."),
+            ParamSpec(:soft_rss_mb; type = :int, required = false, default = 1536, description = "Soft RSS threshold in MiB."),
+            ParamSpec(:hard_rss_mb; type = :int, required = false, default = 2048, description = "Hard RSS threshold in MiB."),
         ],
         tags = ["daemon", "restart", "recycle", "ipc", "control"],
     ))

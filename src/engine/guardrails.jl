@@ -124,6 +124,15 @@ function _extract_dag_nodes_count(params::AbstractDict)::Tuple{Union{Nothing,Str
     if sfound && sraw isa AbstractDict
         nfound, nraw = _lookup_dict_param(sraw, :nodes)
         (nfound && nraw isa AbstractVector) && return ("/params/spec/nodes", length(nraw))
+    elseif sfound && sraw isa AbstractString
+        st = strip(String(sraw))
+        if startswith(st, "{")
+            parsed = try JSON3.read(st) catch; nothing end
+            if parsed isa AbstractDict
+                nfound, nraw = _lookup_dict_param(parsed, :nodes)
+                (nfound && nraw isa AbstractVector) && return ("/params/spec/nodes", length(nraw))
+            end
+        end
     end
     return (nothing, 0)
 end

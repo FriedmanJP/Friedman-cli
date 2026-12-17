@@ -210,10 +210,11 @@ function _sw_eval_struct_scoped(
     pnames::Vector{String}, pt::Vector{Any}, solve_order::Int, metrics::Vector{String},
     max_irf_h::Int, pg::Union{Nothing,Vector{Float64}}, pt_ctx::ExecutionContext,
 )
-    return with_execution_context(pt_ctx) do
+    res = with_execution_context(pt_ctx) do
         with_compute_slot(() -> _sw_eval_struct_point(base_econ, preset_name, compilable, free_set, pnames, pt,
             solve_order, metrics, max_irf_h, pg, pt_ctx))
     end
+    return merge(res, (stderr_text = take_stderr_string!(pt_ctx),))
 end
 
 function _sw_run_struct_chunk!(
@@ -294,7 +295,7 @@ function _sw_preload_arena_handles!(base_p::Dict{String,Any}, spec::OpSpec, n_pt
         sn = string(p.name); htypes[sn] = p.type; htypes[replace(sn, "_" => "-")] = p.type
     end
     for (k, v) in collect(pairs(base_p))
-        (get(htypes, k, :any) === :handle && v isa AbstractString) || continue
+        (get(htypes, k, :any) in (:handle, :handle_or_json) && v isa AbstractString) || continue
         s = strip(String(v))
         (isempty(s) || startswith(s, "\$") || startswith(s, ":") || !endswith(lowercase(split(s, "#")[1]), ".jld2")) && continue
         aid = "__sweep_" * replace(k, "-" => "_") * "_" * string(time_ns())
@@ -323,11 +324,13 @@ function _sw_eval_op_point(
         cmap = Dict{String,Float64}(_extract_scalar_metrics(obj))
         mvals = Float64[_extract_metric_path(obj, mp; canon = cmap) for mp in metrics]
         (ok = true, status = "ok", metrics = mvals, canon = cmap,
-            elapsed_ms = Float64(time_ns() - t0) / 1.0e6, obj = obj, warn = nothing)
+            elapsed_ms = Float64(time_ns() - t0) / 1.0e6, obj = obj, warn = nothing,
+            stderr_text = take_stderr_string!(pt_ctx))
     catch ex
         ex isa FrdcError && ex.code == "env/cancelled" && rethrow()
         (ok = false, status = "error", metrics = fill(NaN, length(metrics)), canon = Dict{String,Float64}(),
-            elapsed_ms = Float64(time_ns() - t0) / 1.0e6, obj = nothing, warn = sprint(showerror, ex))
+            elapsed_ms = Float64(time_ns() - t0) / 1.0e6, obj = nothing, warn = sprint(showerror, ex),
+            stderr_text = (try take_stderr_string!(pt_ctx) catch; "" end))
     end
     d = Threads.atomic_add!(done_cnt, 1) + 1
     ctx.progress_cb !== nothing && try ctx.progress_cb(d, n_pts, "sweep $(d)/$(n_pts)") catch; end
@@ -373,8 +376,10 @@ function _sw_broker_shard_op(
             end
             raw_el = get(rec, "elapsed_ms", nothing)
             el_ms = raw_el isa Real ? Float64(max(0, raw_el)) : Float64(max(0, Int(get(rec, "finished_ms", 0)) - Int(get(rec, "started_ms", 0))))
+            raw_st = get(rec, "stderr", "")
             out[i] = (ok = ok, status = ok ? "ok" : "error", metrics = Float64[get(cmap, mp, NaN) for mp in metrics],
-                canon = cmap, elapsed_ms = el_ms, obj = nothing, warn = ok ? nothing : string(get(rec, "error_code", "broker_job_failed")))
+                canon = cmap, elapsed_ms = el_ms, obj = nothing, warn = ok ? nothing : string(get(rec, "error_code", "broker_job_failed")),
+                stderr_text = raw_st isa AbstractString ? String(raw_st) : "")
         end
         return out
     catch
@@ -468,6 +473,14 @@ function _handle_sweep(params::Dict{Symbol,Any}, ctx::ExecutionContext)
     is_struct = !has_op
     results = is_struct ? _sw_run_structural(params, pnames, pts, metrics, done_cnt, ctx) :
                           _sw_run_general_op(params, pnames, pts, metrics, done_cnt, ctx)
+    for r in results
+        st = hasproperty(r, :stderr_text) ? r.stderr_text : ""
+        if !isempty(st)
+            lock(_stderr_lock_for(ctx.stderr_io)) do
+                write(ctx.stderr_io, st)
+            end
+        end
+    end
 
     tbl = _sw_build_table(pnames, pts, metrics, results, is_struct)
     warns = String["point $(i): $(results[i].warn)" for i in eachindex(results) if results[i].warn !== nothing]
