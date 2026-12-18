@@ -52,14 +52,17 @@ jobs:
             arch: x64
             platform: linux-x86_64
             archive_ext: tar.gz
+            image_threads: "3"
           - os: ubuntu-24.04-arm
             arch: arm64
             platform: linux-arm64
             archive_ext: tar.gz
+            image_threads: "3"
           - os: windows-latest
             arch: x64
             platform: windows-x86_64
             archive_ext: zip
+            image_threads: "2"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
@@ -181,11 +184,14 @@ jobs:
           free -h
           df -h / /mnt 2>/dev/null || df -h /
 
+      # Never leak JULIA_CPU_TARGET here; build_release.jl passes its explicit
+      # portable release cpu_target directly to PackageCompiler.create_app().
       - name: Build standalone app & run relocated offline smoke
         shell: bash
         env:
           JULIA_OBJCACHE: "0"
-          JULIA_IMAGE_THREADS: "1"
+          JULIA_IMAGE_THREADS: ${{ matrix.image_threads }}
+          JULIA_NUM_PRECOMPILE_TASKS: "4"
           FRDC_COMPRESS_SYSIMAGE: "true"
         run: julia build_release.jl
         timeout-minutes: 120

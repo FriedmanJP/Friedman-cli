@@ -28,7 +28,11 @@ jobs:
       actions: write
       contents: read
     env:
+      JULIA_CPU_TARGET: "haswell,-rdrnd"
+      JULIA_IMAGE_THREADS: "4"
+      JULIA_NUM_PRECOMPILE_TASKS: "4"
       OPENBLAS_NUM_THREADS: "1"
+      JULIA_NUM_THREADS: "2"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
@@ -52,6 +56,8 @@ jobs:
 
       - name: Install dependencies
         shell: bash
+        env:
+          JULIA_PKG_PRECOMPILE_AUTO: "1"
         run: julia --project=. -e 'using Pkg; Pkg.instantiate()'
 
       - name: Run constitutional lint suite
@@ -59,7 +65,7 @@ jobs:
         run: |
           julia --project=. --check-bounds=yes -e '
             using Pkg
-            Pkg.test(; julia_args=["--check-bounds=yes"], test_args=["--lint", "--jobs=1"])
+            Pkg.test(; coverage=false, julia_args=["--check-bounds=yes"], test_args=["--lint", "--jobs=1"])
           '
 
       - name: Build & smoke-test C99 thin wrapper (strict + ASan/UBSan)
@@ -94,6 +100,12 @@ jobs:
     permissions:
       actions: write
       contents: read
+    env:
+      JULIA_CPU_TARGET: "haswell,-rdrnd"
+      JULIA_IMAGE_THREADS: ${{ matrix.os == 'windows-latest' && '3' || '4' }}
+      JULIA_NUM_PRECOMPILE_TASKS: "4"
+      OPENBLAS_NUM_THREADS: "1"
+      JULIA_NUM_THREADS: "2"
     strategy:
       fail-fast: false
       matrix:
@@ -102,42 +114,62 @@ jobs:
             arch: x64
             version: "1.13"
             suite: unit
-            test_args: "--unit --jobs=2"
+            precompile_auto: "0"
+            test_args: "--unit --jobs=2 --worker-threads=2"
           - os: ubuntu-latest
             arch: x64
             version: "1.13"
             suite: contracts-core
-            test_args: "--jobs=2 contracts/test_contracts_data_math_io contracts/test_contracts_data_math_io_full contracts/test_contracts_timeseries contracts/test_contracts_timeseries_full contracts/test_jobs_sweep_distributed contracts/test_golden_values"
+            precompile_auto: "1"
+            test_args: "--jobs=2 --worker-threads=2 contracts/test_contracts_regression_full contracts/test_contracts_teststat_full contracts/test_golden_values contracts/test_jobs_sweep_distributed contracts/test_contracts_regression_teststat contracts/test_contracts_timeseries contracts/test_contracts_data_math_io !contracts/test_contracts_timeseries_full !contracts/test_contracts_data_math_io_full"
           - os: ubuntu-latest
             arch: x64
             version: "1.13"
             suite: contracts-multi-reg
-            test_args: "--jobs=2 contracts/test_contracts_multivariate contracts/test_contracts_multivariate_est_full contracts/test_contracts_multivariate_id_post_full contracts/test_contracts_regression_teststat contracts/test_contracts_regression_full contracts/test_contracts_teststat_full contracts/test_contracts_post_est_and_diag_edges"
+            precompile_auto: "0"
+            test_args: "--jobs=2 --worker-threads=2 contracts/test_contracts_multivariate_est_full contracts/test_contracts_timeseries_full contracts/test_contracts_multivariate_id_post_full contracts/test_contracts_multivariate contracts/test_contracts_data_math_io_full contracts/test_contracts_post_est_and_diag_edges"
           - os: ubuntu-latest
             arch: x64
             version: "1.13"
             suite: contracts-structural
-            test_args: "--jobs=2 contracts/test_contracts_structural_dag contracts/test_contracts_structural_v21 contracts/test_contracts_structural_full contracts/test_contracts_structural_deep"
+            precompile_auto: "0"
+            test_args: "--jobs=2 --worker-threads=2 contracts/test_contracts_structural_v21 contracts/test_contracts_structural_full contracts/test_contracts_structural_deep contracts/test_contracts_structural_dag"
           - os: ubuntu-latest
             arch: x64
             version: "1.14+opt"
-            suite: unit-and-contracts
-            test_args: "--unit --contracts --jobs=2"
+            suite: unit-and-contracts-a
+            precompile_auto: "1"
+            test_args: "--jobs=2 --worker-threads=2 unit/ contracts/test_contracts_regression_full contracts/test_contracts_teststat_full contracts/test_golden_values contracts/test_jobs_sweep_distributed contracts/test_contracts_regression_teststat contracts/test_contracts_timeseries contracts/test_contracts_data_math_io !contracts/test_contracts_timeseries_full !contracts/test_contracts_data_math_io_full"
+          - os: ubuntu-latest
+            arch: x64
+            version: "1.14+opt"
+            suite: unit-and-contracts-b
+            precompile_auto: "0"
+            test_args: "--jobs=2 --worker-threads=2 contracts/test_contracts_multivariate_est_full contracts/test_contracts_timeseries_full contracts/test_contracts_multivariate_id_post_full contracts/test_contracts_multivariate contracts/test_contracts_data_math_io_full contracts/test_contracts_post_est_and_diag_edges contracts/test_contracts_structural_v21 contracts/test_contracts_structural_full contracts/test_contracts_structural_deep contracts/test_contracts_structural_dag"
           - os: windows-latest
             arch: x64
             version: "1.13"
             suite: unit-windows
-            test_args: "--unit --jobs=2"
+            precompile_auto: "0"
+            test_args: "--unit --jobs=2 --worker-threads=2"
           - os: windows-latest
             arch: x64
             version: "1.13"
             suite: contracts-windows-core
-            test_args: "--jobs=2 contracts/test_contracts_data_math_io contracts/test_contracts_data_math_io_full contracts/test_contracts_timeseries contracts/test_contracts_timeseries_full contracts/test_jobs_sweep_distributed contracts/test_contracts_multivariate contracts/test_contracts_multivariate_est_full contracts/test_contracts_multivariate_id_post_full"
+            precompile_auto: "1"
+            test_args: "--jobs=2 --worker-threads=2 contracts/test_contracts_regression_full contracts/test_contracts_teststat_full contracts/test_golden_values contracts/test_jobs_sweep_distributed contracts/test_contracts_regression_teststat contracts/test_contracts_timeseries contracts/test_contracts_data_math_io !contracts/test_contracts_timeseries_full !contracts/test_contracts_data_math_io_full"
           - os: windows-latest
             arch: x64
             version: "1.13"
-            suite: contracts-windows-deep
-            test_args: "--jobs=2 contracts/test_contracts_regression_teststat contracts/test_contracts_regression_full contracts/test_contracts_teststat_full contracts/test_contracts_post_est_and_diag_edges contracts/test_contracts_structural_dag contracts/test_contracts_structural_v21 contracts/test_contracts_structural_full contracts/test_contracts_structural_deep"
+            suite: contracts-windows-multi-reg
+            precompile_auto: "0"
+            test_args: "--jobs=2 --worker-threads=2 contracts/test_contracts_multivariate_est_full contracts/test_contracts_timeseries_full contracts/test_contracts_multivariate_id_post_full contracts/test_contracts_multivariate contracts/test_contracts_data_math_io_full contracts/test_contracts_post_est_and_diag_edges"
+          - os: windows-latest
+            arch: x64
+            version: "1.13"
+            suite: contracts-windows-structural
+            precompile_auto: "0"
+            test_args: "--jobs=2 --worker-threads=2 contracts/test_contracts_structural_v21 contracts/test_contracts_structural_full contracts/test_contracts_structural_deep contracts/test_contracts_structural_dag"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
@@ -165,15 +197,16 @@ jobs:
 
       - name: Install dependencies
         shell: bash
+        env:
+          JULIA_PKG_PRECOMPILE_AUTO: ${{ matrix.precompile_auto }}
         run: julia --project=. -e 'using Pkg; Pkg.instantiate()'
 
-      # Coverage instrumentation (--code-coverage=user) is disabled on GitHub Actions
-      # runners to keep CI fast and within runner RAM limits; LCOV reports are uploaded
-      # externally to Codecov from Fedora per suite flag (see codecov.yml).
+      # Coverage instrumentation (--code-coverage=user) is disabled on push/PR CI
+      # to keep CI fast and within runner RAM limits; LCOV reports are uploaded to
+      # Codecov by the weekly scheduled .github/workflows/Coverage.yml workflow.
       - name: Run test suite (${{ matrix.suite }})
         shell: bash
         env:
-          OPENBLAS_NUM_THREADS: "1"
           FRDC_TEST_ARGS: ${{ matrix.test_args }}
         run: |
           julia --project=. --check-bounds=yes -e '
@@ -189,6 +222,12 @@ jobs:
     permissions:
       actions: write
       contents: read
+    env:
+      JULIA_CPU_TARGET: "haswell,-rdrnd"
+      JULIA_IMAGE_THREADS: ${{ matrix.os == 'windows-latest' && '3' || '4' }}
+      JULIA_NUM_PRECOMPILE_TASKS: "4"
+      OPENBLAS_NUM_THREADS: "1"
+      JULIA_NUM_THREADS: "4"
     strategy:
       fail-fast: false
       matrix:
@@ -205,14 +244,14 @@ jobs:
 
       - name: Install dependencies
         shell: bash
+        env:
+          JULIA_PKG_PRECOMPILE_AUTO: "1"
         run: julia --project=. -e 'using Pkg; Pkg.instantiate()'
 
-      # Coverage instrumentation (--code-coverage=user) is disabled on GitHub Actions
-      # runners; LCOV reports are uploaded externally to Codecov from Fedora (see codecov.yml).
+      # Coverage instrumentation (--code-coverage=user) is disabled on push/PR CI;
+      # LCOV reports are uploaded to Codecov by .github/workflows/Coverage.yml.
       - name: Run concurrency & chaos suite
         shell: bash
-        env:
-          OPENBLAS_NUM_THREADS: "1"
         run: |
           julia --project=. --check-bounds=yes -e '
             using Pkg
@@ -226,6 +265,12 @@ jobs:
     permissions:
       actions: write
       contents: read
+    env:
+      JULIA_CPU_TARGET: "haswell,-rdrnd"
+      JULIA_IMAGE_THREADS: "4"
+      JULIA_NUM_PRECOMPILE_TASKS: "4"
+      OPENBLAS_NUM_THREADS: "1"
+      JULIA_NUM_THREADS: "2"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
@@ -238,6 +283,8 @@ jobs:
 
       - name: Install dependencies
         shell: bash
+        env:
+          JULIA_PKG_PRECOMPILE_AUTO: "1"
         run: |
           julia --project=. -e 'using Pkg; Pkg.instantiate()'
           julia --project=docs -e 'using Pkg; Pkg.instantiate()'
