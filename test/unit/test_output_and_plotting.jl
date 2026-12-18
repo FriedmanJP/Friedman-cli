@@ -164,7 +164,7 @@ end
             irf_rep, irf_w = Friedman.render_report(irf_obj; backend = bk)
             @test isempty(irf_w)
             @test occursin("h=0", irf_rep)
-            @test occursin("h=3", irf_rep)
+            @test occursin("h=4", irf_rep)
             @test occursin("h=9", irf_rep)
             @test !occursin("h=10", irf_rep)
 

@@ -5,7 +5,7 @@
 # Licensed under GPL-3.0-only. See LICENSE for details.
 
 # Automated GPL-3.0-only license, Corresponding Source offer, and third-party
-# SBOM bundler for Friedman-cli v2.0.1 standalone releases.
+# SBOM bundler for Friedman-cli v2.0.2 standalone releases.
 #
 # Usage:
 #   julia --startup-file=no --project=. tools/gen_license_bundle.jl \
@@ -82,7 +82,7 @@ end
 
 function _resolve_version(repo_root::String)::String
     p = TOML.parsefile(joinpath(repo_root, "Project.toml"))
-    return string(get(p, "version", "2.0.1"))
+    return string(get(p, "version", "2.0.2"))
 end
 
 function _vendored_components()::Vector{Dict{String,Any}}
@@ -361,7 +361,7 @@ libcurl, libssh2, Zlib, etc.) inside `LICENSE.md` in this same directory
 
     # 8. Write release-stamped SOURCE_OFFER.txt (GPLv3 §6(b)/(d) + MPL-2.0 §3.2(b))
     offer_path = joinpath(app_dir, "SOURCE_OFFER.txt")
-    mems_ver = let found = "2.1.3"
+    mems_ver = let found = "2.1.4"
         for p in pkg_sbom
             p["name"] == "MacroEconometricModels" && (found = p["version"]; break)
         end
