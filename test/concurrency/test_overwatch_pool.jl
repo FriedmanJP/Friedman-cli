@@ -10,17 +10,7 @@ using JSON3
 using MacroEconometricModels
 using Friedman
 
-_ow_repo_root()::String = normpath(joinpath(@__DIR__, "..", ".."))
 _ow_json_bytes(obj)::Vector{UInt8} = Vector{UInt8}(codeunits(JSON3.write(obj)))
-
-function _ow_find_compiler()::Union{Nothing,String}
-    (Sys.isapple() && isfile("/usr/bin/cc")) && return "/usr/bin/cc"
-    for cand in ("cc", "gcc", "clang")
-        found = Sys.which(cand)
-        found !== nothing && return found
-    end
-    return nothing
-end
 
 function _ow_short_socket(dir::AbstractString, tag::AbstractString)::Tuple{String,Union{Nothing,String}}
     Sys.iswindows() && return ("\\\\.\\pipe\\frdc-ow-$(getpid())-$(tag)-$(time_ns())", nothing)
@@ -53,15 +43,6 @@ function _ow_run_cmd(
         run(pipeline(ignorestatus(cmd); stdin = devnull, stdout = out_buf, stderr = err_buf)) :
         run(pipeline(ignorestatus(cmd); stdin = IOBuffer(stdin_str), stdout = out_buf, stderr = err_buf))
     return (exit_code = Int(proc.exitcode), termsignal = Int(proc.termsignal), stdout = String(take!(out_buf)), stderr = String(take!(err_buf)), elapsed_ms = Float64(time_ns() - t0) / 1.0e6)
-end
-
-function _ow_build_wrapper(repo_root::String, out_dir::String)
-    script = joinpath(repo_root, "tools", "build_thin_wrapper.jl")
-    jl_exe = Base.julia_cmd().exec[1]
-    cmd = `$(jl_exe) --startup-file=no --project=$(repo_root) $(script) --output-dir $(out_dir) --strict`
-    out_buf, err_buf = IOBuffer(), IOBuffer()
-    proc = run(pipeline(ignorestatus(cmd); stdin = devnull, stdout = out_buf, stderr = err_buf))
-    return (exit_code = Int(proc.exitcode), termsignal = Int(proc.termsignal), stdout = String(take!(out_buf)), stderr = String(take!(err_buf)))
 end
 
 function _ow_send_v3!(io::IO, msg_type::UInt8, payload; flags::UInt16 = UInt16(0), stream_id::UInt64 = UInt64(1), deadline_ms::UInt32 = UInt32(0))::Nothing
@@ -399,24 +380,20 @@ end
     end
 
     @testset "3. Live C99 Overwatch Multi-Worker Pool & Fault Recovery" begin
-        compiler = _ow_find_compiler()
-        if compiler === nothing
-            @test compiler === nothing
+        built = fixture_c99_thin_wrapper()
+        if built === nothing
+            @test built === nothing
         else
-            repo_root = _ow_repo_root()
+            if built.exit_code != 0
+                @error "build_thin_wrapper.jl failed" stdout = built.stdout stderr = built.stderr
+            end
+            @test built.termsignal == 0 && built.exit_code == 0
+
+            frdc_exe = built.wrapper
+            pack_path = built.pack
+            @test isfile(frdc_exe) && filesize(frdc_exe) > 0 && isfile(pack_path) && filesize(pack_path) >= 48
+
             mktempdir() do dir
-                stage_dir = joinpath(dir, "stage")
-                build_res = _ow_build_wrapper(repo_root, stage_dir)
-                if build_res.exit_code != 0
-                    @error "build_thin_wrapper.jl failed" stdout = build_res.stdout stderr = build_res.stderr
-                end
-                @test build_res.termsignal == 0 && build_res.exit_code == 0
-
-                exe_ext = Sys.iswindows() ? ".exe" : ""
-                frdc_exe = joinpath(stage_dir, "bin", "frdc" * exe_ext)
-                pack_path = joinpath(stage_dir, "share", "frdc", "cli_cache.bin")
-                @test isfile(frdc_exe) && filesize(frdc_exe) > 0 && isfile(pack_path) && filesize(pack_path) >= 48
-
                 sock_path, extra_dir = _ow_short_socket(dir, "ow")
                 ow_cmd = addenv(
                     Cmd(String[frdc_exe, "__overwatch", "--socket", sock_path, "--workers", "2", "--threads", "2"]),

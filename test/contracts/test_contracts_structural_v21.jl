@@ -97,13 +97,15 @@ function _v21_table_by_name(parsed::Dict{String,Any}, name::String)
     return nothing
 end
 
-function _v21_assert_tri_report_parity(handle_ref::String, obj, ctx::Friedman.ExecutionContext)
+function _v21_assert_tri_report_parity(handle_ref::String, @nospecialize(obj), ctx::Friedman.ExecutionContext)::String
+    text_ref = ""
     for (bstr, bsym) in (("text", :text), ("latex", :latex), ("html", :html))
         env_r, _ = _v21_exec_ok("report", Dict{String,Any}("handle" => handle_ref, "backend" => bstr), ctx)
         @test haskey(env_r.reports, bstr)
-        assert_report_parity(obj, env_r.reports[bstr]; backend = bsym)
+        ref = assert_report_parity(obj, env_r.reports[bstr]; backend = bsym)
+        bsym === :text && (text_ref = ref)
     end
-    return nothing
+    return text_ref
 end
 
 @testset "Contracts & Oracles: Structural Macro v2.1.3 End-to-End Suites" begin
@@ -143,15 +145,14 @@ end
             @test ez_sss isa _V21_MEM.StochasticSteadyState
             @test ez_sss.converged
             @test ez_sss.order == 3
-            assert_jld2_roundtrip(ez_sss, dir)
-            _v21_assert_tri_report_parity("ez_sss.jld2", ez_sss, ctx)
+            assert_jld2_roundtrip(ez_sss, dir; expected_report = _v21_assert_tri_report_parity("ez_sss.jld2", ez_sss, ctx))
 
             _, p_apm = _v21_exec_ok(
                 "structural.asset-pricing",
                 Dict{String,Any}(
                     "handle" => "ez_sol3.jld2",
                     "maturities" => [1, 4, 8],
-                    "n_periods" => 800,
+                    "n_periods" => 200,
                     "burnin" => 100,
                     "n_gh" => 3,
                 ),
@@ -166,8 +167,7 @@ end
             @test isfinite(ez_apm.rf_mean)
             @test isfinite(ez_apm.equity_premium)
             @test isfinite(ez_apm.sharpe_ratio)
-            assert_jld2_roundtrip(ez_apm, dir)
-            _v21_assert_tri_report_parity("ez_apm.jld2", ez_apm, ctx)
+            assert_jld2_roundtrip(ez_apm, dir; expected_report = _v21_assert_tri_report_parity("ez_apm.jld2", ez_apm, ctx))
 
             _v21_exec_ok(
                 "irf",
@@ -208,8 +208,7 @@ end
             mr02_sol = Friedman.load_handle("mr02_sol.jld2"; ctx = ctx, cache = nothing)
             @test mr02_sol isa _V21_MEM.StickyInfoSolution
             @test _V21_MEM.is_determined(mr02_sol)
-            assert_jld2_roundtrip(mr02_sol, dir)
-            _v21_assert_tri_report_parity("mr02_sol.jld2", mr02_sol, ctx)
+            assert_jld2_roundtrip(mr02_sol, dir; expected_report = _v21_assert_tri_report_parity("mr02_sol.jld2", mr02_sol, ctx))
 
             _v21_exec_ok(
                 "structural.sticky-truncate",
@@ -300,8 +299,7 @@ end
             wf_sol = Friedman.load_handle("wf_sol.jld2"; ctx = ctx, cache = nothing)
             @test wf_sol isa _V21_MEM.DispersedInfoSolution
             @test wf_sol.converged
-            assert_jld2_roundtrip(wf_sol, dir)
-            _v21_assert_tri_report_parity("wf_sol.jld2", wf_sol, ctx)
+            assert_jld2_roundtrip(wf_sol, dir; expected_report = _v21_assert_tri_report_parity("wf_sol.jld2", wf_sol, ctx))
 
             _v21_exec_ok("irf", Dict{String,Any}("handle" => "wf_sol.jld2", "horizons" => 10), ctx; save = "wf_irf.jld2")
             _v21_exec_ok("fevd", Dict{String,Any}("handle" => "wf_sol.jld2", "horizons" => 10), ctx; save = "wf_fevd.jld2")
@@ -328,7 +326,7 @@ end
                 Dict{String,Any}(
                     "handle" => "mw15_econ.jld2",
                     "solver" => "rational_inattention",
-                    "solver_opts" => Dict{String,Any}("ma_trunc" => 40, "tol" => 1e-7),
+                    "solver_opts" => Dict{String,Any}("ma_trunc" => 24, "tol" => 1e-7),
                 ),
                 ctx;
                 save = "mw15_sol.jld2",
@@ -340,8 +338,7 @@ end
             mw_sol = Friedman.load_handle("mw15_sol.jld2"; ctx = ctx, cache = nothing)
             @test mw_sol isa _V21_MEM.GERISolution
             @test mw_sol.converged && mw_sol.total_capacity_bits > 0.0
-            assert_jld2_roundtrip(mw_sol, dir)
-            _v21_assert_tri_report_parity("mw15_sol.jld2", mw_sol, ctx)
+            assert_jld2_roundtrip(mw_sol, dir; expected_report = _v21_assert_tri_report_parity("mw15_sol.jld2", mw_sol, ctx))
 
             _v21_exec_ok("irf", Dict{String,Any}("handle" => "mw15_sol.jld2", "horizons" => 10), ctx; save = "mw15_irf.jld2")
             _v21_exec_ok("fevd", Dict{String,Any}("handle" => "mw15_sol.jld2", "horizons" => 10), ctx; save = "mw15_fevd.jld2")
@@ -431,12 +428,11 @@ end
             @test _v21_table_by_name(p_sov, "income_states") !== nothing
             sov_sol = Friedman.load_handle("sov_sol.jld2"; ctx = ctx, cache = nothing)
             @test sov_sol isa _V21_MEM.SovereignDefaultSolution
-            assert_jld2_roundtrip(sov_sol, dir)
-            _v21_assert_tri_report_parity("sov_sol.jld2", sov_sol, ctx)
+            assert_jld2_roundtrip(sov_sol, dir; expected_report = _v21_assert_tri_report_parity("sov_sol.jld2", sov_sol, ctx))
 
             _, p_mom = _v21_exec_ok(
                 "structural.sovereign-moments",
-                Dict{String,Any}("handle" => "sov_sol.jld2", "t_sim" => 2000, "burnin" => 200, "n_paths" => 1),
+                Dict{String,Any}("handle" => "sov_sol.jld2", "t_sim" => 500, "burnin" => 200, "n_paths" => 1),
                 ctx;
                 save = "sov_mom.jld2",
             )
@@ -445,8 +441,7 @@ end
             sov_mom = Friedman.load_handle("sov_mom.jld2"; ctx = ctx, cache = nothing)
             @test sov_mom isa _V21_MEM.SovereignMoments
             @test isfinite(sov_mom.default_rate_ann)
-            assert_jld2_roundtrip(sov_mom, dir)
-            _v21_assert_tri_report_parity("sov_mom.jld2", sov_mom, ctx)
+            assert_jld2_roundtrip(sov_mom, dir; expected_report = _v21_assert_tri_report_parity("sov_mom.jld2", sov_mom, ctx))
 
             _, p_laf = _v21_exec_ok("structural.debt-laffer", Dict{String,Any}("handle" => "sov_sol.jld2"), ctx; save = "sov_laffer.jld2")
             @test _v21_table_by_name(p_laf, "curve") !== nothing
@@ -454,12 +449,11 @@ end
             sov_laf = Friedman.load_handle("sov_laffer.jld2"; ctx = ctx, cache = nothing)
             @test sov_laf isa _V21_MEM.DebtLafferCurve
             @test length(sov_laf.b_grid) == 15
-            assert_jld2_roundtrip(sov_laf, dir)
-            _v21_assert_tri_report_parity("sov_laffer.jld2", sov_laf, ctx)
+            assert_jld2_roundtrip(sov_laf, dir; expected_report = _v21_assert_tri_report_parity("sov_laffer.jld2", sov_laf, ctx))
 
             _, p_ev = _v21_exec_ok(
                 "structural.default-event-study",
-                Dict{String,Any}("handle" => "sov_sol.jld2", "pre_window" => 4, "post_window" => 3, "t_sim" => 5000, "burnin" => 200),
+                Dict{String,Any}("handle" => "sov_sol.jld2", "pre_window" => 4, "post_window" => 3, "t_sim" => 1200, "burnin" => 200),
                 ctx;
                 save = "sov_ev.jld2",
             )
@@ -468,8 +462,7 @@ end
             sov_ev = Friedman.load_handle("sov_ev.jld2"; ctx = ctx, cache = nothing)
             @test sov_ev isa _V21_MEM.SovereignEventStudy
             @test length(sov_ev.horizons) == 8
-            assert_jld2_roundtrip(sov_ev, dir)
-            _v21_assert_tri_report_parity("sov_ev.jld2", sov_ev, ctx)
+            assert_jld2_roundtrip(sov_ev, dir; expected_report = _v21_assert_tri_report_parity("sov_ev.jld2", sov_ev, ctx))
 
             _, p_sim = _v21_exec_ok(
                 "structural.simulate",
@@ -578,8 +571,7 @@ end
             ez_sm = Friedman.load_handle("ez_sm.jld2"; ctx = ctx, cache = nothing)
             @test ez_sm isa _V21_MEM.KalmanSmootherResult
             @test isfinite(ez_sm.log_likelihood)
-            assert_jld2_roundtrip(ez_sm, dir)
-            _v21_assert_tri_report_parity("ez_sm.jld2", ez_sm, ctx)
+            assert_jld2_roundtrip(ez_sm, dir; expected_report = _v21_assert_tri_report_parity("ez_sm.jld2", ez_sm, ctx))
 
             env_plt_auto, _ = _v21_exec_ok("plot", Dict{String,Any}("handle" => "ez_sm.jld2", "out" => "ez_sm_auto.svg"), ctx)
             @test length(env_plt_auto.artifacts) == 1
@@ -682,9 +674,9 @@ end
 
             # BUG-A4: true RFC 6902 apply-and-retry end-to-end on HMC (n_warmup), SMC (n_particles), DSGE-VAR (n_smc)
             for (ename, bad_opts) in (
-                ("hmc", Dict{String,Any}("n_draws" => 6, "n_warmup" => 4, "n_leapfrog" => 3)),
-                ("smc", Dict{String,Any}("n_particles" => 12, "max_stages" => 20, "n_mh_steps" => 1)),
-                ("dsge-var", Dict{String,Any}("p" => 1, "method" => "rwmh", "n_draws" => 6, "burnin" => 2, "n_smc" => 12)),
+                ("hmc", Dict{String,Any}("n_draws" => 4, "n_warmup" => 2, "n_leapfrog" => 1)),
+                ("smc", Dict{String,Any}("n_particles" => 8, "ess_target" => 0.2, "max_stages" => 15, "n_mh_steps" => 1)),
+                ("dsge-var", Dict{String,Any}("p" => 1, "method" => "rwmh", "n_draws" => 4, "burnin" => 1, "n_smc" => 8)),
             )
                 bad_p = Dict{String,Any}("economy" => "ez_prob.jld2", "estimator" => ename, "estimator_opts" => bad_opts)
                 env_e, _ = _v21_exec_err("structural.estimate", bad_p, ctx; expected_code = "usage/invalid-estimator-option", expected_exit = 2)

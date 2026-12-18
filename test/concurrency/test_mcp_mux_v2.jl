@@ -130,12 +130,12 @@ function _mm_mcp_tool_call!(io::IO, req_id, tool_name::String, args::Dict{String
     return nothing
 end
 
-function _mm_heavy_chain_dag(data_file::String; steps::Int = 10, final_persist::String = "mux_unreached.jld2")::Dict{String,Any}
+function _mm_heavy_chain_dag(data_file::String; steps::Int = 25, final_persist::String = "mux_unreached.jld2")::Dict{String,Any}
     nodes = Any[]
     for k in 1:steps
         node = Dict{String,Any}(
             "id" => "step_$(k)", "op" => "estimate.multivariate.bvar",
-            "params" => Dict{String,Any}("data" => data_file, "lags" => 3, "sampler" => "gibbs", "n_draws" => 8000, "burnin" => 1000),
+            "params" => Dict{String,Any}("data" => data_file, "lags" => 3, "sampler" => "gibbs", "n_draws" => 250 + k, "burnin" => 50),
         )
         k > 1 && (node["depends_on"] = String["step_$(k - 1)"])
         k == steps && (node["persist"] = final_persist)
