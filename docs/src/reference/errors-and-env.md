@@ -1,6 +1,6 @@
 # [Error Codes & Environment Variables](@id frdc_ref_errors_env)
 
-Auto-generated from live `Friedman` v2.0.1 (`src/` + `packaging/` + scripts via `docs/generate_reference.jl`). Enumerates all **164** canonical error codes across **6** exit-code namespaces (`0..6`, `130`) and all **32** `FRDC_*` environment variables.
+Auto-generated from live `Friedman` v2.0.2 (`src/` + `packaging/` + scripts via `docs/generate_reference.jl`). Enumerates all **164** canonical error codes across **6** exit-code namespaces (`0..6`, `130`) and all **33** `FRDC_*` environment variables.
 
 ## Deterministic Exit Code Classes
 
@@ -43,7 +43,7 @@ Every error envelope carries `error.code`, `error.exit_code`, `error.retryable`,
 
 `env/agent-quota-exceeded`, `env/broker-restarted`, `env/budget-exceeded`, `env/cancelled`, `env/daemon-disconnected`, `env/daemon-empty-response`, `env/daemon-eof`, `env/daemon-stopping`, `env/daemon-unavailable`, `env/distributed-unsupported`, `env/engine-unavailable`, `env/ipc-bad-magic`, `env/ipc-bad-version`, `env/ipc-payload-too-large`, `env/ipc-truncated`, `env/job-failed`, `env/job-not-ready`, `env/memory-pressure`, `env/missing-optional-dep`, `env/oom-killed`, `env/overwatch-required`, `env/queue-full`, `env/worker-connect-failed`, `env/worker-crashed`, `env/worker-draining`, `env/worker-no-pipe`
 
-## Environment Variables (32 `FRDC_*` Variables)
+## Environment Variables (33 `FRDC_*` Variables)
 
 | Variable | Scope | Default | Description |
 | :--- | :--- | :--- | :--- |
@@ -71,11 +71,12 @@ Every error envelope carries `error.code`, `error.exit_code`, `error.retryable`,
 | `FRDC_OVERWATCH` | Runtime | `1` | Set 0/false to fall back from Overwatch pool to single-process daemon |
 | `FRDC_OVERWATCH_DEBUG` | Overwatch | `0` | Set 1 to emit verbose Overwatch broker diagnostics to stderr (Linux/macOS) |
 | `FRDC_OVERWATCH_MANAGED` | Internal | `broker-set` | Set to 1 by Overwatch on workers so frdc_driver.c defers thread/heap tuning |
+| `FRDC_PRECOMPILE_WORKLOAD` | Build | `1` | Set 0/false to skip Friedman pkgimage precompile workload during Pkg.precompile() |
 | `FRDC_PROFILE` | Overwatch | `auto` | Force hardware sizing profile: tiny, small, medium, or large |
 | `FRDC_SOCKET` | Runtime | `OS runtime dir` | Override Unix socket or Windows Named Pipe endpoint for Overwatch/daemon IPC |
 | `FRDC_STATE_DIR` | Overwatch | `OS state dir` | Override directory for Overwatch async job NDJSON WAL and result JSONs |
 | `FRDC_THREADS` | Runtime | `auto (<=4/8)` | Override default Julia threads per worker (Overwatch and standalone driver) |
-| `FRDC_VERSION` | Install | `latest release` | Pin release version downloaded by Windows install.ps1 (e.g. 2.0.1) |
+| `FRDC_VERSION` | Install | `latest release` | Pin release version downloaded by Windows install.ps1 (e.g. 2.0.2) |
 | `FRDC_WORKERS` | Overwatch | `auto (1..16)` | Fixed Overwatch worker count override (clamped to 1..16) |
 | `FRDC_WORKER_MEM_BUDGET_MB` | Overwatch | `auto-derived` | Per-worker RAM budget in MiB governing guardrails and distributed burst gate |
 | `FRDC_WORKER_PIPE` | Internal | `broker-set` | Internal IPC pipe/socket path passed from Overwatch to frdc __worker |

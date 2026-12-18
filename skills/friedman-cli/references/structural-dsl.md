@@ -10,7 +10,7 @@ Reference for the `structural` pillar (`34` operations, `48` presets/blocks = `3
 | Expectations | `E_expect(...)` **or** Unicode `𝔼[...]` (`E_expect` rewrite is **JSON-only**) | Unicode `𝔼[...]` **only** (`E_expect` fails with `usage/dsl-sandbox-denied`) |
 | Presets & Blocks | `"kind": "preset"` or `"economy"` / `"blocks"` JSON specs | `Presets.<name>(...)` for 40 `MEM.Presets` exports; **bare** top-level calls for 8 SAM blocks |
 | Info structures | `full`, `shannon`, `sticky`, `cognitive`, `noisy` (`build_info_structure`) | `FullInformation`, `Shannon`, `StickyInformation`, `CognitiveDiscounting`, `NoisyChannel(...; signal=...)` |
-| Priors & Obs | `build_observation_from_json`, `build_priors_from_json` (marginals + `MvNormal` `JointPrior`); `--priors`/`--observe` accept handle paths, JSON strings, or inline JSON objects (`:handle_or_json`) | `@observe`, `@priors`, `NormalMS`/`BetaMS`/`GammaMS`/`InvGamma1MS`/`InvGamma2MS`/`UniformMS`, `JointPrior` |
+| Priors, Obs & Moments | `build_observation_from_json`, `build_priors_from_json` (marginals + `MvNormal` `JointPrior`); `--priors`/`--observe`/`--moments`/`--moments-vcov` accept handle paths, JSON strings, or inline JSON objects (`:handle_or_json`) | `@observe`, `@priors`, `NormalMS`/`BetaMS`/`GammaMS`/`InvGamma1MS`/`InvGamma2MS`/`UniformMS`, `JointPrior` |
 
 ### 9 Preset Model Families (33 Models) & 15 Reusable Blocks
 Discover exact kwargs via `frdc structural preset --list` (all 48 entries use **ASCII** kwargs) and inspect live parameters across all block-based presets and Mode A/B economies via `frdc handle show --handle econ.jld2 --view parameters`:
@@ -47,8 +47,9 @@ Executes via a 3-stage capability-bound AST interpreter with zero `Core.eval` an
   - `smc`: use **`n_smc`** (never `n_particles`).
   - `smc2`: uses both **`n_smc`** and **`n_particles`**.
   - `dsge-var`: uses **`n_particles`** (never `n_smc`).
-  - `irf-matching` / `smm` / `analytical-gmm`: valid `weighting` values are `identity`, `diagonal`, `two_step`, `optimal`, `efficient`.
+  - `irf-matching` / `smm` / `analytical-gmm`: valid `weighting` values are `identity`, `diagonal`, `two_step`, `optimal`, `efficient`; pass empirical target moments and optional covariance via `--moments` and `--moments-vcov` (IRF/Array `.jld2` handle, CSV/TSV matrix, or 1D/2D/3D JSON array; preserved across `--resume-from`).
 - **4 nonlinear DSGE filters (`structural.likelihood --method` / `structural.estimate --filter`)**: `inversion`, `qkf`, `ckf`, `tpf` (**`tpf` requires `--measurement-error`**); `structural.smoother` is the linear Durbin–Koopman RTS Kalman smoother.
+- **OccBin piecewise-linear dynamics (`structural.occbin`)**: Defaults to `--no-anticipated` (`anticipated = false`, Guerrieri–Iacoviello 2015 sequential unanticipated multi-shock path; pass `--anticipated` for perfect foresight), supports `--curb-retrench`, and accepts parameter-symbol RHS bounds (e.g. `i[t] >= i_min`).
 
 ## 4. `--problem-only`, `--scout`, Checkpoints & Parallel Execution
 

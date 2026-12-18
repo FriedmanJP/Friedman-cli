@@ -52,7 +52,7 @@ frdc estimate timeseries garch --data garch_data.jld2 --save garch.jld2         
 
 ## 5. Multivariate VAR, Shadowed-Flag IRF, Forecast & Local Projections (`multivariate`)
 
-Note leading global `--horizons 0,1,4,8,12` before `irf` (output slice) versus trailing `--horizons 20` (VAR `irf` computes `H` horizons indexed `0..H-1`, so `--horizons 20` covers `0..19` including horizon `12`). Drop sample-boundary `NaN` rows from `:mp_shocks` before Local Projections ([MEMs multivariate API](https://api.friedman.jp/MacroEconometricModels.jl/stable/api/multivariate/)):
+Note leading global `--horizons 0,1,4,8,12` before `irf` (output slice) versus trailing `--horizons 20` (VAR `irf` computes `H` horizons indexed `0..H-1`, so `--horizons 20` covers `0..19` including horizon `12`; Bayesian posterior `irf`/`fevd`/`hd` also accept `--n-draws` posterior subsampling, and `hd` supports `BayesianSetIdentifiedSVAR`). Drop sample-boundary `NaN` rows from `:mp_shocks` before Local Projections ([MEMs multivariate API](https://api.friedman.jp/MacroEconometricModels.jl/stable/api/multivariate/)):
 
 ```bash
 frdc --horizons 0,1,4,8,12 irf --handle ws.jld2#var2 --horizons 20 --method cholesky --save ws.jld2#irf            # frdc-op-smoke
@@ -73,17 +73,17 @@ frdc estimate regression did --data :mpdta --outcome lemp --treatment first_trea
 
 ## 7. Unit Root, Cointegration & Panel Diagnostics (`teststat`)
 
-Run ADF unit-root, Johansen rank, and second-generation Pesaran CIPS panel tests ([MEMs teststat API](https://api.friedman.jp/MacroEconometricModels.jl/stable/api/teststat/)):
+Run ADF unit-root, Johansen rank (`--cv-source mackinnon` MacKinnon–Haug–Michelis 1999 default or `osterwald_lenum`; `test.dfgls`/`test.ng-perron`/`test.ers` default to `--lags maic`), and second-generation Pesaran CIPS panel tests ([MEMs teststat API](https://api.friedman.jp/MacroEconometricModels.jl/stable/api/teststat/)):
 
 ```bash
 frdc test adf --data :denmark --col LRM --trend constant                                                           # frdc-op-smoke
-frdc test johansen --data :denmark --cols LRM,LRY,IBO,IDE --lags 2                                                 # frdc-op-smoke
+frdc test johansen --data :denmark --cols LRM,LRY,IBO,IDE --lags 2 --cv-source mackinnon                           # frdc-op-smoke
 frdc test pesaran-cips --data :pwt --col rgdpe --lags auto                                                         # frdc-op-smoke
 ```
 
 ## 8. Input-Output Multipliers & Baqaee–Farhi Production Networks (`io`)
 
-`io.leontief` returns a non-serializable `LeontiefModel` (omit `--save`; persist parent `IOData` or calibrate `ProductionNetwork` via `io.bf.network`). See [MEMs io API](https://api.friedman.jp/MacroEconometricModels.jl/stable/api/io/):
+`io.leontief` returns a non-serializable `LeontiefModel` (enforces Hawkins–Simon productivity via `--check-productive` by default; omit `--save` and persist parent `IOData` or calibrate `ProductionNetwork` via `io.bf.network`). See [MEMs io API](https://api.friedman.jp/MacroEconometricModels.jl/stable/api/io/):
 
 ```bash
 frdc io leontief --handle :wiot                                                                                    # frdc-op-smoke
