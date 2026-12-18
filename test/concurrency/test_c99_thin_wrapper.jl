@@ -12,19 +12,12 @@ using JSON3
 using MacroEconometricModels
 using Friedman
 
-function _c99_repo_root()::String
-    return normpath(joinpath(@__DIR__, "..", ".."))
+module _C99FastpathPack
+    include(normpath(joinpath(@__DIR__, "..", "..", "tools", "gen_fastpath_pack.jl")))
 end
 
-function _c99_find_compiler()::Union{Nothing,String}
-    if Sys.isapple() && isfile("/usr/bin/cc")
-        return "/usr/bin/cc"
-    end
-    for cand in ("cc", "gcc", "clang")
-        found = Sys.which(cand)
-        found !== nothing && return found
-    end
-    return nothing
+function _c99_repo_root()::String
+    return normpath(joinpath(@__DIR__, "..", ".."))
 end
 
 function _c99_rd_u32_le(buf::Vector{UInt8}, offset::Int)::UInt32
@@ -77,42 +70,6 @@ function _c99_generate_pack(
     out_buf = IOBuffer()
     err_buf = IOBuffer()
     proc = run(pipeline(ignorestatus(jl_cmd); stdin = devnull, stdout = out_buf, stderr = err_buf))
-    return (
-        exit_code = Int(proc.exitcode),
-        termsignal = Int(proc.termsignal),
-        stdout = String(take!(out_buf)),
-        stderr = String(take!(err_buf)),
-    )
-end
-
-function _c99_compile_wrapper(
-    compiler::String,
-    repo_root::String,
-    exe_path::String,
-)
-    wrapper_dir = joinpath(repo_root, "packaging", "thin_wrapper")
-    sys_src = Sys.iswindows() ? "sys_win32.c" : (Sys.isapple() ? "sys_macos.c" : "sys_linux.c")
-    sources = String[
-        joinpath(wrapper_dir, "frdc_thin.c"),
-        joinpath(wrapper_dir, "daemon_client.c"),
-        joinpath(wrapper_dir, "mcp_proxy.c"),
-        joinpath(wrapper_dir, "overwatch_core.c"),
-        joinpath(wrapper_dir, "overwatch_jobs.c"),
-        joinpath(wrapper_dir, sys_src),
-        joinpath(wrapper_dir, "yyjson.c"),
-    ]
-    flags = String["-std=c99", "-O2", "-Wall", "-Wextra", "-Werror", "-I$(wrapper_dir)"]
-    link_libs = String[]
-    if Sys.iswindows()
-        push!(flags, "-municode")
-        push!(link_libs, "-ladvapi32")
-    else
-        push!(link_libs, "-lm")
-    end
-    cmd = `$compiler $flags $sources -o $exe_path $link_libs`
-    out_buf = IOBuffer()
-    err_buf = IOBuffer()
-    proc = run(pipeline(ignorestatus(cmd); stdin = devnull, stdout = out_buf, stderr = err_buf))
     return (
         exit_code = Int(proc.exitcode),
         termsignal = Int(proc.termsignal),
@@ -180,30 +137,28 @@ end
     fixed_stamp = UInt64(1700000000) + (rand(rng_seed, UInt64) & UInt64(0x0000ffff))
 
     mktempdir() do dir
-        bin_dir = joinpath(dir, "bin")
-        share_dir = joinpath(dir, "share", "frdc")
-        mkpath(bin_dir)
-        mkpath(share_dir)
-
-        pack_path_a = joinpath(share_dir, "cli_cache.bin")
-        pack_path_b = joinpath(dir, "cli_cache_repeat.bin")
+        pack_path_a = joinpath(dir, "cli_cache_a.bin")
+        pack_path_b = joinpath(dir, "cli_cache_b.bin")
+        pack_path_cli = joinpath(dir, "cli_cache_cli.bin")
 
         @testset "1. FRDCACHE v3 pack generation & 100% byte-for-byte determinism" begin
-            gen_a = _c99_generate_pack(repo_root, pack_path_a, fixed_stamp)
-            @test gen_a.termsignal == 0
-            @test gen_a.exit_code == 0
-            @test isfile(pack_path_a)
-
-            gen_b = _c99_generate_pack(repo_root, pack_path_b, fixed_stamp)
-            @test gen_b.termsignal == 0
-            @test gen_b.exit_code == 0
-            @test isfile(pack_path_b)
+            stats_a = _C99FastpathPack.generate_fastpath_pack(pack_path_a; source_stamp = fixed_stamp)
+            stats_b = _C99FastpathPack.generate_fastpath_pack(pack_path_b; source_stamp = fixed_stamp)
+            @test isfile(pack_path_a) && isfile(pack_path_b)
+            @test stats_a.crc32 == stats_b.crc32 && stats_a.total_bytes == stats_b.total_bytes
 
             bytes_a = read(pack_path_a)
             bytes_b = read(pack_path_b)
             @test length(bytes_a) >= 48
             @test bytes_a == bytes_b
             @test SHA.sha256(bytes_a) == SHA.sha256(bytes_b)
+
+            # Single subprocess CLI smoke verifying CLI entrypoint produces identical bytes
+            gen_cli = _c99_generate_pack(repo_root, pack_path_cli, fixed_stamp)
+            @test gen_cli.termsignal == 0
+            @test gen_cli.exit_code == 0
+            @test isfile(pack_path_cli)
+            @test read(pack_path_cli) == bytes_a
 
             # Verify exact 48-byte little-endian FRDCACHE v3 binary header
             @test String(bytes_a[1:8]) == "FRDCACHE"
@@ -224,28 +179,28 @@ end
             @test reserved == UInt32(0)
         end
 
-        compiler = _c99_find_compiler()
-        if compiler === nothing
+        built = fixture_c99_thin_wrapper()
+        if built === nothing
             @testset "2. C99 thin-wrapper compilation skipped (no C compiler on PATH)" begin
-                @test compiler === nothing
+                @test built === nothing
             end
         else
-            exe_ext = Sys.iswindows() ? ".exe" : ""
-            frdc_exe = joinpath(bin_dir, "frdc" * exe_ext)
+            frdc_exe = built.wrapper
             base_env = Pair{String,String}[
                 "FRDC_NO_AUTOSTART" => "1",
                 "FRDC_DAEMON" => "0",
             ]
 
             @testset "2. Strict C99 compilation (-std=c99 -O2 -Wall -Wextra -Werror)" begin
-                comp = _c99_compile_wrapper(compiler, repo_root, frdc_exe)
-                if comp.exit_code != 0
-                    @error "C99 thin-wrapper compilation failed" compiler stderr = comp.stderr stdout = comp.stdout
+                if built.exit_code != 0
+                    @error "C99 thin-wrapper compilation failed" compiler = built.compiler stderr = built.stderr stdout = built.stdout
                 end
-                @test comp.termsignal == 0
-                @test comp.exit_code == 0
+                @test built.termsignal == 0
+                @test built.exit_code == 0
                 @test isfile(frdc_exe)
                 @test filesize(frdc_exe) > 0
+                @test isfile(built.pack)
+                @test filesize(built.pack) >= 48
             end
 
             @testset "3. Native C99 fast paths (zero Julia boot): --version, --help, -v, and progressive schema" begin

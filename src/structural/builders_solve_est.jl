@@ -215,7 +215,7 @@ end
 """
     build_solver(name::AbstractString, opts::AbstractDict=Dict{String,Any}()) -> MEM.AbstractSolver
 
-Construct one of the 16 exported `MacroEconometricModels` v2.1.3 structural
+Construct one of the 16 exported `MacroEconometricModels` v2.1.4 structural
 solvers with strict option validation.
 """
 function build_solver(name::AbstractString, opts::AbstractDict = Dict{String,Any}())::MEM.AbstractSolver
@@ -298,7 +298,7 @@ end
 """
     build_estimator(name::AbstractString, opts::AbstractDict=Dict{String,Any}()) -> MEM.AbstractEstimator
 
-Construct one of the 10 exported `MacroEconometricModels` v2.1.3 structural
+Construct one of the 10 exported `MacroEconometricModels` v2.1.4 structural
 estimators, honoring `HMC` / `NUTS` (`burnin`), `SMC` (`n_smc`), `SMC2`
 (`n_smc`, `n_particles`), and `DSGEVAR` (`n_particles`).
 """
@@ -349,7 +349,7 @@ end
 """
     build_nonlinear_filter(name::AbstractString, opts::AbstractDict=Dict{String,Any}())
 
-Construct one of the 4 exported `MacroEconometricModels` v2.1.3 nonlinear DSGE
+Construct one of the 4 exported `MacroEconometricModels` v2.1.4 nonlinear DSGE
 likelihood filters (`InversionFilter`, `QuadraticKalmanFilter`,
 `CubicKalmanFilter`, `TemperedParticleFilter`) with strict option validation.
 """
@@ -373,4 +373,70 @@ function build_nonlinear_filter(name::AbstractString, opts::AbstractDict = Dict{
         ex isa FrdcError && rethrow()
         throw(map_exception(ex; op = "structural.filter"))
     end
+end
+
+const _OCCBIN_PARAM_BOUND_RE = r"^([-+]?)([A-Za-z_][A-Za-z0-9_]*)$"
+
+function _parse_occbin_bound_rhs(raw)
+    (raw isa Real && !(raw isa Bool) && isfinite(Float64(raw))) && return Float64(raw)
+    if raw isa AbstractString
+        s = strip(String(raw)); low = lowercase(s)
+        if !(low in ("inf", "+inf", "-inf", "nan", "+nan", "-nan"))
+            num = tryparse(Float64, s)
+            num !== nothing && isfinite(num) && return num
+            m = match(_OCCBIN_PARAM_BOUND_RE, s)
+            m !== nothing && return (m.captures[1] == "-" ? Expr(:call, :-, Symbol(m.captures[2])) : Symbol(m.captures[2]))
+        end
+    end
+    throw(FrdcError("usage/invalid-type", "Constraint bound '$(raw)' must be a finite number or parameter name.";
+        exit_code = 2, retryable = true, field = "constraint", got = string(raw)))
+end
+
+function _se_json_num_array(arr, field::String; matrix_only::Bool = false)
+    if !(arr isa AbstractVector) || isempty(arr)
+        throw(FrdcError("usage/invalid-type", "Parameter '--$(replace(field, "_" => "-"))' must be a non-empty numeric array.";
+            exit_code = 2, retryable = true, field = field))
+    end
+    if arr[1] isa AbstractVector
+        if arr[1][1] isa AbstractVector
+            matrix_only && throw(FrdcError("usage/invalid-type", "Parameter '--$(replace(field, "_" => "-"))' must be a 2D numeric matrix.";
+                exit_code = 2, retryable = true, field = field))
+            return Float64[Float64(arr[i][j][k]) for i in 1:length(arr), j in 1:length(arr[1]), k in 1:length(arr[1][1])]
+        end
+        return Float64[Float64(arr[i][j]) for i in 1:length(arr), j in 1:length(arr[1])]
+    end
+    matrix_only && throw(FrdcError("usage/invalid-type", "Parameter '--$(replace(field, "_" => "-"))' must be a 2D numeric matrix.";
+        exit_code = 2, retryable = true, field = field))
+    return Float64[Float64(x) for x in arr]
+end
+
+function _resolve_estimation_moments(ref, ctx::ExecutionContext; matrix_only::Bool = false, field::String = "moments")
+    ref === nothing && return nothing
+    ref isa AbstractDict && return _se_json_num_array(get(ref, "values", get(ref, "matrix", nothing)), field; matrix_only = matrix_only)
+    s = strip(String(ref))
+    isempty(s) && return nothing
+    if startswith(s, "[") || startswith(s, "{")
+        parsed = try
+            _materialize_json(JSON3.read(s))
+        catch ex
+            throw(FrdcError("usage/invalid-json", "Invalid JSON for '--$(replace(field, "_" => "-"))': $(sprint(showerror, ex))";
+                exit_code = 2, retryable = true, field = field))
+        end
+        return _se_json_num_array(parsed isa AbstractDict ? get(parsed, "values", get(parsed, "matrix", nothing)) : parsed, field; matrix_only = matrix_only)
+    elseif matrix_only && any(ext -> endswith(lowercase(s), ext), (".csv", ".tsv", ".json"))
+        return load_matrix_input(s; ctx = ctx)[1]
+    end
+    obj = load_handle(s; ctx = ctx)
+    if matrix_only
+        obj isa AbstractMatrix{<:Real} && return Matrix{Float64}(obj)
+        obj isa MEM.TimeSeriesData && return Matrix{Float64}(obj.data)
+        throw(FrdcError("spec/wrong-handle-type", "Handle '--moments-vcov' must be a numeric Matrix, got $(nameof(typeof(obj))).";
+            exit_code = 4, retryable = false, field = field))
+    end
+    (obj isa MEM.ImpulseResponse || obj isa MEM.LPImpulseResponse || obj isa MEM.BayesianImpulseResponse) && return obj
+    obj isa AbstractArray{<:Real} && return Float64.(obj)
+    obj isa MEM.TimeSeriesData && return Matrix{Float64}(obj.data)
+    throw(FrdcError("spec/wrong-handle-type",
+        "Handle '--moments' must be an ImpulseResponse, LPImpulseResponse, BayesianImpulseResponse, or numeric Array, got $(nameof(typeof(obj))).";
+        exit_code = 4, retryable = false, field = field))
 end

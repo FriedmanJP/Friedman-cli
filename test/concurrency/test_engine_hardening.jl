@@ -50,9 +50,9 @@ end
 
 function _eh_chain_dag(
     data_file::String;
-    steps::Int = 10,
-    n_draws::Int = 8000,
-    burnin::Int = 1000,
+    steps::Int = 25,
+    n_draws::Int = 250,
+    burnin::Int = 50,
     final_persist::Union{Nothing,String} = nothing,
 )::Dict{String,Any}
     nodes = Any[]

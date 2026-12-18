@@ -134,10 +134,11 @@ function _tu_vec_params()::Vector{ParamSpec}
     ]
 end
 
-function _tu_make_adf_like(fn::Function; has_trim::Bool = false, has_outlier::Bool = false, has_breaks::Bool = false, has_fmax::Bool = false, want_dates::Bool = false)
+function _tu_make_adf_like(fn::Function; has_trim::Bool = false, has_outlier::Bool = false, has_breaks::Bool = false, has_fmax::Bool = false, want_dates::Bool = false, allow_maic::Bool = false)
+    lag_syms = allow_maic ? (:maic, :aic, :bic, :hqic) : (:aic, :bic, :hqic)
     return function (params::Dict{Symbol,Any}, ctx::ExecutionContext)
         y, dts, warns = _tu_load_vec_dates(params, ctx; want_dates = want_dates)
-        kw = Pair{Symbol,Any}[:trend => params[:trend], :lags => _tu_parse_int_or_sym(params[:lags], (:aic, :bic, :hqic), "lags")]
+        kw = Pair{Symbol,Any}[:trend => params[:trend], :lags => _tu_parse_int_or_sym(params[:lags], lag_syms, "lags")]
         params[:max_lags] !== nothing && push!(kw, :max_lags => params[:max_lags])
         has_trim && push!(kw, :trim => params[:trim])
         has_outlier && push!(kw, :outlier => params[:outlier])
@@ -152,13 +153,6 @@ function _tu_make_bw_unitroot(fn::Function)
     return function (params::Dict{Symbol,Any}, ctx::ExecutionContext)
         y, _, warns = _tu_load_vec_dates(params, ctx)
         return _tu_wrap_result(fn(y; trend = params[:trend], bandwidth = _tu_parse_int_or_sym(params[:bandwidth], (:auto,), "bandwidth")), warns)
-    end
-end
-
-function _tu_make_trend_only(fn::Function)
-    return function (params::Dict{Symbol,Any}, ctx::ExecutionContext)
-        y, _, warns = _tu_load_vec_dates(params, ctx)
-        return _tu_wrap_result(fn(y; trend = params[:trend]), warns)
     end
 end
 
@@ -213,7 +207,7 @@ _handle_stationarity_summary(params::Dict{Symbol,Any}, ctx::ExecutionContext) =
 
 function _handle_johansen(params::Dict{Symbol,Any}, ctx::ExecutionContext)
     mat, _ = load_matrix_input(params[:data]; ctx = ctx, cols = params[:cols])
-    return MEM.test_johansen(mat, params[:lags]; trend = params[:trend], alpha = params[:alpha])
+    return MEM.test_johansen(mat, params[:lags]; trend = params[:trend], alpha = params[:alpha], cv_source = params[:cv_source])
 end
 
 function _handle_engle_granger(params::Dict{Symbol,Any}, ctx::ExecutionContext)
@@ -317,18 +311,22 @@ function register_teststat_unitroot_coint_ops!()::Nothing
         _tu_p(:outlier, :symbol; def = :io, ch = ["io", "ao"], desc = "Innovational (io) or additive (ao) outlier break.", ukw = :outlier),
     ]), "Zivot-Andrews endogenous one-break unit-root test.", ["test", "unit-root", "za", "breaks"]; extra_ukw = [:dates])
 
-    _tu_reg!("test.ng-perron", :test_ng_perron, _tu_make_trend_only(MEM.test_ng_perron), vcat(_tu_vec_params(), ParamSpec[
+    _tu_reg!("test.ng-perron", :test_ng_perron, _tu_make_adf_like(MEM.test_ng_perron; allow_maic = true), vcat(_tu_vec_params(), ParamSpec[
         _tu_p(:trend, :symbol; def = :constant, ch = ["constant", "trend"], desc = "GLS detrending specification.", ukw = :trend),
+        _tu_p(:lags, :string; def = "maic", desc = "Lag length (integer or 'maic', 'aic', 'bic', 'hqic').", ukw = :lags),
+        _tu_p(:max_lags, :int; desc = "Maximum lags for information-criterion selection.", ukw = :max_lags),
     ]), "Ng-Perron GLS-detrended M-class unit-root test suite.", ["test", "unit-root", "ng-perron"])
 
-    _tu_reg!("test.dfgls", :test_dfgls, _tu_make_adf_like(MEM.test_dfgls), vcat(_tu_vec_params(), ParamSpec[
+    _tu_reg!("test.dfgls", :test_dfgls, _tu_make_adf_like(MEM.test_dfgls; allow_maic = true), vcat(_tu_vec_params(), ParamSpec[
         _tu_p(:trend, :symbol; def = :constant, ch = ["constant", "trend"], desc = "GLS detrending specification.", ukw = :trend),
-        _tu_p(:lags, :string; def = "aic", desc = "Lag length (integer or 'aic', 'bic', 'hqic').", ukw = :lags),
+        _tu_p(:lags, :string; def = "maic", desc = "Lag length (integer or 'maic', 'aic', 'bic', 'hqic').", ukw = :lags),
         _tu_p(:max_lags, :int; desc = "Maximum lags.", ukw = :max_lags),
     ]), "Elliott-Rothenberg-Stock DF-GLS unit-root test.", ["test", "unit-root", "dfgls", "ers"])
 
-    _tu_reg!("test.ers", :test_ers, _tu_make_trend_only(MEM.test_ers), vcat(_tu_vec_params(), ParamSpec[
+    _tu_reg!("test.ers", :test_ers, _tu_make_adf_like(MEM.test_ers; allow_maic = true), vcat(_tu_vec_params(), ParamSpec[
         _tu_p(:trend, :symbol; def = :constant, ch = ["constant", "trend"], desc = "GLS detrending specification.", ukw = :trend),
+        _tu_p(:lags, :string; def = "maic", desc = "Lag length (integer or 'maic', 'aic', 'bic', 'hqic').", ukw = :lags),
+        _tu_p(:max_lags, :int; desc = "Maximum lags for information-criterion selection.", ukw = :max_lags),
     ]), "Elliott-Rothenberg-Stock feasible point-optimal P_T unit-root test.", ["test", "unit-root", "ers"])
 
     _tu_reg!("test.lm-unitroot", :test_lm_unitroot, _tu_make_adf_like(MEM.test_lm_unitroot; has_trim = true, has_breaks = true), vcat(_tu_vec_params(), ParamSpec[
@@ -404,6 +402,7 @@ function register_teststat_unitroot_coint_ops!()::Nothing
         _tu_p(:lags, :int; def = 2, desc = "VAR lag order p >= 1."),
         _tu_p(:trend, :symbol; def = :constant, ch = ["none", "constant", "unrestricted_constant", "trend", "unrestricted_trend"], desc = "Johansen deterministic case.", ukw = :trend),
         _tu_p(:alpha, :float; def = 0.05, desc = "Significance level for rank selection.", ukw = :alpha),
+        _tu_p(:cv_source, :symbol; def = :mackinnon, ch = ["mackinnon", "osterwald_lenum"], desc = "Critical value source (mackinnon Gamma or osterwald_lenum tables).", ukw = :cv_source),
     ], "Johansen trace and maximum-eigenvalue cointegration rank test.", ["test", "cointegration", "johansen", "vecm"])
 
     _tu_reg!("test.engle-granger", :test_engle_granger, _handle_engle_granger, ParamSpec[

@@ -56,7 +56,7 @@ const _DSL_BANNED_SYMBOLS = (
     :InteractiveUtils, :Pkg, :GC, :Threads, :Distributed, :Task, :Channel,
     :getfield, :setfield!, :getglobal, :setglobal!, :exit, :atexit,
     :redirect_stdout, :redirect_stderr, :redirect_stdio, :spawn, :cmd,
-    :MarkovTransition, :CallableDefaultCost,
+    :MarkovTransition, :CallableDefaultCost, :kernel_cache, :ss_plan_cache,
 )
 
 function _dsl_expm1_div(x::Real, p::Real)

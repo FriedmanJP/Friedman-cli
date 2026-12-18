@@ -28,19 +28,31 @@ jobs:
     permissions:
       actions: write
       contents: read
+    env:
+      JULIA_CPU_TARGET: "haswell,-rdrnd"
+      JULIA_IMAGE_THREADS: "4"
+      JULIA_NUM_PRECOMPILE_TASKS: "4"
+      OPENBLAS_NUM_THREADS: "1"
+      JULIA_NUM_THREADS: ${{ matrix.suite == 'concurrency-chaos' && '4' || '2' }}
+      JULIA_TEST_MAXRSS_MB: "5600"
     strategy:
       fail-fast: false
       matrix:
         include:
           - suite: unit
-            test_args: "--unit --jobs=1 --worker-threads=2"
+            precompile_auto: "0"
+            test_args: "--unit --jobs=2 --worker-threads=2"
           - suite: contracts-core
-            test_args: "--jobs=1 --worker-threads=2 contracts/test_contracts_data_math_io contracts/test_contracts_data_math_io_full contracts/test_contracts_timeseries contracts/test_contracts_timeseries_full contracts/test_jobs_sweep_distributed contracts/test_golden_values"
+            precompile_auto: "1"
+            test_args: "--jobs=2 --worker-threads=2 contracts/test_contracts_regression_full contracts/test_contracts_teststat_full contracts/test_golden_values contracts/test_jobs_sweep_distributed contracts/test_contracts_regression_teststat contracts/test_contracts_timeseries contracts/test_contracts_data_math_io !contracts/test_contracts_timeseries_full !contracts/test_contracts_data_math_io_full"
           - suite: contracts-multi-reg
-            test_args: "--jobs=1 --worker-threads=2 contracts/test_contracts_multivariate contracts/test_contracts_multivariate_est_full contracts/test_contracts_multivariate_id_post_full contracts/test_contracts_regression_teststat contracts/test_contracts_regression_full contracts/test_contracts_teststat_full contracts/test_contracts_post_est_and_diag_edges"
+            precompile_auto: "0"
+            test_args: "--jobs=2 --worker-threads=2 contracts/test_contracts_multivariate_est_full contracts/test_contracts_timeseries_full contracts/test_contracts_multivariate_id_post_full contracts/test_contracts_multivariate contracts/test_contracts_data_math_io_full contracts/test_contracts_post_est_and_diag_edges"
           - suite: contracts-structural
-            test_args: "--jobs=1 --worker-threads=2 contracts/test_contracts_structural_dag contracts/test_contracts_structural_v21 contracts/test_contracts_structural_full contracts/test_contracts_structural_deep"
+            precompile_auto: "0"
+            test_args: "--jobs=2 --worker-threads=2 contracts/test_contracts_structural_v21 contracts/test_contracts_structural_full contracts/test_contracts_structural_deep contracts/test_contracts_structural_dag"
           - suite: concurrency-chaos
+            precompile_auto: "1"
             test_args: "--concurrency --jobs=1 --worker-threads=4"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -50,27 +62,28 @@ jobs:
           version: "1.13"
           arch: x64
 
-      # Short cache key (< 512 chars) scoped by suite identity, omitting long test_args.
+      # Short cache key (< 512 chars) scoped by suite identity and target, omitting long test_args.
       - uses: julia-actions/cache@9353db09a0f2bbbdec6f41791918c75d37391b36 # v3.5.0
         with:
-          cache-name: julia-cache;workflow=Coverage;os=ubuntu-latest;arch=x64;v=1.13;suite=${{ matrix.suite }}
+          cache-name: julia-cache-avx2;workflow=Coverage;os=ubuntu-latest;arch=x64;v=1.13;suite=${{ matrix.suite }}
           include-matrix: false
 
       - name: Install dependencies
         shell: bash
-        run: julia --project=. -e 'using Pkg; Pkg.instantiate()'
+        env:
+          JULIA_PKG_PRECOMPILE_AUTO: ${{ matrix.precompile_auto }}
+        run: julia --cpu-target=haswell,-rdrnd --project=. -e 'using Pkg; Pkg.instantiate()'
 
       - name: Run suite with coverage (${{ matrix.suite }})
         shell: bash
         env:
-          OPENBLAS_NUM_THREADS: "1"
           FRDC_TEST_ARGS: ${{ matrix.test_args }}
         run: |
           find src -name '*.cov' -delete
-          julia --project=. --check-bounds=yes -e '
+          julia --cpu-target=haswell,-rdrnd --project=. --check-bounds=yes -e '
             using Pkg
             args = String.(split(ENV["FRDC_TEST_ARGS"]))
-            Pkg.test(; coverage=true, julia_args=["--check-bounds=yes"], test_args=args)
+            Pkg.test(; coverage=true, julia_args=["--check-bounds=yes", "--cpu-target=haswell,-rdrnd"], test_args=args)
           '
 
       - name: Aggregate multi-worker .cov files into LCOV
@@ -85,14 +98,16 @@ jobs:
           from collections import defaultdict
 
           out_path, suite = sys.argv[1], sys.argv[2]
-          cov_re = re.compile(r'^(.*\.jl)\.\d+\.cov$')
+          cov_re = re.compile(r'^(.*\.jl)\.(?:\d+\.)?cov$')
           line_hits = defaultdict(dict)
+          cov_files = 0
 
           for root, _, files in os.walk("src"):
-              for fn in files:
+              for fn in sorted(files):
                   m = cov_re.match(fn)
                   if not m:
                       continue
+                  cov_files += 1
                   jl_rel = os.path.join(root, m.group(1)).replace("\\", "/")
                   cov_path = os.path.join(root, fn)
                   with open(cov_path, "r", errors="replace") as fh:
@@ -128,7 +143,7 @@ jobs:
               print(f"ERROR: [{suite}] produced 0 instrumented lines in {out_path}", file=sys.stderr)
               sys.exit(1)
           pct = 100.0 * total_lh / total_lf
-          print(f"==> [{suite}] Wrote {out_path}: {total_lh}/{total_lf} lines ({pct:.2f}%) across {len(line_hits)} files")
+          print(f"==> [{suite}] Wrote {out_path}: {total_lh}/{total_lf} lines ({pct:.2f}%) across {len(line_hits)} files ({cov_files} .cov shards merged)")
           PY_EOF
           find src -name '*.cov' -delete
 

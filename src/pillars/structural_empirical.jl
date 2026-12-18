@@ -415,17 +415,26 @@ function _handle_structural_estimate(params::Dict{Symbol,Any}, ctx::ExecutionCon
         nothing
     end
     econ_obj = load_handle(params[:economy]; ctx = ctx)
+    mom_arg = _resolve_estimation_moments(params[:moments], ctx)
+    mvcov_arg = _resolve_estimation_moments(params[:moments_vcov], ctx; matrix_only = true, field = "moments_vcov")
     prob = if econ_obj isa MEM.EstimationProblem
-        if resume_theta !== nothing
+        if resume_theta !== nothing || mom_arg !== nothing || mvcov_arg !== nothing
             T_p = eltype(econ_obj.theta0)
-            new_th0 = T_p[let cand = get(resume_theta, pn, Float64(econ_obj.theta0[i]))
+            new_th0 = resume_theta === nothing ? econ_obj.theta0 : T_p[let cand = get(resume_theta, pn, Float64(econ_obj.theta0[i]))
                 T_p(isfinite(cand) ? cand : Float64(econ_obj.theta0[i]))
             end for (i, pn) in enumerate(econ_obj.param_names)]
+            eff_mvcov = if mvcov_arg === nothing
+                econ_obj.moments_vcov
+            else
+                (size(mvcov_arg, 1) == size(mvcov_arg, 2) && size(mvcov_arg, 1) >= 1 && all(isfinite, mvcov_arg)) ||
+                    _se_err("usage/invalid-type", "Parameter '--moments-vcov' must be a finite square matrix.", "moments_vcov")
+                Matrix{T_p}(0.5 .* (mvcov_arg .+ mvcov_arg'))
+            end
             typeof(econ_obj)(
                 econ_obj.model, econ_obj.observation, econ_obj.data, econ_obj.raw_data,
-                econ_obj.dates, econ_obj.priors, econ_obj.moments, econ_obj.prefilter,
+                econ_obj.dates, econ_obj.priors, mom_arg === nothing ? econ_obj.moments : mom_arg, econ_obj.prefilter,
                 econ_obj.solver, new_th0, econ_obj.param_names, econ_obj.partition,
-                econ_obj.ri_param_builder, econ_obj.ri_estimate_param,
+                econ_obj.ri_param_builder, econ_obj.ri_estimate_param, eff_mvcov,
             )
         else
             econ_obj
@@ -452,7 +461,8 @@ function _handle_structural_estimate(params::Dict{Symbol,Any}, ctx::ExecutionCon
         pnames = params[:param_names] === nothing ? nothing : Symbol[Symbol(strip(s)) for s in params[:param_names]]
         MEM.EstimationProblem(
             econ_obj, obs_arg, ts_data;
-            priors = pr_arg, solver = slv_arg, theta0 = th0, param_names = pnames,
+            priors = pr_arg, moments = mom_arg, moments_vcov = mvcov_arg,
+            solver = slv_arg, theta0 = th0, param_names = pnames,
             prefilter = params[:prefilter], hp_lambda = params[:hp_lambda],
             measurement_error = params[:measurement_error],
         )
@@ -693,6 +703,8 @@ function register_structural_empirical_ops!()::Nothing
             _se_p(:cols, :array_string; desc = "Optional ordered subset of data columns."),
             _se_p(:observe, :handle_or_json; desc = "ObservationModel handle, JSON spec, .jl file, or comma-separated variable names."),
             _se_p(:priors, :handle_or_json; desc = "PriorSpec/JointPrior handle, JSON spec, or .jl file."),
+            _se_p(:moments, :handle_or_json; desc = "Optional empirical target moments (ImpulseResponse/LPImpulseResponse/BayesianImpulseResponse handle or JSON array) for irf-matching, smm, or analytical-gmm."),
+            _se_p(:moments_vcov, :handle_or_json; desc = "Optional empirical covariance matrix (Matrix handle, CSV/TSV, or 2D JSON array) of target moments."),
             _se_p(:estimator, :symbol; default = :mle, choices = _SE_ESTIMATORS, desc = "Structural estimator family."),
             _se_p(:estimator_opts, :json; desc = "Optional JSON object of estimator constructor options."),
             _se_p(:filter, :symbol; default = :auto, choices = _SE_FILTERS, desc = "Likelihood filter for Bayesian DSGE estimation."),

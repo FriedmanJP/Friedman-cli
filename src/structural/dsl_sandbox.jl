@@ -261,6 +261,8 @@ function _dsl_eval_dot(node::Expr, scope::_DslScope, state::_DslEvalState)
             MEM.RiskNeutralLender, MEM.RiskAverseLender,
             MEM.ObservationModel, MEM.PriorSpec, MEM.JointPrior,
         }
+            prop in (:kernel_cache, :ss_plan_cache) &&
+                throw(_dsl_denied("Property access '.$(prop)' is not permitted on $(typeof(obj))."; got = string(prop)))
             return getproperty(obj, prop)
         end
         throw(_dsl_denied("Property access '.$(prop)' is not permitted on $(typeof(obj))."; got = string(prop)))
@@ -446,7 +448,7 @@ end
 """
     eval_dsl_string(code::AbstractString; filename="dsl.jl", return_bindings=false)
 
-Evaluate a `MacroEconometricModels` v2.1.3 declarative DSL snippet (`@model`,
+Evaluate a `MacroEconometricModels` v2.1.4 declarative DSL snippet (`@model`,
 `@block`, `@agent`, `@observe`, `@priors`, `Economy(...)`, `Presets.*`) via a
 zero-`eval` 3-stage capability-bound AST interpreter with zero world-age churn.
 """

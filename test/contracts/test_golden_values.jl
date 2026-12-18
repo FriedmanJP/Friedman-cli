@@ -301,9 +301,10 @@ end
             @test isapprox(_gv_lookup3(tbl_irf, 2, vnames[3], vnames[2]), Phi2[3, 2]; atol = 1e-10)
 
             txt_irf = _gv_dispatch_ok(["--format", "text", "report", "--handle", "irf_dk.jld2"], ctx)
-            @test occursin("h=0", txt_irf) && occursin("h=3", txt_irf) && occursin("h=7", txt_irf) && !occursin("h=8", txt_irf)
+            @test occursin("8 (h = 0..7)", txt_irf)
+            @test occursin("h=0", txt_irf) && occursin("h=1", txt_irf) && occursin("h=4", txt_irf) && occursin("h=7", txt_irf) && !occursin("h=8", txt_irf)
             @test occursin(_gv_fmt4(_gv_lookup3(tbl_irf, 0, vnames[1], vnames[1])), txt_irf)
-            @test occursin(_gv_fmt4(_gv_lookup3(tbl_irf, 3, vnames[1], vnames[1])), txt_irf)
+            @test occursin(_gv_fmt4(_gv_lookup3(tbl_irf, 4, vnames[1], vnames[1])), txt_irf)
             @test occursin(_gv_fmt4(_gv_lookup3(tbl_irf, 7, vnames[1], vnames[1])), txt_irf)
         end
 

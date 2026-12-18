@@ -298,7 +298,8 @@ function map_exception(ex; op::Union{Nothing,AbstractString} = nothing)::FrdcErr
         )
     elseif ex isa LinearAlgebra.SingularException ||
            ex isa LinearAlgebra.PosDefException ||
-           ex isa LinearAlgebra.LAPACKException
+           ex isa LinearAlgebra.LAPACKException ||
+           ex isa LinearAlgebra.ZeroPivotException
         return FrdcError(
             "model/singular",
             _extract_exc_message(ex);

@@ -1,6 +1,6 @@
-# Overwatch Pool, Async WAL & Environment Variables (`frdc` v2.0.1)
+# Overwatch Pool, Async WAL & Environment Variables (`frdc` v2.0.2)
 
-Operational reference for the C99 Overwatch supervisor (`frdc __overwatch`), `FRDIPC v3` worker pool, `--parallel distributed` guardrails, async `job.*` WAL, and all **26 user-configurable `FRDC_*` env vars**.
+Operational reference for the C99 Overwatch supervisor (`frdc __overwatch`), `FRDIPC v3` worker pool, `--parallel distributed` guardrails, async `job.*` WAL, and all **27 user-configurable `FRDC_*` env vars**.
 
 ## 1. Overwatch Supervisor: Profiles, 5-Tier RSS, DRR & AIMD
 
@@ -35,7 +35,7 @@ Operational reference for the C99 Overwatch supervisor (`frdc __overwatch`), `FR
 - **WAL & retention**: Async-only NDJSON `journal.wal` under `FRDC_STATE_DIR` (`1024`-job table, `256 KiB` single-job inline cap, `8 MiB` total inline cap, `256 MiB` / `1 h` spilled result retention). In-flight jobs interrupted by a broker crash replay to terminal `env/broker-restarted` (exit `6`).
 - **Per-agent budgets**: Enforce cumulative limits via `--budget-wall-ms` and `--budget-ram-mb` (`env/budget-exceeded`, exit `6`).
 
-## 4. Complete User `FRDC_*` Environment Variables (26 Runtime Vars)
+## 4. Complete User `FRDC_*` Environment Variables (27 Runtime & Build Vars)
 
 | Variable | Default / Range | Purpose |
 |:---|:---|:---|
@@ -65,3 +65,4 @@ Operational reference for the C99 Overwatch supervisor (`frdc __overwatch`), `FR
 | `FRDC_JULIA` | `julia` | Julia executable path used by source shim `./bin/frdc` and thin-wrapper builder |
 | `FRDC_OBJCACHE` | `1` (standalone only) | Set `0` to disable standalone `frdc-engine` on-disk object cache (pooled workers always disable it) |
 | `FRDC_CACHE_DIR` | Default cache dir | Override standalone `frdc-engine` on-disk object cache directory |
+| `FRDC_PRECOMPILE_WORKLOAD` | `1` (pkgimage build) | Set `0`/`false` to skip `Friedman` native pkgimage precompile workload during `Pkg.precompile()` |

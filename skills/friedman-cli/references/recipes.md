@@ -1,6 +1,6 @@
-# Verified Agent Recipes (`frdc` v2.0.1)
+# Verified Agent Recipes (`frdc` v2.0.2)
 
-Copy-paste commands verified against live `Friedman` v2.0.1 (`MacroEconometricModels.jl` `=2.1.3`) across all 11 domain pillars and `control`.
+Copy-paste commands verified against live `Friedman` v2.0.2 (`MacroEconometricModels.jl` `=2.1.4`) across all 11 domain pillars and `control`.
 
 ## 1. Progressive Discovery (`control`)
 
@@ -50,7 +50,7 @@ frdc estimate timeseries garch --data garch_data.jld2 --save garch.jld2         
 # Fit VAR(2) on :denmark into a workspace bundle
 frdc estimate multivariate var --data :denmark --cols LRM,LRY,IBO,IDE --lags 2 --save ws.jld2#var2     # frdc-op-smoke
 
-# Leading global --horizons slices output; trailing op --horizons H computes horizons 0..H-1 (so 20 covers 0..19 including 12)
+# Leading global --horizons slices output; trailing op --horizons H computes horizons 0..H-1 (Bayesian handles also accept --n-draws posterior subsampling)
 frdc --horizons 0,1,4,8,12 irf --handle ws.jld2#var2 --horizons 20 \
   --method cholesky --ci-method bootstrap --n-boot 200 --save ws.jld2#irf                              # frdc-op-smoke
 
@@ -75,7 +75,7 @@ frdc estimate regression did --data :mpdta --outcome lemp --treatment first_trea
 
 ```bash
 frdc test adf --data :denmark --col LRM --trend constant                                               # frdc-op-smoke
-frdc test johansen --data :denmark --cols LRM,LRY,IBO,IDE --lags 2                                     # frdc-op-smoke
+frdc test johansen --data :denmark --cols LRM,LRY,IBO,IDE --lags 2 --cv-source mackinnon               # frdc-op-smoke
 frdc test pesaran-cips --data :pwt --col rgdpe --lags auto                                             # frdc-op-smoke
 ```
 

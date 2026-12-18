@@ -4,7 +4,7 @@
 # This file is part of Friedman-cli.
 # Licensed under GPL-3.0-only. See LICENSE for details.
 
-# Cross-platform standalone release builder for Friedman-cli (frdc) v2.0.1.
+# Cross-platform standalone release builder for Friedman-cli (frdc) v2.0.2.
 #
 # Supported release targets:
 #   - Linux x86_64
@@ -221,13 +221,14 @@ function _write_precompile_script(path::String)::Nothing
             _pc_run(["data", "describe", "--handle", denmark_jld2])
             _pc_run(["data", "diagnose", "--handle", denmark_jld2])
 
-            # Multivariate estimation, post-estimation, reporting, and headless plotting
-            var_jld2 = joinpath(outdir, "var.jld2")
-            irf_jld2 = joinpath(outdir, "irf.jld2")
+            # Regression, multivariate estimation, identification, post-estimation, reporting, and plotting
+            _pc_run(["estimate", "regression", "reg", "--data", ":stackloss", "--depvar", "stack.loss"])
+            var_jld2, irf_jld2 = joinpath(outdir, "var.jld2"), joinpath(outdir, "irf.jld2")
             _pc_run(["estimate", "multivariate", "var", "--data", denmark_jld2, "--lags", "2", "--save", var_jld2])
             _pc_run(["estimate", "multivariate", "var", "--data", denmark_jld2, "--lags", "2", "--format", "text"])
             _pc_run(["estimate", "multivariate", "var", "--data", denmark_jld2, "--lags", "2", "--format", "csv"])
             _pc_run(["estimate", "multivariate", "var", "--data", denmark_jld2, "--lags", "2", "--table-layout", "rows"])
+            _pc_run(["identify", "cholesky", "--handle", var_jld2])
             _pc_run(["irf", "--handle", var_jld2, "--horizons", "8", "--save", irf_jld2])
             _pc_run(["fevd", "--handle", var_jld2, "--horizons", "8"])
             _pc_run(["hd", "--handle", var_jld2])
@@ -239,14 +240,10 @@ function _write_precompile_script(path::String)::Nothing
             _pc_run(["handle", "info", "--handle", var_jld2])
             _pc_run(["handle", "manifest", "--handle", var_jld2])
             _pc_run(["handle", "reproduce", "--handle", var_jld2])
-            _pc_run(["report", "--handle", var_jld2, "--backend", "text"])
-            _pc_run(["report", "--handle", var_jld2, "--backend", "latex"])
-            _pc_run(["report", "--handle", var_jld2, "--backend", "html"])
+            for b in ("text", "latex", "html"); _pc_run(["report", "--handle", var_jld2, "--backend", b]); end
             _pc_run(["report", "refs", "--handle", var_jld2, "--format", "bibtex"])
-            _pc_run(["plot", "--handle", irf_jld2, "--out", joinpath(outdir, "irf.svg")])
-            _pc_run(["plot", "--handle", irf_jld2, "--out", joinpath(outdir, "irf.png")])
-            _pc_run(["plot", "--handle", irf_jld2, "--out", joinpath(outdir, "irf.pdf")])
-            _pc_run(["plot", "--handle", irf_jld2, "--out", joinpath(outdir, "irf.html")])
+            _pc_run(["report", "refs", "--key", "johansen"])
+            for ext in ("svg", "png", "pdf", "html"); _pc_run(["plot", "--handle", irf_jld2, "--out", joinpath(outdir, "irf." * ext)]); end
 
             # Additional high-traffic multivariate, filter, cointegration, and IO paths
             bvar_jld2 = joinpath(outdir, "bvar.jld2")
@@ -260,15 +257,15 @@ function _write_precompile_script(path::String)::Nothing
             _pc_run(["data", "example", "--dataset", "wiot", "--save", wiot_jld2])
             _pc_run(["io", "leontief", "--handle", wiot_jld2])
 
-            # Structural macro presets and linear solver
-            sw_jld2 = joinpath(outdir, "sw2007.jld2")
-            sw_sol_jld2 = joinpath(outdir, "sw2007_sol.jld2")
+            # Structural macro presets and lightweight 3-equation woodford_2003 solver
+            wf_jld2, wf_sol_jld2 = joinpath(outdir, "woodford_2003.jld2"), joinpath(outdir, "woodford_2003_sol.jld2")
             _pc_run(["structural", "preset", "--list"])
-            _pc_run(["structural", "preset", "--name", "smets_wouters_2007", "--save", sw_jld2])
-            _pc_run(["structural", "compile", "--handle", sw_jld2])
-            _pc_run(["structural", "solve", "--handle", sw_jld2, "--save", sw_sol_jld2])
+            _pc_run(["structural", "preset", "--name", "woodford_2003", "--save", wf_jld2])
+            _pc_run(["handle", "show", "--handle", wf_jld2, "--view", "parameters"])
+            _pc_run(["structural", "compile", "--handle", wf_jld2])
+            _pc_run(["structural", "solve", "--handle", wf_jld2, "--save", wf_sol_jld2])
 
-            # Single-shot parallel JSON DAG execution
+            # Single-shot parallel JSON DAG execution (no duplicate VARModel irf/fevd trace)
             dag_json = raw\"\"\"
             {
               "schema_version": 2,
@@ -277,15 +274,17 @@ function _write_precompile_script(path::String)::Nothing
               "nodes": [
                 {"id": "d", "op": "data.example", "params": {"dataset": "denmark"}},
                 {"id": "v", "op": "estimate.multivariate.var", "params": {"data": "\$d", "lags": 2}},
-                {"id": "r_irf", "op": "irf", "params": {"handle": "\$v", "horizons": 6}},
-                {"id": "r_fevd", "op": "fevd", "params": {"handle": "\$v", "horizons": 6}},
                 {"id": "r_rep", "op": "report", "params": {"handle": "\$v", "backend": "text"}}
               ]
             }
             \"\"\"
             _pc_run(["run", "--spec", dag_json])
 
-            # In-process MCP protocol precompile
+            # In-process daemon IPC framing & MCP protocol precompile
+            ipc_io = IOBuffer()
+            Friedman.write_frame(ipc_io, Friedman.IPCFrame(Friedman.MSG_EXEC_REQ, "{\\"args\\":[\\"--version\\"]}"; req_id = 1))
+            seekstart(ipc_io)
+            Friedman.read_frame(ipc_io) !== nothing || error("Precompile IPC frame round-trip failed")
             mcp_in = IOBuffer(
                 "{\\"jsonrpc\\":\\"2.0\\",\\"id\\":1,\\"method\\":\\"initialize\\",\\"params\\":{\\"protocolVersion\\":\\"2024-11-05\\",\\"clientInfo\\":{\\"name\\":\\"precompile\\",\\"version\\":\\"1.0\\"},\\"capabilities\\":{}}}\\n" *
                 "{\\"jsonrpc\\":\\"2.0\\",\\"method\\":\\"notifications/initialized\\"}\\n" *
@@ -607,7 +606,7 @@ for f in ("quickref.md", "footguns-and-recovery.md", "recipes.md"); cp(joinpath(
 cp(joinpath(_PROJECT_DIR, "skills", "friedman-cli"), joinpath(_BUILD_PROJECT_DIR, "skills", "friedman-cli"))
 
 const _ORIGINAL_TOML = TOML.parsefile(joinpath(_PROJECT_DIR, "Project.toml"))
-const _CLI_VERSION = string(get(_ORIGINAL_TOML, "version", "2.0.1"))
+const _CLI_VERSION = string(get(_ORIGINAL_TOML, "version", "2.0.2"))
 delete!(_ORIGINAL_TOML, "weakdeps")
 delete!(_ORIGINAL_TOML, "extensions")
 _ORIGINAL_TOML["deps"]["FFTW"] = string(_FFTW_UUID)
@@ -679,7 +678,7 @@ else
 end
 const _CPU_TARGET = get(ENV, "FRDC_CPU_TARGET", _DEFAULT_CPU_TARGET)
 const _COMPRESS_SYSIMAGE = lowercase(strip(get(ENV, "FRDC_COMPRESS_SYSIMAGE", "true"))) in ("1", "true", "yes", "on")
-if !haskey(ENV, "JULIA_IMAGE_THREADS") && Sys.total_memory() < 24 * 1024^3
+if !haskey(ENV, "JULIA_IMAGE_THREADS") || isempty(strip(ENV["JULIA_IMAGE_THREADS"]))
     ENV["JULIA_IMAGE_THREADS"] = "1"
 end
 
