@@ -146,8 +146,8 @@ function _handle_io_build(params::Dict{Symbol,Any}, ctx::ExecutionContext)
     return MEM.IOData(Z, Y, x_auto; sectors = sectors, regions = regions, fd_cats = fd_cats, va_cats = va_cats, unit = unit, year = year_v, source = source, check = chk)
 end
 
-_handle_io_leontief(params::Dict{Symbol,Any}, ctx::ExecutionContext) = MEM.leontief(_io_load_data(params[:handle], ctx))
-_handle_io_ghosh(params::Dict{Symbol,Any}, ctx::ExecutionContext) = MEM.ghosh(_io_load_data(params[:handle], ctx))
+_handle_io_leontief(params::Dict{Symbol,Any}, ctx::ExecutionContext) = MEM.leontief(_io_load_data(params[:handle], ctx); check_productive = params[:check_productive])
+_handle_io_ghosh(params::Dict{Symbol,Any}, ctx::ExecutionContext) = MEM.ghosh(_io_load_data(params[:handle], ctx); check_productive = params[:check_productive])
 _handle_io_network_stats(params::Dict{Symbol,Any}, ctx::ExecutionContext) = MEM.io_network_stats(_io_load_data(params[:handle], ctx))
 
 function _handle_io_direct_coefficients(params::Dict{Symbol,Any}, ctx::ExecutionContext)
@@ -180,7 +180,7 @@ function _handle_io_hypothetical_extraction(params::Dict{Symbol,Any}, ctx::Execu
         parsed = Union{Nothing,Int}[tryparse(Int, strip(s)) for s in secs]
         all(x -> x !== nothing, parsed) ? Int[something(x) for x in parsed] : secs
     end
-    return MEM.hypothetical_extraction(io, sec_arg; mode = params[:mode], share = params[:share], region = reg)
+    return MEM.hypothetical_extraction(io, sec_arg; mode = params[:mode], share = params[:share], region = reg, check_productive = params[:check_productive])
 end
 
 function _handle_io_sda(params::Dict{Symbol,Any}, ctx::ExecutionContext)
@@ -204,12 +204,12 @@ function _handle_io_impact(params::Dict{Symbol,Any}, ctx::ExecutionContext)
     end
     kstr = String(strip(params[:kind]))
     karg = kstr in ("output", "va", "income", "employment") ? Symbol(kstr) : kstr
-    return MEM.io_impact(io, dy; kind = karg, closed = params[:closed], fix = fix_dict)
+    return MEM.io_impact(io, dy; kind = karg, closed = params[:closed], fix = fix_dict, check_productive = params[:check_productive])
 end
 
 function _handle_io_price_model(params::Dict{Symbol,Any}, ctx::ExecutionContext)
     io = _io_load_data(params[:handle], ctx)
-    return MEM.io_price_model(io; dva = _io_coerce_shock(params[:dva], "dva"), dtax = _io_coerce_shock(params[:dtax], "dtax"), mode = params[:mode])
+    return MEM.io_price_model(io; dva = _io_coerce_shock(params[:dva], "dva"), dtax = _io_coerce_shock(params[:dtax], "dtax"), mode = params[:mode], check_productive = params[:check_productive])
 end
 
 function _handle_io_footprint(params::Dict{Symbol,Any}, ctx::ExecutionContext)
@@ -306,6 +306,7 @@ production-network operations under the `:io` pillar.
 function register_io_ops!()::Nothing
     io_h = ParamSpec(:handle; type = :handle, required = true, description = "IOData handle or :wiot.")
     pn_h = ParamSpec(:handle; type = :handle, required = true, description = "ProductionNetwork (or IOData) handle.")
+    chk_prod = ParamSpec(:check_productive; type = :bool, default = true, description = "Validate Hawkins-Simon productivity (spectral radius < 1) before inverting.", upstream_kwarg = :check_productive)
 
     register_op!(OpSpec(
         "io.build", _handle_io_build;
@@ -333,14 +334,14 @@ function register_io_ops!()::Nothing
     register_op!(OpSpec(
         "io.leontief", _handle_io_leontief;
         pillar = :io, summary = "Compute demand-driven Leontief technical coefficients A and inverse L = (I - A)^(-1).",
-        params = [io_h], upstream_fn = :leontief, upstream_kwargs = Symbol[],
+        params = [io_h, chk_prod], upstream_fn = :leontief, upstream_kwargs = [:check_productive],
         accepts_handle = true, supports_plot = true, tags = ["io", "leontief", "inverse", "demand"],
     ))
 
     register_op!(OpSpec(
         "io.ghosh", _handle_io_ghosh;
         pillar = :io, summary = "Compute supply-driven Ghosh allocation coefficients B and inverse G = (I - B)^(-1).",
-        params = [io_h], upstream_fn = :ghosh, upstream_kwargs = Symbol[],
+        params = [io_h, chk_prod], upstream_fn = :ghosh, upstream_kwargs = [:check_productive],
         accepts_handle = true, tags = ["io", "ghosh", "inverse", "supply"],
     ))
 
@@ -397,8 +398,9 @@ function register_io_ops!()::Nothing
             ParamSpec(:mode; type = :symbol, default = :complete, choices = ["complete", "backward", "forward", "partial"], description = "Dietzenbacher-Lahr extraction mode.", upstream_kwarg = :mode),
             ParamSpec(:share; type = :float, default = 1.0, description = "Extraction intensity in (0, 1].", upstream_kwarg = :share),
             ParamSpec(:region; type = :string, default = nothing, description = "Optional MRIO region name to extract as a whole block.", upstream_kwarg = :region),
+            chk_prod,
         ],
-        upstream_fn = :hypothetical_extraction, upstream_kwargs = [:mode, :share, :region],
+        upstream_fn = :hypothetical_extraction, upstream_kwargs = [:mode, :share, :region, :check_productive],
         accepts_handle = true, produces_handle = true, supports_plot = true, tags = ["io", "hypothetical-extraction", "extraction", "loss"],
     ))
 
@@ -425,8 +427,9 @@ function register_io_ops!()::Nothing
             ParamSpec(:kind; type = :string, default = "output", description = "Impacted quantity (output, va, income, employment, or extension name).", upstream_kwarg = :kind),
             ParamSpec(:closed; type = :bool, default = false, description = "Use household-closed inverse.", upstream_kwarg = :closed),
             ParamSpec(:fix; type = :json, default = nothing, description = "Optional {sector: x_bar} map of exogenous outputs for mixed model.", upstream_kwarg = :fix),
+            chk_prod,
         ],
-        upstream_fn = :io_impact, upstream_kwargs = [:kind, :closed, :fix],
+        upstream_fn = :io_impact, upstream_kwargs = [:kind, :closed, :fix, :check_productive],
         accepts_handle = true, produces_handle = true, supports_plot = true, tags = ["io", "impact", "scenario", "demand"],
     ))
 
@@ -438,8 +441,9 @@ function register_io_ops!()::Nothing
             ParamSpec(:dva; type = :json, default = nothing, description = "Value-added coefficient shock (JSON array or {sector: delta}).", upstream_kwarg = :dva),
             ParamSpec(:dtax; type = :json, default = nothing, description = "Production-tax wedge shock (JSON array or {sector: delta}).", upstream_kwarg = :dtax),
             ParamSpec(:mode; type = :symbol, default = :leontief, choices = ["leontief", "ghosh"], description = "Cost-push dual model.", upstream_kwarg = :mode),
+            chk_prod,
         ],
-        upstream_fn = :io_price_model, upstream_kwargs = [:dva, :dtax, :mode],
+        upstream_fn = :io_price_model, upstream_kwargs = [:dva, :dtax, :mode, :check_productive],
         accepts_handle = true, produces_handle = true, supports_plot = true, tags = ["io", "price", "cost-push", "dual"],
     ))
 
