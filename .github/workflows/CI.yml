@@ -53,19 +53,21 @@ jobs:
           arch: x64
 
       - uses: julia-actions/cache@9353db09a0f2bbbdec6f41791918c75d37391b36 # v3.5.0
+        with:
+          cache-name: julia-cache-avx2;workflow=CI;job=lint-and-c99;os=ubuntu-latest;arch=x64;v=1.13
 
       - name: Install dependencies
         shell: bash
         env:
           JULIA_PKG_PRECOMPILE_AUTO: "1"
-        run: julia --project=. -e 'using Pkg; Pkg.instantiate()'
+        run: julia --cpu-target=haswell,-rdrnd --project=. -e 'using Pkg; Pkg.instantiate()'
 
       - name: Run constitutional lint suite
         shell: bash
         run: |
-          julia --project=. --check-bounds=yes -e '
+          julia --cpu-target=haswell,-rdrnd --project=. --check-bounds=yes -e '
             using Pkg
-            Pkg.test(; coverage=false, julia_args=["--check-bounds=yes"], test_args=["--lint", "--jobs=1"])
+            Pkg.test(; coverage=false, julia_args=["--check-bounds=yes", "--cpu-target=haswell,-rdrnd"], test_args=["--lint", "--jobs=1"])
           '
 
       - name: Build & smoke-test C99 thin wrapper (strict + ASan/UBSan)
@@ -74,13 +76,13 @@ jobs:
           set -euo pipefail
           WRAP_DIR="$(mktemp -d)"
           trap 'rm -rf "$WRAP_DIR"' EXIT
-          julia --startup-file=no --project=. tools/build_thin_wrapper.jl \
+          julia --cpu-target=haswell,-rdrnd --startup-file=no --project=. tools/build_thin_wrapper.jl \
             --output-dir "$WRAP_DIR" \
             --strict \
             --sanitize
           "$WRAP_DIR/bin/frdc" --version
           "$WRAP_DIR/bin/frdc" schema --search huggett >/dev/null
-          julia --startup-file=no --project=. docs/eval/run_doc_eval.jl --c99-bin "$WRAP_DIR/bin/frdc"
+          julia --cpu-target=haswell,-rdrnd --startup-file=no --project=. docs/eval/run_doc_eval.jl --c99-bin "$WRAP_DIR/bin/frdc"
 
       - name: Syntax-check C99 standalone driver (frdc_driver.c)
         shell: bash
@@ -189,17 +191,17 @@ jobs:
         shell: bash
         run: echo "JULIA_OBJCACHE=0" >> "$GITHUB_ENV"
 
-      # Scope cache keys explicitly by matrix identity (omitting long test_args to stay under the 512-char cache key limit).
+      # Scope cache keys explicitly by matrix identity and target (omitting long test_args to stay under the 512-char cache key limit).
       - uses: julia-actions/cache@9353db09a0f2bbbdec6f41791918c75d37391b36 # v3.5.0
         with:
-          cache-name: julia-cache;workflow=CI;job=unit-and-contracts;os=${{ matrix.os }};arch=${{ matrix.arch }};v=${{ matrix.version }};suite=${{ matrix.suite }}
+          cache-name: julia-cache-avx2;workflow=CI;job=unit-and-contracts;os=${{ matrix.os }};arch=${{ matrix.arch }};v=${{ matrix.version }};suite=${{ matrix.suite }}
           include-matrix: false
 
       - name: Install dependencies
         shell: bash
         env:
           JULIA_PKG_PRECOMPILE_AUTO: ${{ matrix.precompile_auto }}
-        run: julia --project=. -e 'using Pkg; Pkg.instantiate()'
+        run: julia --cpu-target=haswell,-rdrnd --project=. -e 'using Pkg; Pkg.instantiate()'
 
       # Coverage instrumentation (--code-coverage=user) is disabled on push/PR CI
       # to keep CI fast and within runner RAM limits; LCOV reports are uploaded to
@@ -209,10 +211,10 @@ jobs:
         env:
           FRDC_TEST_ARGS: ${{ matrix.test_args }}
         run: |
-          julia --project=. --check-bounds=yes -e '
+          julia --cpu-target=haswell,-rdrnd --project=. --check-bounds=yes -e '
             using Pkg
             args = String.(split(ENV["FRDC_TEST_ARGS"]))
-            Pkg.test(; coverage=false, julia_args=["--check-bounds=yes"], test_args=args)
+            Pkg.test(; coverage=false, julia_args=["--check-bounds=yes", "--cpu-target=haswell,-rdrnd"], test_args=args)
           '
 
   concurrency-chaos:
@@ -241,21 +243,24 @@ jobs:
           arch: x64
 
       - uses: julia-actions/cache@9353db09a0f2bbbdec6f41791918c75d37391b36 # v3.5.0
+        with:
+          cache-name: julia-cache-avx2;workflow=CI;job=concurrency-chaos;os=${{ matrix.os }};arch=x64;v=1.13
+          include-matrix: false
 
       - name: Install dependencies
         shell: bash
         env:
           JULIA_PKG_PRECOMPILE_AUTO: "1"
-        run: julia --project=. -e 'using Pkg; Pkg.instantiate()'
+        run: julia --cpu-target=haswell,-rdrnd --project=. -e 'using Pkg; Pkg.instantiate()'
 
       # Coverage instrumentation (--code-coverage=user) is disabled on push/PR CI;
       # LCOV reports are uploaded to Codecov by .github/workflows/Coverage.yml.
       - name: Run concurrency & chaos suite
         shell: bash
         run: |
-          julia --project=. --check-bounds=yes -e '
+          julia --cpu-target=haswell,-rdrnd --project=. --check-bounds=yes -e '
             using Pkg
-            Pkg.test(; coverage=false, julia_args=["--check-bounds=yes"], test_args=["--concurrency", "--jobs=1", "--worker-threads=4"])
+            Pkg.test(; coverage=false, julia_args=["--check-bounds=yes", "--cpu-target=haswell,-rdrnd"], test_args=["--concurrency", "--jobs=1", "--worker-threads=4"])
           '
 
   docs-check:
@@ -280,31 +285,33 @@ jobs:
           arch: x64
 
       - uses: julia-actions/cache@9353db09a0f2bbbdec6f41791918c75d37391b36 # v3.5.0
+        with:
+          cache-name: julia-cache-avx2;workflow=CI;job=docs-check;os=ubuntu-latest;arch=x64;v=1.13
 
       - name: Install dependencies
         shell: bash
         env:
           JULIA_PKG_PRECOMPILE_AUTO: "1"
         run: |
-          julia --project=. -e 'using Pkg; Pkg.instantiate()'
-          julia --project=docs -e 'using Pkg; Pkg.instantiate()'
+          julia --cpu-target=haswell,-rdrnd --project=. -e 'using Pkg; Pkg.instantiate()'
+          julia --cpu-target=haswell,-rdrnd --project=docs -e 'using Pkg; Pkg.instantiate()'
 
       - name: Lint documentation (pre-build)
         shell: bash
-        run: julia --project=. docs/lint_docs.jl
+        run: julia --cpu-target=haswell,-rdrnd --project=. docs/lint_docs.jl
 
       - name: Build documentation (strict)
         shell: bash
         env:
           FRDC_DOCS_NO_DEPLOY: "1"
-        run: julia --project=docs docs/make.jl
+        run: julia --cpu-target=haswell,-rdrnd --project=docs docs/make.jl
 
       - name: Lint built documentation (post-build)
         shell: bash
-        run: julia --project=. docs/lint_docs.jl --check-build
+        run: julia --cpu-target=haswell,-rdrnd --project=. docs/lint_docs.jl --check-build
 
       - name: Run doc recipe smoke and closed-book agent eval
         shell: bash
         env:
           OPENBLAS_NUM_THREADS: "1"
-        run: julia --startup-file=no --project=. docs/eval/run_doc_eval.jl
+        run: julia --cpu-target=haswell,-rdrnd --startup-file=no --project=. docs/eval/run_doc_eval.jl

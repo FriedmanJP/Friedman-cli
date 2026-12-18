@@ -62,17 +62,17 @@ jobs:
           version: "1.13"
           arch: x64
 
-      # Short cache key (< 512 chars) scoped by suite identity, omitting long test_args.
+      # Short cache key (< 512 chars) scoped by suite identity and target, omitting long test_args.
       - uses: julia-actions/cache@9353db09a0f2bbbdec6f41791918c75d37391b36 # v3.5.0
         with:
-          cache-name: julia-cache;workflow=Coverage;os=ubuntu-latest;arch=x64;v=1.13;suite=${{ matrix.suite }}
+          cache-name: julia-cache-avx2;workflow=Coverage;os=ubuntu-latest;arch=x64;v=1.13;suite=${{ matrix.suite }}
           include-matrix: false
 
       - name: Install dependencies
         shell: bash
         env:
           JULIA_PKG_PRECOMPILE_AUTO: ${{ matrix.precompile_auto }}
-        run: julia --project=. -e 'using Pkg; Pkg.instantiate()'
+        run: julia --cpu-target=haswell,-rdrnd --project=. -e 'using Pkg; Pkg.instantiate()'
 
       - name: Run suite with coverage (${{ matrix.suite }})
         shell: bash
@@ -80,10 +80,10 @@ jobs:
           FRDC_TEST_ARGS: ${{ matrix.test_args }}
         run: |
           find src -name '*.cov' -delete
-          julia --project=. --check-bounds=yes -e '
+          julia --cpu-target=haswell,-rdrnd --project=. --check-bounds=yes -e '
             using Pkg
             args = String.(split(ENV["FRDC_TEST_ARGS"]))
-            Pkg.test(; coverage=true, julia_args=["--check-bounds=yes"], test_args=args)
+            Pkg.test(; coverage=true, julia_args=["--check-bounds=yes", "--cpu-target=haswell,-rdrnd"], test_args=args)
           '
 
       - name: Aggregate multi-worker .cov files into LCOV
