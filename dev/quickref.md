@@ -9,7 +9,7 @@ source_url: "https://api.friedman.jp/Friedman-cli/stable/quickref.md"
 
 # Agent Quickref
 
-Single-page operational cheat sheet for LLM agents invoking `frdc` v2.0.1 (`MacroEconometricModels.jl` `=2.1.3`). For full normative rules, see [Agent Contract](https://api.friedman.jp/Friedman-cli/stable/agent-contract.md); for full catalogs, see [Presets, Blocks & Datasets](https://api.friedman.jp/Friedman-cli/stable/reference/presets-and-datasets.md) and [Error Codes & Environment Variables](https://api.friedman.jp/Friedman-cli/stable/reference/errors-and-env.md).
+Single-page operational cheat sheet for LLM agents invoking `frdc` v2.0.2 (`MacroEconometricModels.jl` `=2.1.4`). For full normative rules, see [Agent Contract](https://api.friedman.jp/Friedman-cli/stable/agent-contract.md); for full catalogs, see [Presets, Blocks & Datasets](https://api.friedman.jp/Friedman-cli/stable/reference/presets-and-datasets.md) and [Error Codes & Environment Variables](https://api.friedman.jp/Friedman-cli/stable/reference/errors-and-env.md).
 
 ## Invocation Grammar
 

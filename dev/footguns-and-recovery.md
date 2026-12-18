@@ -9,7 +9,7 @@ source_url: "https://api.friedman.jp/Friedman-cli/stable/footguns-and-recovery.m
 
 # Footguns & Automated Recovery
 
-Code-grounded failure catalog and symptom -> `error.code` -> RFC 6902 recovery playbook. Full 164-code and 32-env-var catalog: [Error Codes & Environment Variables](https://api.friedman.jp/Friedman-cli/stable/reference/errors-and-env.md).
+Code-grounded failure catalog and symptom -> `error.code` -> RFC 6902 recovery playbook. Full 164-code and 33-env-var catalog: [Error Codes & Environment Variables](https://api.friedman.jp/Friedman-cli/stable/reference/errors-and-env.md).
 
 ## Top-16 LLM Agent Footguns
 
@@ -23,7 +23,7 @@ Code-grounded failure catalog and symptom -> `error.code` -> RFC 6902 recovery p
 | 6 | **Single `.jld2` vs bundle `ws.jld2#key`** | Bundle without `#key` -> `data/bundle-key-required`; `#key` on single file -> `data/not-a-bundle` | Keep single files and keyed bundles separate; list keys with `handle.keys`. |
 | 7 | **Non-serializable types** (`CompiledEconomy`, `LeontiefModel`, `GhoshModel`, `PlotOutput`) | `--save` throws `data/not-serializable` (exit `3`); `structural.compile` returns a table, not a handle | Persist parent `Economy`/`IOData`, keep intermediates in DAG `$step`, or export plots via `plot --out`. |
 | 8 | **`--select` without `--view` & unsupported `--var-labels`** | `--select` filters every view (`usage/unknown-column`); `--var-labels` on `ImpulseResponse` fails | Pair `--view <name> --select <cols>` (discover via `handle.show`); check `plot --describe` before `--var-labels` (e.g., `KalmanSmootherResult`, not `ImpulseResponse`). |
-| 9 | **Structural handle types & empirical inputs** | Passing `Economy` to `structural.posterior-summary` or `structural.sovereign-moments` -> `spec/wrong-handle-type` | Distinguish `Economy`, `EstimationProblem` (`--problem-only`), `BayesianDSGE`, and solution handles. `--priors`/`--observe` accept handles, JSON strings, or inline objects (`:handle_or_json`); `structural.predictive --mode check` supports `--cols` and auto-subsets by `obj.observables`. |
+| 9 | **Structural handle types & empirical inputs** | Passing `Economy` to `structural.posterior-summary` or `structural.sovereign-moments` -> `spec/wrong-handle-type` | Distinguish `Economy`, `EstimationProblem` (`--problem-only`), `BayesianDSGE`, and solution handles. `--priors`/`--observe`/`--moments`/`--moments-vcov` accept handles, JSON strings, or inline objects (`:handle_or_json`); `structural.occbin` defaults to `--no-anticipated` (GI-2015 sequential shocks); `structural.predictive --mode check` supports `--cols` and auto-subsets by `obj.observables`. |
 | 10 | **Estimator & filter option traps** | `hmc`/`nuts` reject `n_warmup`; `smc` rejects `n_particles`; `dsge-var` rejects `n_smc`; `tpf` rejects missing measurement error | Use `burnin` (`hmc`/`nuts`), `n_smc` (`smc`), `n_smc`+`n_particles` (`smc2`), `n_particles` (`dsge-var`), `--measurement-error` (`tpf`). |
 | 11 | **Skipping `--scout` on Bayesian runs** | Direct full SMC/NUTS wastes minutes on bad likelihoods or trips `usage/resource-limit-exceeded` | Pilot with `structural.estimate --scout` first; launch production with `--checkpoint-to` + `--async`. |
 | 12 | **`--parallel distributed` 32 GiB RAM gate** | Fails on `< 32 GiB` hosts (`usage/resource-limit-exceeded`, exit `2`) or without ext (`env/distributed-unsupported`, exit `6`) | Keep default `--parallel auto` (threads); use `distributed` only on `>= 32 GiB` hosts or with `FRDC_WORKER_MEM_BUDGET_MB >= 750*N`. |

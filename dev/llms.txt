@@ -1,6 +1,6 @@
 # Friedman-cli (frdc)
 
-> Agent-native econometric and structural macroeconomics CLI/MCP runtime (v2.0.1) over MacroEconometricModels.jl (v2.1.3): 403 operations across 11 pillars + control, pure JLD2 v2 handles, zero-eval structural DSL, single-shot parallel DAGs, homotopy parameter sweeps, durable async jobs, and C99 Overwatch/MCP proxy.
+> Agent-native econometric and structural macroeconomics CLI/MCP runtime (v2.0.2) over MacroEconometricModels.jl (v2.1.4): 403 operations across 11 pillars + control, pure JLD2 v2 handles, zero-eval structural DSL, single-shot parallel DAGs, homotopy parameter sweeps, durable async jobs, and C99 Overwatch/MCP proxy.
 
 Prefer live 3-depth discovery (`frdc schema`, `frdc schema --search <kw>`, `frdc schema --op <id>`) for leaf parameter schemas rather than guessing flags.
 
@@ -17,7 +17,7 @@ Prefer live 3-depth discovery (`frdc schema`, `frdc schema --search <kw>`, `frdc
 ## Reference
 
 - [Presets & Datasets](https://api.friedman.jp/Friedman-cli/stable/reference/presets-and-datasets.md): Auto-generated catalog of 33 structural presets, 15 blocks, 16 solvers, 10 estimators, 13 datasets, 36 DGPs, and 8 oracles.
-- [Errors & Environment](https://api.friedman.jp/Friedman-cli/stable/reference/errors-and-env.md): Auto-generated index of all 161 canonical error codes across 6 namespaces and all 32 FRDC_* environment variables.
+- [Errors & Environment](https://api.friedman.jp/Friedman-cli/stable/reference/errors-and-env.md): Auto-generated index of all 164 canonical error codes across 6 namespaces and all 33 FRDC_* environment variables.
 - [Complete Core Docs (Single File)](https://api.friedman.jp/Friedman-cli/stable/llms-full.txt): Concatenated markdown of all 9 core pages for single-shot LLM context ingestion.
 
 ## Schemas

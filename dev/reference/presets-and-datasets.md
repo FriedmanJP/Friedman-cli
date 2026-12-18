@@ -9,7 +9,7 @@ source_url: "https://api.friedman.jp/Friedman-cli/stable/reference/presets-and-d
 
 # Presets, Datasets & Structural Catalog
 
-Auto-generated from live `Friedman` v2.0.1 / `MacroEconometricModels.jl` v2.1.3 (`docs/generate_reference.jl`). Covers **33** structural presets (**9** families), **15** blocks, **16** solvers, **10** estimators, **13** datasets, **36** DGPs, and **8** truth oracles.
+Auto-generated from live `Friedman` v2.0.2 / `MacroEconometricModels.jl` v2.1.4 (`docs/generate_reference.jl`). Covers **33** structural presets (**9** families), **15** blocks, **16** solvers, **10** estimators, **13** datasets, **36** DGPs, and **8** truth oracles.
 
 ## Structural Model Presets (33 Models, 9 Families)
 

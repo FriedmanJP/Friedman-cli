@@ -9,7 +9,7 @@ source_url: "https://api.friedman.jp/Friedman-cli/stable/reference/ops-index.md"
 
 # Operation Index (403 Operations)
 
-Auto-generated from live `Friedman` v2.0.1 / `MacroEconometricModels.jl` v2.1.3 (403 ops across 11 domain pillars + `control`; MCP tools: 18 `all` / 6 `minimal`). Run `frdc schema --op <id>` for full Draft 2020-12 JSON Schema and `--kebab-case` flags. Cost: `F`=fast, `S`=standard, `H`=heavy. Flags: `H`=`accepts_handle`, `O`=`produces_handle`, `P`=`supports_plot`, `C`=`pure_compute`.
+Auto-generated from live `Friedman` v2.0.2 / `MacroEconometricModels.jl` v2.1.4 (403 ops across 11 domain pillars + `control`; MCP tools: 18 `all` / 6 `minimal`). Run `frdc schema --op <id>` for full Draft 2020-12 JSON Schema and `--kebab-case` flags. Cost: `F`=fast, `S`=standard, `H`=heavy. Flags: `H`=`accepts_handle`, `O`=`produces_handle`, `P`=`supports_plot`, `C`=`pure_compute`.
 
 ## core
 
