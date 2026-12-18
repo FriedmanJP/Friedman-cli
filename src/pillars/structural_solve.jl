@@ -13,7 +13,7 @@ const _SS_LINEAR_SOLVERS = ("auto", "gensys", "klein", "blanchard_kahn")
 const _SS_RA_SS_SOLVERS = ("native", "madnlp", "optim", "nlopt", "ipopt", "path", "nonlinearsolve")
 const _SS_WARM_STARTS = ["auto", "linear", "flat"]
 const _SS_Z_CHANNELS = ["tfp", "effective_capital"]
-const _SS_CONSTRAINT_RE = r"^\s*([A-Za-z_][A-Za-z0-9_]*)\s*(?:\[\s*t\s*\])?\s*(>=|<=)\s*([-+]?[0-9]*\.?[0-9]+(?:[eE][-+]?[0-9]+)?)\s*$"
+const _SS_CONSTRAINT_RE = r"^\s*([A-Za-z_][A-Za-z0-9_]*)\s*(?:\[\s*t\s*\])?\s*(>=|<=)\s*([-+]?(?:[0-9]*\.?[0-9]+(?:[eE][-+]?[0-9]+)?|[A-Za-z_][A-Za-z0-9_]*))\s*$"
 
 _ss_p(name::Symbol, type::Symbol = :string; required::Bool = false, default = nothing, choices = nothing, desc::String = "", uk::Union{Nothing,Symbol} = nothing)::ParamSpec =
     ParamSpec(name; type = type, required = required, default = default, choices = choices, description = desc, upstream_kwarg = uk)
@@ -187,14 +187,14 @@ function _ss_parse_constraint(item, econ, ss_obj)
     expr = if item isa AbstractString
         m = match(_SS_CONSTRAINT_RE, String(item))
         m === nothing && _ss_err("usage/invalid-type", "Constraint '$(item)' must match '<var>[t] >= <bound>' or '<var>[t] <= <bound>'.", "constraint"; got = String(item))
-        Expr(:call, m.captures[2] == ">=" ? :(>=) : :(<=), Expr(:ref, Symbol(m.captures[1]), :t), parse(Float64, m.captures[3]))
+        Expr(:call, m.captures[2] == ">=" ? :(>=) : :(<=), Expr(:ref, Symbol(m.captures[1]), :t), _parse_occbin_bound_rhs(m.captures[3]))
     elseif item isa AbstractDict
         v_raw, b_raw = get(item, "variable", get(item, "var", nothing)), get(item, "bound", nothing)
         op_raw = lowercase(strip(string(get(item, "op", get(item, "direction", ">=")))))
         (v_raw === nothing || b_raw === nothing) && _ss_err("usage/missing-required", "Constraint object requires 'variable' and 'bound'.", "constraint")
         op_s = op_raw in (">=", "geq", "ge", "floor") ? :(>=) : op_raw in ("<=", "leq", "le", "ceiling") ? :(<=) :
                _ss_err("usage/invalid-choice", "Invalid constraint operator '$(op_raw)'.", "constraint"; expected = ">=, <=, geq, leq", got = op_raw)
-        Expr(:call, op_s, Expr(:ref, Symbol(v_raw), :t), Float64(b_raw))
+        Expr(:call, op_s, Expr(:ref, Symbol(v_raw), :t), _parse_occbin_bound_rhs(b_raw))
     else
         _ss_err("usage/invalid-type", "Constraint entry must be a JSON object or '<var>[t] >= <bound>' string.", "constraint")
     end
@@ -539,12 +539,12 @@ function _handle_structural_occbin(params::Dict{Symbol,Any}, ctx::ExecutionConte
     if params[:mode] === :irf
         isempty(cons) && _ss_err("usage/missing-required", "OccBin IRF mode requires --constraint.", "constraint")
         shk = params[:shock] === nothing ? 1 : _ss_parse_shock_id(params[:shock])
-        kws = Pair{Symbol,Any}[:shock_size => params[:shock_size], :max_iter => params[:max_iter]]
+        kws = Pair{Symbol,Any}[:shock_size => params[:shock_size], :max_iter => params[:max_iter], :curb_retrench => params[:curb_retrench], :anticipated => params[:anticipated]]
         ss_obj !== nothing && push!(kws, :ss => ss_obj)
         return length(cons) == 1 ? MEM.occbin_irf(econ, cons[1], shk, n_per; kws...) : MEM.occbin_irf(econ, cons[1], cons[2], shk, n_per; kws...)
     end
     sp = _ss_parse_shock_path(params[:shock_path], econ, params[:shock], params[:shock_size], n_per)
-    kws = Pair{Symbol,Any}[:n_periods => n_per, :max_iter => params[:max_iter]]
+    kws = Pair{Symbol,Any}[:n_periods => n_per, :max_iter => params[:max_iter], :curb_retrench => params[:curb_retrench], :anticipated => params[:anticipated]]
     ss_obj !== nothing && push!(kws, :ss => ss_obj)
     isempty(cons) && return MEM.occbin_solve(econ, sp; kws...)
     push!(kws, :shock_path => sp)
@@ -762,8 +762,10 @@ function register_structural_solve_ops!()::Nothing
             _ss_p(:shock_path, :json; desc = "Optional explicit JSON shock path (1D or 2D array)."),
             _ss_p(:periods, :int; default = 40, desc = "Simulation or IRF horizon.", uk = :n_periods),
             _ss_p(:max_iter, :int; default = 100, desc = "Maximum OccBin regime iterations.", uk = :max_iter),
+            _ss_p(:anticipated, :bool; default = false, desc = "Treat multi-period shocks as anticipated at t=1 (false = GI-2015 sequential unanticipated shocks).", uk = :anticipated),
+            _ss_p(:curb_retrench, :bool; default = false, desc = "Slow regime retrenchment by one period per iteration to prevent cycling.", uk = :curb_retrench),
             _ss_p(:steady_state, :handle; desc = "Optional precomputed EconomySteadyState handle.", uk = :ss),
-        ], :occbin_solve, [:n_periods, :max_iter, :ss], ["structural", "occbin", "constraints"]; plot = true)
+        ], :occbin_solve, [:n_periods, :max_iter, :anticipated, :curb_retrench, :ss], ["structural", "occbin", "constraints"]; plot = true)
 
     _ss_reg!("structural.ha-diagnostics", _handle_structural_ha_diagnostics,
         "Run heterogeneous-agent and SAM diagnostics (grid, euler, htm, dist-irf, ineq-irf, den-haan, winberry-atom, matching-probs).",

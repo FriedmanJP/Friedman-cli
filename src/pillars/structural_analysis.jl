@@ -558,8 +558,8 @@ function register_structural_analysis_ops!()::Nothing
         "Lower a sticky-information Economy to a finite cohort-truncation rational-expectations Economy.",
         ParamSpec[
             _sa_p(:handle, :handle; required = true, desc = "Economy handle containing sticky-information declarations."),
-            _sa_p(:trunc, :int; default = 40, desc = "Finite cohort truncation horizon J >= 1.", uk = :trunc),
-        ], :lower_sticky_truncation, [:trunc],
+            _sa_p(:trunc, :int; default = 40, desc = "Finite cohort truncation horizon J >= 1."),
+        ], nothing, Symbol[],
         ["structural", "sticky-info", "truncation"])
 
     _sa_reg!("structural.autocovariance", _handle_structural_autocovariance,
