@@ -21,10 +21,10 @@ using Tables
 
 const MEM = MacroEconometricModels
 const FRDC_VERSION = let v = pkgversion(@__MODULE__)
-    v === nothing ? "2.0.1" : string(v)
+    v === nothing ? "2.0.2" : string(v)
 end
 const MEMS_VERSION = let v = pkgversion(MacroEconometricModels)
-    v === nothing ? "2.1.3" : string(v)
+    v === nothing ? "2.1.4" : string(v)
 end
 
 public FRDC_VERSION, MEMS_VERSION
@@ -189,6 +189,8 @@ function _register_all_ops!()::Nothing
 end
 
 _register_all_ops!()
+
+include("precompile.jl")
 
 function __init__()
     if isempty(list_ops())

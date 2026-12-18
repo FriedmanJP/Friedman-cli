@@ -166,14 +166,14 @@ struct ParamSpec
     exclusive_max::Union{Nothing,Float64}
 end
 
-@inline _opt_bound_f64(x)::Union{Nothing,Float64} = x === nothing ? nothing : Float64(x)
+@inline _opt_bound_f64(@nospecialize(x))::Union{Nothing,Float64} = x === nothing ? nothing : Float64(x)
 
 function ParamSpec(
     name::Symbol,
     cli_flag::String,
     type::Symbol,
     required::Bool,
-    default::Any,
+    @nospecialize(default::Any),
     choices::Union{Nothing,Vector{String}},
     description::String,
     upstream_kwarg::Union{Nothing,Symbol},
@@ -259,7 +259,7 @@ end
 
 function OpSpec(
     id::String,
-    handler::Function;
+    @nospecialize(handler::Function);
     path::AbstractVector{<:AbstractString} = split(id, "."),
     pillar::Symbol = :core,
     summary::AbstractString = "",
@@ -309,7 +309,7 @@ function OpSpec(
     )
 end
 
-function _json_safe_value(x)
+function _json_safe_value(@nospecialize(x))
     x isa Symbol && return string(x)
     if x isa AbstractVector
         return Any[_json_safe_value(el) for el in x]
@@ -470,7 +470,7 @@ function _parse_int_range_or_value(tok::AbstractString)::Vector{Int}
     return v === nothing ? Int[] : Int[v]
 end
 
-function _throw_type_error(spec::OpSpec, p::ParamSpec, val)
+function _throw_type_error(spec::OpSpec, p::ParamSpec, @nospecialize(val))
     sname = string(p.name)
     esc_name = json_pointer_escape(sname)
     throw(FrdcError(
@@ -489,7 +489,7 @@ function _throw_type_error(spec::OpSpec, p::ParamSpec, val)
     ))
 end
 
-function _coerce_single_param(spec::OpSpec, p::ParamSpec, val)
+function _coerce_single_param(spec::OpSpec, p::ParamSpec, @nospecialize(val))
     t = p.type
     if t in (:string, :handle, :path)
         if val isa AbstractString
@@ -650,7 +650,7 @@ function _coerce_single_param(spec::OpSpec, p::ParamSpec, val)
     _throw_type_error(spec, p, val)
 end
 
-function _validate_choices(spec::OpSpec, p::ParamSpec, coerced)
+function _validate_choices(spec::OpSpec, p::ParamSpec, @nospecialize(coerced))
     choices = p.choices
     choices === nothing && return nothing
     sname = string(p.name)
