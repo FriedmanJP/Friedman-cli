@@ -13,6 +13,7 @@ end
 _C99_BIN_ARG === nothing && (import Friedman)
 
 const ROOT = normpath(joinpath(@__DIR__, "..", ".."))
+const _PROJECT_VERSION = let m = match(r"(?m)^version\s*=\s*\"([^\"]+)\"", read(joinpath(ROOT, "Project.toml"), String)); m === nothing ? "2.0.2" : String(m.captures[1]) end
 const EVAL_JSON_PATH = joinpath(@__DIR__, "agent_doc_eval.json")
 const SMOKE_DOC_FILES = ("README.md", "docs/src/recipes.md", "docs/src/orchestration.md", "docs/src/structural-macro.md", "skills/friedman-cli/references/recipes.md")
 const _MCP_RESOURCES_PROBE_NDJSON = join((
@@ -643,7 +644,7 @@ function _run_c99_mode(c99_bin::String)::Nothing
             _try_json(s) = try _materialize(JSON3.read(s)) catch; nothing end
             baseline_ran += 1
             rc, out, err = _run_c99_exec(bin_abs, ["--version"], workdir, env_dict)
-            (rc != 0 || (!occursin("2.0.1", out) && !occursin("cli_version", out))) &&
+            (rc != 0 || (!occursin(_PROJECT_VERSION, out) && !occursin("cli_version", out))) &&
                 push!(failures, EvalFailure("c99-base", "--version", "rc=$(rc) out=$(first(out, 160)) err=$(first(err, 120))"))
             baseline_ran += 1
             rc, out, err = _run_c99_exec(bin_abs, ["schema"], workdir, env_dict)

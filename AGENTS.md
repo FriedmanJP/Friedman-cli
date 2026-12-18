@@ -1,6 +1,6 @@
 # AGENTS.md — Friedman-cli (`frdc`)
 
-Dual agent contract: **Part 1** operates `frdc` v2.0.1 (`MacroEconometricModels.jl` `=2.1.3`); **Part 2** develops this repo.
+Dual agent contract: **Part 1** operates `frdc` v2.0.2 (`MacroEconometricModels.jl` `=2.1.4`); **Part 2** develops this repo.
 
 ## Part 1 — Operating `frdc` as an Agent
 
@@ -39,7 +39,7 @@ Pointers: [docs/src/quickref.md](docs/src/quickref.md) | [skills/friedman-cli/SK
 ## Part 2 — Developing `Friedman-cli`
 
 ### Constitutional Laws (C1–C6) — See [docs/clirule.md](docs/clirule.md)
-- **C1**: Pin `MacroEconometricModels = "=2.1.3"` (`const MEM`); 100% live `upstream_fn`/`kwarg_decl` parity; all 8 `MacroModelError` subtypes mapped in `map_exception`.
+- **C1**: Pin `MacroEconometricModels = "=2.1.4"` (`const MEM`); 100% live `upstream_fn`/`kwarg_decl` parity; all 8 `MacroModelError` subtypes mapped in `map_exception`.
 - **C2**: 1–3 kebab dot-IDs, long-only `--kebab-case`, Draft 2020-12 schemas (`additionalProperties = false`), handlers `(params::Dict{Symbol,Any}, ctx::ExecutionContext)`.
 - **C3**: Request state in `ExecutionContext` (`Base.ScopedValues`); zero `redirect_std*`, `Random.seed!`, runtime `ENV` writes, `threadid()`, `@eval`/`Core.eval`, bare `error`/`@assert`, or unlocked globals (`invokelatest` zero in DSL/core, permitted only in optional `src/engine/distributed_burst.jl`). Caps: **`<= 800 LOC`** (`src/`/`test/`), **`<= 750 LOC`** (`docs/`).
 - **C4**: Direct `MEM.report()`, columnar `Tables.jl` (`"NaN"`/`"Inf"`/`"-Inf"` vs `null`), headless `plot_result`/`save_plot` only.

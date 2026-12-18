@@ -134,7 +134,8 @@ Communication across `bin/frdc`, `bin/frdc __overwatch`, and `bin/frdc-engine` u
 
 ## Cross-Platform Builds, Packaging & `GPL-3.0-only` Compliance
 
-- **Dev Wrapper & Strict C99 Verification**: `julia --project tools/build_thin_wrapper.jl --output-dir build/dev-wrapper [--strict --sanitize]` compiles `bin/frdc` + `share/frdc/cli_cache.bin` + a `bin/frdc-engine` Julia shim (also usable for local source/macOS builds; pre-built release archives are not distributed for macOS).
+- **Zero-Dep Native Pkgimage Workload (`src/precompile.jl`)**: Uses Julia `1.13+` `ccall(:jl_tag_newly_inferred_enable, Cvoid, ())` (`FRDC_PRECOMPILE_WORKLOAD=1` default, zero extra `[deps]`) to pre-bake CLI parsing, schema validation, Envelope v2/JSON3/`Tables.jl` rendering, JLD2 v2 handle I/O, decoupled Cholesky `irf` & linear 1-eq `gensys` solve, zero-`eval` DSL, DAG `ObjectArena`, `IPCFrame` v2/v3, and MCP stdio framing into the shared mmap'd `Friedman` pkgimage (`_pc_reset_state!` clears all caches/counters at exit).
+- **Dev Wrapper & Strict C99 Verification**: `julia --project tools/build_thin_wrapper.jl --output-dir build/dev-wrapper [--strict --sanitize]` compiles `bin/frdc` (`-O1` under `--sanitize`, `-O2` default) + `share/frdc/cli_cache.bin` + a `bin/frdc-engine` Julia shim (also usable for local source/macOS builds; pre-built release archives are not distributed for macOS).
 - **Standalone Release Bundles (`build_release.jl`, repo root)**: Compiles `PackageCompiler.create_app()` (`-O1 --strip-metadata`, `compress_sysimage = true`, `include_lazy_artifacts = false`, `include_transitive_dependencies = false`) for **3 release targets**:
   - **Linux `x86_64`** (`frdc-v<ver>-linux-x86_64.tar.gz`)
   - **Linux `ARM64`** (`frdc-v<ver>-linux-arm64.tar.gz`)

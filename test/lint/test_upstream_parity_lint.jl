@@ -155,7 +155,8 @@ const _RETIRED_UPSTREAM_FUNCS = Set{Symbol}([
     :pvar_oirf, :pvar_girf, :pvar_irf, :pvar_bootstrap_irf, :qirf,
     :favar_panel_irf, :sdfm_panel_irf, :qfavar_panel_irf, :lp_fevd, :pvar_fevd,
     :pvar_fevd_result, :spectral_fevd, :favar_panel_forecast, :qfavar_panel_forecast,
-    :nowcast_gdfm, :print_table,
+    :nowcast_gdfm, :print_table, :save_result, :load_result,
+    :long_run_variance, :long_run_covariance,
 ])
 
 function _check_op_upstream_parity(spec::Friedman.OpSpec)::Vector{String}
@@ -199,9 +200,9 @@ function _lint_src_for_retired_upstream(rel::String, raw::String)::Vector{String
     return hits
 end
 
-@testset "Law C1: Upstream MacroEconometricModels v2.1.3 Parity Lint" begin
-    @testset "1.1 MacroEconometricModels pinned version == 2.1.3" begin
-        @test pkgversion(_MEM) == v"2.1.3"
+@testset "Law C1: Upstream MacroEconometricModels v2.1.4 Parity Lint" begin
+    @testset "1.1 MacroEconometricModels pinned version == 2.1.4" begin
+        @test pkgversion(_MEM) == v"2.1.4"
     end
 
     @testset "1.2 All 8 MacroModelError subtypes explicitly mapped in Friedman.map_exception" begin

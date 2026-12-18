@@ -119,11 +119,73 @@ function diff_manifests(m1, m2; include_timestamp::Bool = false)::Dict{String,An
     return diff_manifests(manifest_to_dict(m1), manifest_to_dict(m2); include_timestamp = include_timestamp)
 end
 
+function _repro_call_lines(tname::String, m::AbstractDict)::Vector{String}
+    tname == "ImpulseResponse" && return String[
+        "model = load_model(\"source_model.jld2\")  # source VARModel or PVARModel",
+        "rep = reproduce(obj, model)",
+    ]
+    tname == "DIDResult" && return String[
+        "pd = load_model(\"source_panel.jld2\")  # source PanelData",
+        "rep = reproduce(obj, pd)",
+    ]
+    tname == "MSForecast" && return String[
+        "model = load_model(\"source_ms_model.jld2\")  # source MSModel",
+        "rep = reproduce(obj, model)",
+    ]
+    tname == "STARForecast" && return String[
+        "model = load_model(\"source_star_model.jld2\")  # source STARModel",
+        "rep = reproduce(obj, model)",
+    ]
+    tname == "ThresholdForecast" && return String[
+        "model = load_model(\"source_threshold_model.jld2\")  # source ThresholdModel",
+        "rep = reproduce(obj, model)",
+    ]
+    tname == "HansenLinearityTest" && return String[
+        "y, X, q = load_model(\"source_linearity_inputs.jld2\")  # original (y, X, q) data",
+        "rep = reproduce(obj, y, X, q)",
+    ]
+    tname == "OPPResult" && return String[
+        "fc, ce, loss = load_model(\"source_opp_inputs.jld2\")  # (PolicyForecast, PolicyCausalEffects, PolicyLoss)",
+        "rep = reproduce(obj, fc, ce, loss)",
+    ]
+    tname == "BayesianDSGESimulation" && return String[
+        "post = load_model(\"source_bayesian_dsge.jld2\")  # source BayesianDSGE",
+        "rep = reproduce(obj, post)",
+    ]
+    tname == "GrowthAtRiskResult" && return String[
+        "source = load_model(\"source_gar.jld2\")  # original data matrix X or QuantileFactorGrid",
+        "rep = reproduce(obj, source)",
+    ]
+    (tname == "SovereignMoments" || tname == "SovereignEventStudy") && return String[
+        "sol = load_model(\"source_sovereign_solution.jld2\")  # source SovereignDefaultSolution",
+        "rep = reproduce(obj, sol)",
+    ]
+    tname == "QFMICResult" && return String[
+        "X = load_model(\"source_panel_matrix.jld2\")  # original panel matrix X",
+        "rep = reproduce(obj, X)",
+    ]
+    tname == "GMMMomentSelectionResult" && return String[
+        "model = load_model(\"source_var_model.jld2\")  # source VARModel",
+        "rep = reproduce(obj, model)",
+    ]
+    if tname == "FHLZModel"
+        st = get(m, "settings", nothing)
+        if st isa AbstractDict && get(st, "has_missing", false) === true
+            return String[
+                "X_raw = load_model(\"source_raw_panel.jld2\")  # raw pre-imputation panel X_raw (allow_missing=true)",
+                "rep = reproduce(obj, X_raw)",
+            ]
+        end
+    end
+    return String["rep = reproduce(obj)"]
+end
+
 """
     export_julia_script(meta::AbstractDict) -> String
 
 Generate a clean standalone Julia reproduction script for a saved `.jld2` handle
-from its inspected metadata or manifest dictionary.
+from its inspected metadata or manifest dictionary, emitting multi-argument
+`reproduce(obj, source)` templates for source-dependent result types.
 """
 function export_julia_script(meta::AbstractDict)::String
     m_raw = get(meta, "manifest", nothing)
@@ -165,7 +227,9 @@ function export_julia_script(meta::AbstractDict)::String
         println(io, "obj = load_model(", repr(path_str), "; verify_integrity=true)")
     end
     println(io, "if has_manifest(obj)")
-    println(io, "    rep = reproduce(obj)")
+    for line in _repro_call_lines(tname, m)
+        println(io, "    ", line)
+    end
     println(io, "    report(rep)")
     println(io, "    if !(hasproperty(rep, :matched) && rep.matched === true)")
     println(io, "        println(stderr, \"Reproduction mismatch\")")

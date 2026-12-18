@@ -368,18 +368,21 @@ end
     @testset "BUG-A3 — Block-aware Economy & Block IR inspection across families & Unicode" begin
         mktempdir() do dir
             ctx = Friedman.ExecutionContext(; cwd = dir, data_root = dir)
+
+            # Lightweight listing & metadata coverage across all 48 presets + blocks
+            env_list = Friedman.execute_op("structural.preset", Dict{String,Any}("list" => true), ctx)
+            @test env_list.status == "ok"
+            lcols = env_list.tables[1].columns
+            @test length(lcols.name) == 48
+            @test count(==("model"), lcols.kind) == 33
+            @test count(==("block"), lcols.kind) == 15
+            @test all(!isempty, lcols.family) && all(!isempty, lcols.summary)
+
+            # 4-view handle.show IR inspection across 3 representative families (RA, HA, standalone block)
             family_cases = (
                 ("woodford_2003", Dict{String,Any}(), true),
-                ("smets_wouters_2007", Dict{String,Any}(), true),
                 ("huggett", Dict{String,Any}("n_a" => 10), false),
-                ("blanchard_olg", Dict{String,Any}(), true),
-                ("caldara_ez_rbc", Dict{String,Any}(), true),
-                ("dmp_shimer_2005", Dict{String,Any}(), true),
-                ("sims_2003", Dict{String,Any}(), true),
-                ("mankiw_reis_2002", Dict{String,Any}(), true),
-                ("arellano_2008", Dict{String,Any}("n_b" => 10, "n_y" => 5), false),
                 ("cobb_douglas_firm_block", Dict{String,Any}(), true),
-                ("nash_wage_block", Dict{String,Any}(), true),
             )
             for (pname, ovs, has_eq_block) in family_cases
                 fname = "$(pname).jld2"

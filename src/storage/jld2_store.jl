@@ -84,7 +84,13 @@ const _JLD2_PREFIX = UInt8[
     0x4a, 0x75, 0x6c, 0x69, 0x61, 0x20, 0x64, 0x61, 0x74, 0x61, 0x20, 0x66, 0x69, 0x6c, 0x65,
 ]
 
-_bundle_slot(k::AbstractString)::String = replace(String(k), "%" => "%25", "/" => "%2F")
+function _bundle_slot(k::AbstractString)::String
+    s = String(k)
+    s == "" && return "%00"
+    s == "." && return "%2E"
+    s == ".." && return "%2E%2E"
+    return replace(s, "%" => "%25", "/" => "%2F")
+end
 
 function _stage_path(dest::AbstractString; ext::AbstractString = ".jld2")::String
     abs_dest = abspath(String(dest))
@@ -217,6 +223,9 @@ function _jld2_artifact_meta(info::AbstractDict; key::Union{Nothing,String} = no
         "format_version" => get(info, "format_version", 2),
         "bundle" => get(info, "bundle", false) === true,
     )
+    bkind = String(get(info, "bundle_kind", "dict"))
+    haskey(info, "bundle_kind") && (meta["bundle_kind"] = bkind)
+    haskey(info, "bundle_length") && (meta["bundle_length"] = Int(info["bundle_length"]))
     if key !== nothing
         entries = get(info, "entries", Dict{String,Any}())
         entry = entries isa AbstractDict ? get(entries, key, Dict{String,Any}()) : Dict{String,Any}()
@@ -225,7 +234,7 @@ function _jld2_artifact_meta(info::AbstractDict; key::Union{Nothing,String} = no
             haskey(entry, "payload_sha256") && (meta["payload_sha256"] = string(entry["payload_sha256"]))
         end
         if entries isa AbstractDict
-            meta["bundle_keys"] = sort!(String[string(k) for k in keys(entries)])
+            meta["bundle_keys"] = _sorted_entry_keys(entries; bundle_kind = bkind)
         end
     else
         haskey(info, "type") && (meta["julia_type"] = string(info["type"]))
@@ -347,6 +356,7 @@ function _save_bundle_entry_jld2(
                             dst_f["header"] = Dict{String,Any}(
                                 "format_version" => 2,
                                 "bundle" => true,
+                                "bundle_kind" => "dict",
                                 "note" => isempty(note) ? String(get(root_hdr, "note", "")) : String(note),
                                 "package_version" => get(new_eh, "package_version", get(root_hdr, "package_version", MEMS_VERSION)),
                                 "julia_version" => string(VERSION),
@@ -366,6 +376,7 @@ function _save_bundle_entry_jld2(
                     dst_f["header"] = Dict{String,Any}(
                         "format_version" => 2,
                         "bundle" => true,
+                        "bundle_kind" => "dict",
                         "note" => String(note),
                         "package_version" => get(new_eh, "package_version", MEMS_VERSION),
                         "julia_version" => string(VERSION),
@@ -508,8 +519,14 @@ struct _LoadPlan
     digest::String
 end
 
-_sorted_entry_keys(entries)::Vector{String} =
-    entries isa AbstractDict ? sort!(String[string(k) for k in keys(entries)]) : String[]
+function _sorted_entry_keys(entries; bundle_kind::AbstractString = "dict")::Vector{String}
+    entries isa AbstractDict || return String[]
+    ks = String[string(k) for k in keys(entries)]
+    if bundle_kind == "vector"
+        return sort!(ks; by = k -> something(tryparse(Int, k), typemax(Int)))
+    end
+    return sort!(ks)
+end
 
 function _read_model_info_safe(dest::String, fp::String, ref_raw::String)::Dict{String,Any}
     try
@@ -538,9 +555,10 @@ function _validate_load_header(info::AbstractDict, dest::String, href::HandleRef
     ))
 
     is_bundle = get(info, "bundle", false) === true
+    bkind = String(get(info, "bundle_kind", "dict"))
     if href.key === nothing
         if is_bundle
-            avail = _sorted_entry_keys(get(info, "entries", nothing))
+            avail = _sorted_entry_keys(get(info, "entries", nothing); bundle_kind = bkind)
             throw(FrdcError(
                 "data/bundle-key-required",
                 "Handle '$(dest)' is a multi-object bundle; specify a #key selector.";
@@ -559,7 +577,7 @@ function _validate_load_header(info::AbstractDict, dest::String, href::HandleRef
     ))
     entries = get(info, "entries", nothing)
     if !(entries isa AbstractDict) || !haskey(entries, href.key)
-        avail = _sorted_entry_keys(entries)
+        avail = _sorted_entry_keys(entries; bundle_kind = bkind)
         throw(FrdcError(
             "data/key-not-found",
             "Bundle '$(dest)' does not contain key '$(href.key)'.";
@@ -680,6 +698,7 @@ function inspect_handle(
     get(info, "spill", false) === true && return _format_spill_inspect_info(info, dest, href, fbytes, fsha)
 
     is_bundle = get(info, "bundle", false) === true
+    bkind = String(get(info, "bundle_kind", "dict"))
     if href.key !== nothing
         is_bundle || throw(FrdcError(
             "data/not-a-bundle", "Handle '$(dest)' is a single-object file, not a bundle.";
@@ -687,7 +706,7 @@ function inspect_handle(
         ))
         entries = get(info, "entries", nothing)
         if !(entries isa AbstractDict) || !haskey(entries, href.key)
-            avail = _sorted_entry_keys(entries)
+            avail = _sorted_entry_keys(entries; bundle_kind = bkind)
             throw(FrdcError(
                 "data/key-not-found", "Bundle '$(dest)' has no key '$(href.key)'.";
                 exit_code = 3, field = "key",
@@ -721,7 +740,7 @@ function inspect_handle(
                 emap[string(ek)] = ev isa AbstractDict ? _repro_sanitize(ev) : ev
             end
             out["entries"] = emap
-            out["keys"] = _sorted_entry_keys(v)
+            out["keys"] = _sorted_entry_keys(v; bundle_kind = bkind)
         else
             out[ks] = _repro_sanitize(v)
         end

@@ -41,11 +41,12 @@ end
 """
     normalize_upstream_report(obj, text::AbstractString, backend::Symbol=:text) -> String
 
-Normalize 1-based horizon column labels (`h=1`, `h=4`, `h = 1`, ...) emitted by
-upstream `MacroEconometricModels.report` on 0-based IRF/LP objects (whose tabular
-`:horizon` starts at `0`, such as `ImpulseResponse`, `BayesianImpulseResponse`,
-`StructuralLP`, and `QuantileImpulseResponse`) to 0-based horizon labels (`h=0`,
-`h=3`, `h = 0`, ...) across `:text`, `:latex`, and `:html` backends.
+Ensure 0-based horizon labels (`h=0`, `h = 0..H-1`) across `:text`, `:latex`, and
+`:html` reports on 0-based IRF/LP objects (whose tabular `:horizon` starts at `0`,
+such as `ImpulseResponse`, `BayesianImpulseResponse`, `StructuralLP`,
+`QuantileImpulseResponse`, and `OccBinIRF`). Reports that already include `h=0` or
+`h = 0` (emitted natively in `MacroEconometricModels` `v2.1.4+`) return verbatim;
+any residual 1-based `h=1` column headers are shifted to 0-based `h=0`.
 """
 function normalize_upstream_report(
     obj,

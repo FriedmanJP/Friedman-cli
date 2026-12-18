@@ -1,12 +1,12 @@
 ---
 name: friedman-cli
-description: "Operate Friedman-cli (frdc v2.0.1) over MacroEconometricModels.jl v2.1.3 for econometrics, time-series, VAR/BVAR/SVAR/LP/IRF/FEVD/HD, cross-section/IV/panel/DiD, unit-root/cointegration, input-output/Baqaee-Farhi, structural DSGE/HANK/OLG/sovereign/RI/SAM models, JSON DAGs, homotopy sweeps, async jobs, headless plots, reports, and MCP."
+description: "Operate Friedman-cli (frdc v2.0.2) over MacroEconometricModels.jl v2.1.4 for econometrics, time-series, VAR/BVAR/SVAR/LP/IRF/FEVD/HD, cross-section/IV/panel/DiD, unit-root/cointegration, input-output/Baqaee-Farhi, structural DSGE/HANK/OLG/sovereign/RI/SAM models, JSON DAGs, homotopy sweeps, async jobs, headless plots, reports, and MCP."
 license: GPL-3.0-only
 ---
 
 # Friedman-cli (`frdc`) Agent Skill
 
-Drive `frdc` **v2.0.1** (`MacroEconometricModels.jl` `=2.1.3`) reliably on shot 1 via Envelope v2 JSON, `< 10 ms` C99 CLI / `< 1 ms` MCP discovery, and RFC 6902 self-healing.
+Drive `frdc` **v2.0.2** (`MacroEconometricModels.jl` `=2.1.4`) reliably on shot 1 via Envelope v2 JSON, `< 10 ms` C99 CLI / `< 1 ms` MCP discovery, and RFC 6902 self-healing.
 
 ## 1. Invocation Grammar & Handle Rules
 
@@ -37,7 +37,7 @@ Drive `frdc` **v2.0.1** (`MacroEconometricModels.jl` `=2.1.3`) reliably on shot 
 | `0x0200` | `reporting` | `2` | Polymorphic tri-backend report (text/latex/html) & citations | [reporting](https://api.friedman.jp/MacroEconometricModels.jl/stable/api/reporting/) |
 | `0x0400` | `plotting` | `1` | Headless SVG/PNG/PDF/HTML plotting (--describe, --var-labels, --batch) | [plotting](https://api.friedman.jp/MacroEconometricModels.jl/stable/api/plotting/) |
 | `0x0800` | `control` | `18` | schema, run (DAG), sweep, job.*, serve (MCP), daemon.*, cache.* | — |
-| `0x0FFF` | **Total** | **403** | `385` domain + `18` control (`frdc` v2.0.1 / MEMs v2.1.3) | [docs](https://api.friedman.jp/MacroEconometricModels.jl/stable/) |
+| `0x0FFF` | **Total** | **403** | `385` domain + `18` control (`frdc` v2.0.2 / MEMs v2.1.4) | [docs](https://api.friedman.jp/MacroEconometricModels.jl/stable/) |
 <!-- END GENERATED: PILLAR_TABLE -->
 
 ## 3. Execution Mode Decision Tree
@@ -60,7 +60,7 @@ Drive `frdc` **v2.0.1** (`MacroEconometricModels.jl` `=2.1.3`) reliably on shot 
 6. **Single vs `#key`**: Never load bundle without `#key` or save `#key` into single `.jld2`.
 7. **Non-serializable types**: Never `--save` `LeontiefModel`, `GhoshModel`, `CompiledEconomy`, `PlotOutput`.
 8. **Multi-table `--select` & `--var-labels`**: Pair `--view <name> --select <cols>`; check `plot --describe` before `--var-labels` (e.g., `KalmanSmootherResult`, not `ImpulseResponse`).
-9. **Structural handles**: `Economy` needs `--data` in `structural.estimate`; `EstimationProblem` makes it optional; `--priors`/`--observe` accept handles, JSON strings, or inline objects (`:handle_or_json`); `structural.predictive --mode check` supports `--cols` and auto-subsets by `obj.observables`.
+9. **Structural handles**: `Economy` needs `--data` in `structural.estimate`; `EstimationProblem` makes it optional; `--priors`/`--observe`/`--moments`/`--moments-vcov` accept handles, JSON strings, or inline objects (`:handle_or_json`); `structural.occbin` defaults to `--no-anticipated` (GI-2015 sequential shocks; pass `--anticipated` for perfect foresight); `structural.predictive --mode check` supports `--cols` and auto-subsets by `obj.observables`.
 10. **Estimator opts**: `HMC`/`NUTS`=`burnin`, `SMC`=`n_smc`, `SMC2`=`n_smc`+`n_particles`, `DSGEVAR`=`n_particles`, `tpf`=`--measurement-error`.
 11. **Heavy Bayesian**: Run `structural.estimate --scout` first; apply `suggested_patch` or `--unsafe-allow-heavy --async`.
 12. **`--parallel distributed`**: Keep default `auto`; `distributed` requires `>= 32 GiB` RAM (or `FRDC_WORKER_MEM_BUDGET_MB >= 750*N`).
@@ -78,4 +78,4 @@ Parse Envelope v2 stdout (`schema_version == 2`, exits `0..6`/`130`). If `status
 - [references/recipes.md](references/recipes.md) — Verified copy-paste commands across all 11 pillars, DAG, sweep, jobs, MCP.
 - [references/structural-dsl.md](references/structural-dsl.md) — Mode A JSON, Mode B zero-`eval` DSL macros/budgets, solvers/estimators/filters, `--scout`, OPP.
 - [references/error-recovery.md](references/error-recovery.md) — Exit codes `0..6`/`130`, namespaces, RFC 6902 patterns, spill recovery, sweep checks.
-- [references/overwatch-env.md](references/overwatch-env.md) — Overwatch T0–T4 / DRR / AIMD, 32 GiB distributed gate, WAL rules, all 26 user `FRDC_*` vars.
+- [references/overwatch-env.md](references/overwatch-env.md) — Overwatch T0–T4 / DRR / AIMD, 32 GiB distributed gate, WAL rules, all 27 user `FRDC_*` vars.

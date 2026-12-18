@@ -5,7 +5,7 @@
 # Licensed under GPL-3.0-only. See LICENSE for details.
 
 mutable struct _CompiledCacheState
-    entries::Dict{String,Tuple{UInt64,MEM.CompiledEconomy}}
+    entries::Dict{String,Tuple{UInt64,MEM.CompiledEconomy{MEM.TapeKernel}}}
     clock::UInt64
     max_entries::Int
     hits::Int
@@ -24,7 +24,7 @@ struct CompiledEconomyCache
 end
 
 CompiledEconomyCache(; max_entries::Int = 64) = CompiledEconomyCache(
-    Base.Lockable(_CompiledCacheState(Dict{String,Tuple{UInt64,MEM.CompiledEconomy}}(), UInt64(0), max(1, max_entries), 0, 0, 0), ReentrantLock()),
+    Base.Lockable(_CompiledCacheState(Dict{String,Tuple{UInt64,MEM.CompiledEconomy{MEM.TapeKernel}}}(), UInt64(0), max(1, max_entries), 0, 0, 0), ReentrantLock()),
 )
 
 const GLOBAL_COMPILED_CACHE = CompiledEconomyCache(; max_entries = 64)
@@ -157,7 +157,7 @@ end
 
 function compiled_cache_get_or_compile(
     target::Union{MEM.Economy,MEM.EconomyIR}; cache::CompiledEconomyCache = GLOBAL_COMPILED_CACHE,
-)::MEM.CompiledEconomy
+)::MEM.CompiledEconomy{MEM.TapeKernel}
     ir = target isa MEM.Economy ? target.ir : target
     key = compiled_cache_key(ir)
     cached = lock(cache.state) do st
@@ -182,7 +182,7 @@ function compiled_cache_get_or_compile(
     return compiled
 end
 
-compiled_cache_get_or_compile(cache::CompiledEconomyCache, target::Union{MEM.Economy,MEM.EconomyIR})::MEM.CompiledEconomy =
+compiled_cache_get_or_compile(cache::CompiledEconomyCache, target::Union{MEM.Economy,MEM.EconomyIR})::MEM.CompiledEconomy{MEM.TapeKernel} =
     compiled_cache_get_or_compile(target; cache = cache)
 
 function _update_economy_params_cached(
@@ -192,7 +192,7 @@ function _update_economy_params_cached(
     new_blocks, new_blk_irs = MEM.AbstractBlock[], MEM.BlockIR[]
     for blk in econ.blocks
         if blk isa MEM.EquationBlock
-            nb = _cc_clone_block(blk.ir, upd); push!(new_blocks, MEM.EquationBlock(nb)); push!(new_blk_irs, nb)
+            nb = _cc_clone_block(blk.ir, upd); push!(new_blocks, MEM.EquationBlock(nb, blk.kernel_cache)); push!(new_blk_irs, nb)
         else
             push!(new_blocks, blk)
         end
@@ -200,7 +200,7 @@ function _update_economy_params_cached(
     new_ir = _cc_clone_ir(econ.ir, isempty(new_blk_irs) ? econ.ir.blocks : new_blk_irs, _cc_rewrite_params(econ.ir.parameters, upd))
     ce_new = (isempty(econ.ir.agents) && all(b -> b isa MEM.EquationBlock, new_blocks)) ?
         compiled_cache_get_or_compile(new_ir; cache = cache) : nothing
-    return MEM.Economy(econ.name, Tuple(new_blocks), new_ir, ce_new)
+    return MEM.Economy(econ.name, new_blocks, new_ir, ce_new)
 end
 
 function compiled_cache_stats(cache::CompiledEconomyCache = GLOBAL_COMPILED_CACHE)::Dict{String,Any}

@@ -808,8 +808,8 @@ static void mcp_emit_tool_error_envelope(
     yyjson_mut_doc_set_root(edoc, eroot);
 
     const frdc_pack_t *pack = st ? st->pack : NULL;
-    const char *cli_v = (pack && pack->cli_version) ? pack->cli_version : "2.0.1";
-    const char *mems_v = (pack && pack->mems_version) ? pack->mems_version : "2.1.3";
+    const char *cli_v = (pack && pack->cli_version) ? pack->cli_version : "2.0.2";
+    const char *mems_v = (pack && pack->mems_version) ? pack->mems_version : "2.1.4";
     const char *jl_v = (pack && pack->julia_version) ? pack->julia_version : "1.13";
 
     yyjson_mut_obj_add_int(edoc, eroot, "schema_version", 2);
@@ -2156,7 +2156,7 @@ static void mcp_dispatch_json_line(mcp_state_t *st, const char *line, size_t lin
             yyjson_mut_obj_add_str(rdoc, info, "name", "friedman-cli");
             yyjson_mut_obj_add_str(
                 rdoc, info, "version",
-                st->pack->cli_version ? st->pack->cli_version : "2.0.1");
+                st->pack->cli_version ? st->pack->cli_version : "2.0.2");
             yyjson_mut_obj_add_val(rdoc, res, "serverInfo", info);
 
             if (st->pack->mcp_instructions && st->pack->mcp_instructions[0] != '\0') {

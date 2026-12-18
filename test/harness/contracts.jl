@@ -44,7 +44,7 @@ const _ERROR_CODE_RE = r"^(internal|usage|data|spec|model|env)/[a-z0-9][a-z0-9-]
 const _SHA256_RE = r"^[0-9a-f]{64}$"
 const _PNG_MAGIC = UInt8[0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]
 
-function _to_str_dict(x)::Dict{String,Any}
+function _to_str_dict(@nospecialize(x))::Dict{String,Any}
     if x isa AbstractString
         return _to_str_dict(JSON3.read(String(x)))
     end
@@ -66,7 +66,7 @@ Assert that an `ErrorPayload` dictionary (or `FrdcError`) conforms to `schema/en
 with canonical namespaced code, deterministic exit code in `1:6`, boolean `retryable`,
 and non-empty machine-actionable message.
 """
-function assert_error_self_healing(err_dict; expected_exit::Union{Nothing,Int} = nothing)
+function assert_error_self_healing(@nospecialize(err_dict); expected_exit::Union{Nothing,Int} = nothing)
     d = err_dict isa Friedman.FrdcError ? Friedman.error_to_dict(err_dict) : _to_str_dict(err_dict)
     @test haskey(d, "code") && d["code"] isa AbstractString
     @test occursin(_ERROR_CODE_RE, String(d["code"]))
@@ -89,7 +89,7 @@ end
 Validate a JSON string or parsed JSON dictionary against the Envelope v2 contract
 defined in `schema/envelope-v2.json`.
 """
-function assert_envelope_v2(json_obj)::Dict{String,Any}
+function assert_envelope_v2(@nospecialize(json_obj))::Dict{String,Any}
     env = _to_str_dict(json_obj)
     @test Set(keys(env)) == _REQUIRED_ENV_KEYS
     @test env["schema_version"] == 2
@@ -154,7 +154,7 @@ end
 Assert byte-for-byte equality (modulo CRLF normalization) between `cli_text` and
 direct `MacroEconometricModels.with_display_backend(backend)` + `report(io, obj)`.
 """
-function assert_report_parity(obj, cli_text::AbstractString; backend::Symbol = :text)
+function assert_report_parity(@nospecialize(obj), cli_text::AbstractString; backend::Symbol = :text)
     raw_ref = _MEM.with_display_backend(backend) do
         sprint() do io
             eff_cl = Friedman.default_coef_conf_level(obj)
@@ -177,7 +177,7 @@ function assert_report_parity(obj, cli_text::AbstractString; backend::Symbol = :
     return norm_ref
 end
 
-function _cells_equivalent(ref_val, wire_val)::Bool
+function _cells_equivalent(@nospecialize(ref_val), @nospecialize(wire_val))::Bool
     if ref_val === nothing || ref_val isa Missing
         return wire_val === nothing || wire_val isa Missing
     elseif ref_val isa AbstractFloat
@@ -203,7 +203,7 @@ Verify that `envelope_tables` faithfully stream `Tables.columntable(obj)` column
 row counts, and cell values (including lossless `"NaN"`/`"Inf"`/`"-Inf"` float encoding
 and `null` for `missing`).
 """
-function assert_tables_stream(obj, envelope_tables; conf_level::Union{Nothing,Real} = nothing)
+function assert_tables_stream(@nospecialize(obj), @nospecialize(envelope_tables); conf_level::Union{Nothing,Real} = nothing)
     @test envelope_tables isa AbstractVector
     @test !isempty(envelope_tables)
     first_tbl = envelope_tables[1]
@@ -262,13 +262,19 @@ function assert_tables_stream(obj, envelope_tables; conf_level::Union{Nothing,Re
 end
 
 """
-    assert_jld2_roundtrip(obj, tmpdir)
+    assert_jld2_roundtrip(obj, tmpdir; expected_report=nothing, check_report=true)
 
 Persist `obj` to a temporary `.jld2` archive via `Friedman.save_handle`, inspect its
 O(1) header via `Friedman.inspect_handle`, reload via `Friedman.load_handle` with
-SHA-256 verification, and assert type and report/table fidelity.
+SHA-256 verification, and assert type and report/table fidelity. Pass `expected_report`
+when the caller already rendered `obj`'s `:text` report to skip a duplicate render.
 """
-function assert_jld2_roundtrip(obj, tmpdir::AbstractString)
+function assert_jld2_roundtrip(
+    @nospecialize(obj),
+    tmpdir::AbstractString;
+    expected_report::Union{Nothing,AbstractString} = nothing,
+    check_report::Bool = true,
+)
     ctx = Friedman.ExecutionContext(; cwd = String(tmpdir), data_root = String(tmpdir))
     fname = "roundtrip_$(string(nameof(typeof(obj)))).jld2"
     art = Friedman.save_handle(obj, fname; ctx = ctx)
@@ -284,8 +290,8 @@ function assert_jld2_roundtrip(obj, tmpdir::AbstractString)
 
     reloaded = Friedman.load_handle(fname; ctx = ctx, verify_integrity = true, cache = nothing)
     @test typeof(reloaded) == typeof(obj)
-    if hasmethod(_MEM.report, Tuple{IO,typeof(obj)})
-        orig_rep, _ = Friedman.render_report(obj; backend = :text)
+    if check_report && hasmethod(_MEM.report, Tuple{IO,typeof(obj)})
+        orig_rep = expected_report === nothing ? first(Friedman.render_report(obj; backend = :text)) : expected_report
         rel_rep, _ = Friedman.render_report(reloaded; backend = :text)
         @test _normalize_newlines(rel_rep) == _normalize_newlines(orig_rep)
     end
@@ -299,7 +305,7 @@ Export `obj` headlessly via `Friedman.export_plot` across all requested formats 
 validate file existence, SHA-256 digests, and binary/XML/HTML headers.
 """
 function assert_plot_export(
-    obj,
+    @nospecialize(obj),
     tmpdir::AbstractString;
     formats::Tuple = (:svg, :png, :pdf, :html),
 )::Dict{Symbol,Friedman.ArtifactPayload}

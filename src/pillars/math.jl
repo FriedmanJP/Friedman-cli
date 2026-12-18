@@ -646,11 +646,11 @@ function register_math_ops!()::Nothing
         summary = "Compute matrix inverse with condition-number guard and Moore-Penrose pseudoinverse fallback.",
         params = [
             ParamSpec(:matrix; type = :path, required = true, description = "Square input matrix (inline JSON 2D array, CSV/JSON file, or handle)."),
-            ParamSpec(:rcond_tol; type = :float, default = nothing, description = "Reciprocal condition-number threshold (0 disables guard).", upstream_kwarg = :rcond_tol),
-            ParamSpec(:silent; type = :bool, default = true, description = "Suppress near-singularity warnings.", upstream_kwarg = :silent),
+            ParamSpec(:rcond_tol; type = :float, default = nothing, description = "Reciprocal condition-number threshold (0 disables guard)."),
+            ParamSpec(:silent; type = :bool, default = true, description = "Suppress near-singularity warnings."),
         ],
-        upstream_fn = :robust_inv,
-        upstream_kwargs = [:silent, :rcond_tol],
+        upstream_fn = nothing,
+        upstream_kwargs = Symbol[],
         accepts_handle = true,
         tags = ["math", "robust-inv", "inverse", "linear-algebra"],
     ))
@@ -662,11 +662,11 @@ function register_math_ops!()::Nothing
         summary = "Compute lower Cholesky factor with automatic scale-relative diagonal jitter regularization.",
         params = [
             ParamSpec(:matrix; type = :path, required = true, description = "Square symmetric matrix (inline JSON 2D array, CSV/JSON file, or handle)."),
-            ParamSpec(:rel_jitter; type = :float, default = 1.0e-10, description = "Scale-relative base jitter coefficient.", upstream_kwarg = :rel_jitter),
-            ParamSpec(:silent; type = :bool, default = true, description = "Suppress jitter warnings.", upstream_kwarg = :silent),
+            ParamSpec(:rel_jitter; type = :float, default = 1.0e-10, description = "Scale-relative base jitter coefficient."),
+            ParamSpec(:silent; type = :bool, default = true, description = "Suppress jitter warnings."),
         ],
-        upstream_fn = :safe_cholesky,
-        upstream_kwargs = [:rel_jitter, :silent],
+        upstream_fn = nothing,
+        upstream_kwargs = Symbol[],
         accepts_handle = true,
         tags = ["math", "cholesky", "safe-cholesky", "linear-algebra"],
     ))

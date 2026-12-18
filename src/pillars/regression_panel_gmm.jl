@@ -557,7 +557,7 @@ function register_regression_panel_gmm_ops!()::Nothing
         _rp_p(:theta0, :array_float; desc = "Optional initial parameter guess."),
         _rp_p(:sim_ratio, :int; def = 5, desc = "Simulated-to-observed sample length ratio.", ukw = :sim_ratio),
         _rp_p(:burn, :int; def = 100, desc = "Simulator burn-in periods.", ukw = :burn),
-        _rp_p(:weighting, :symbol; def = :two_step, ch = ["identity", "two_step"], desc = "SMM weighting scheme.", ukw = :weighting),
+        _rp_p(:weighting, :symbol; def = :two_step, ch = ["identity", "two_step", "iterated"], desc = "SMM weighting scheme.", ukw = :weighting),
         _rp_p(:bounds, :json; desc = "Optional {\"lower\":[...],\"upper\":[...]} parameter bounds.", ukw = :bounds),
         _rp_p(:hac, :bool; def = true, desc = "Use HAC covariance for weighting matrix.", ukw = :hac),
         _rp_p(:bandwidth, :int; def = 0, desc = "HAC bandwidth (0=auto).", ukw = :bandwidth),

@@ -180,7 +180,7 @@ end
 
 _h_tp_hadri(p::Dict{Symbol,Any}, c::ExecutionContext) = MEM.test_hadri(_tp_load_panel_ur(p, c); trend = p[:trend], hetero = p[:hetero], cs_demean = p[:cs_demean], kernel = p[:kernel], bandwidth = p[:bandwidth] === nothing ? :auto : p[:bandwidth])
 _h_tp_breitung(p::Dict{Symbol,Any}, c::ExecutionContext) = MEM.test_breitung(_tp_load_panel_ur(p, c); trend = p[:trend], lags = p[:lags], cs_demean = p[:cs_demean])
-_h_tp_fisher_panel(p::Dict{Symbol,Any}, c::ExecutionContext) = MEM.test_fisher_panel(_tp_load_panel_ur(p, c); base = p[:base], combine = p[:combine], lags = _tp_int_or_sym(p[:lags], (:auto,), "lags"), trend = p[:trend], cs_demean = p[:cs_demean])
+_h_tp_fisher_panel(p::Dict{Symbol,Any}, c::ExecutionContext) = MEM.test_fisher_panel(_tp_load_panel_ur(p, c); base = p[:base], combine = p[:combine], lags = _tp_int_or_sym(p[:lags], (:auto, :aic, :bic, :hqic), "lags"), trend = p[:trend], cs_demean = p[:cs_demean])
 _h_tp_cips(p::Dict{Symbol,Any}, c::ExecutionContext) = MEM.test_pesaran_cips(_tp_load_panel_ur(p, c); lags = _tp_int_or_sym(p[:lags], (:auto,), "lags"), trend = p[:trend])
 _h_tp_moon_perron(p::Dict{Symbol,Any}, c::ExecutionContext) = MEM.test_moon_perron(_tp_load_panel_ur(p, c); r = _tp_int_or_sym(p[:n_factors], (:auto,), "n_factors"), trend = p[:trend])
 _h_tp_panic(p::Dict{Symbol,Any}, c::ExecutionContext) = MEM.test_panic(_tp_load_panel_ur(p, c); r = _tp_int_or_sym(p[:n_factors], (:auto,), "n_factors"), method = p[:method], lags = p[:lags] === nothing ? :auto : p[:lags], trend = p[:trend])
@@ -521,7 +521,7 @@ function register_teststat_panel_diag_ops!()::Nothing
     ]), "Breitung (2000) pooled panel unit-root test.", ["test", "panel", "unit-root", "breitung"]; plot = true)
     _tp_reg!("test.fisher-panel", :test_fisher_panel, _h_tp_fisher_panel, vcat(pur_p(), ParamSpec[
         _tp_p(:base, :symbol; def = :adf, ch = ["adf", "pp"], desc = "Base test.", ukw = :base), _tp_p(:combine, :symbol; def = :mw, ch = ["mw", "choi", "logit", "pm"], desc = "Combination rule.", ukw = :combine),
-        _tp_p(:lags, :string; def = "auto", desc = "Lags ('auto'/int).", ukw = :lags), _tp_p(:trend, :symbol; def = :constant, ch = ["none", "constant", "trend"], desc = "Deterministics.", ukw = :trend),
+        _tp_p(:lags, :string; def = "auto", desc = "Lags ('auto', 'aic', 'bic', 'hqic', or integer).", ukw = :lags), _tp_p(:trend, :symbol; def = :constant, ch = ["none", "constant", "trend"], desc = "Deterministics.", ukw = :trend),
         _tp_p(:cs_demean, :bool; def = false, desc = "CS demean.", ukw = :cs_demean),
     ]), "Maddala-Wu / Choi Fisher panel unit-root test.", ["test", "panel", "unit-root", "fisher"]; plot = true)
     _tp_reg!("test.pesaran-cips", :test_pesaran_cips, _h_tp_cips, vcat(pur_p(), ParamSpec[

@@ -49,55 +49,71 @@ function _pe_supports_rng(fn, obj, argtypes::DataType, explicit::Set{Symbol}, ha
     :rng in explicit && return true
     has_slurp || return false
     if fn === MEM.irf
-        return obj isa MEM.FAVARModel || obj isa MEM.VECMModel || obj isa MEM.LPModel ||
-               obj isa MEM.SVARModel || obj isa MEM.SVECResult
+        return obj isa Union{MEM.FAVARModel,MEM.BayesianFAVARPosterior,MEM.MFVARPosterior,MEM.VECMModel,MEM.LPModel,MEM.SVARModel,MEM.SVECResult,MEM.LanneLuotoGMMResult,MEM.DSGEVARPosterior}
     elseif fn === MEM.fevd
-        return obj isa MEM.FAVARModel || obj isa MEM.VECMModel || obj isa MEM.SVARModel || obj isa MEM.SVECResult
+        return obj isa Union{MEM.FAVARModel,MEM.BayesianFAVARPosterior,MEM.VECMModel,MEM.SVARModel,MEM.SVECResult,MEM.LanneLuotoGMMResult,MEM.DSGEVARPosterior}
     elseif fn === MEM.historical_decomposition
-        return obj isa MEM.FAVARModel || obj isa MEM.BayesianFAVARPosterior ||
-               obj isa MEM.VECMModel || obj isa MEM.SVARModel || obj isa MEM.SVECResult
+        return obj isa Union{MEM.FAVARModel,MEM.BayesianFAVARPosterior,MEM.VECMModel,MEM.SVARModel,MEM.SVECResult,MEM.LanneLuotoGMMResult}
     elseif fn === MEM.forecast
-        return obj isa MEM.FAVARModel || obj isa MEM.QuantileFactorGrid || obj isa MEM.MFVARPosterior
+        return obj isa Union{MEM.FAVARModel,MEM.QuantileFactorGrid,MEM.MFVARPosterior}
     end
     return false
 end
 
-function _pe_invoke_dynamic(
-    fn,
-    args::Tuple,
-    candidates::Vector{Pair{Symbol,Any}},
-    ctx::ExecutionContext;
-    op_id::String = "",
-)
+_pe_q_kw_ok(method::Symbol, k::Symbol, is_bayes::Bool)::Bool =
+    method === :arias ? (!is_bayes && k === :n_draws) : (method === :proxy && k === :normalize)
+
+function _pe_slurp_accepts_kw(fn, obj, k::Symbol, eff_method::Union{Nothing,Symbol})::Bool
+    if fn === MEM.irf || fn === MEM.fevd || fn === MEM.historical_decomposition
+        m = eff_method === nothing ? :cholesky : eff_method
+        obj isa MEM.VARModel && return _pe_q_kw_ok(m, k, false)
+        obj isa Union{MEM.FAVARModel,MEM.VECMModel} && return (k in _pe_method_kwargs(fn, Tuple{MEM.VARModel{Float64},Int})[1]) || _pe_q_kw_ok(m, k, false)
+        if obj isa Union{MEM.SVARModel,MEM.SVECResult,MEM.LanneLuotoGMMResult}
+            ((fn === MEM.historical_decomposition && obj isa MEM.SVARModel) || k === :method) && return false
+            return k in _pe_method_kwargs(fn, Tuple{MEM.VARModel{Float64},Int})[1]
+        end
+        obj isa MEM.BVARPosterior && return _pe_q_kw_ok(m, k, true)
+        obj isa Union{MEM.BayesianFAVARPosterior,MEM.MFVARPosterior} && return (k in _pe_method_kwargs(fn, Tuple{MEM.BVARPosterior{Float64},Int})[1]) || _pe_q_kw_ok(m, k, true)
+        if obj isa MEM.DSGEVARPosterior
+            (eff_method === nothing || eff_method === :dsge_qr) && return false
+            return (k in _pe_method_kwargs(fn, Tuple{MEM.BVARPosterior{Float64},Int})[1]) || _pe_q_kw_ok(eff_method, k, true)
+        end
+        (fn === MEM.irf && obj isa MEM.LPModel) && return k in _pe_method_kwargs(MEM.irf, Tuple{typeof(obj)})[1]
+    elseif fn === MEM.forecast
+        obj isa MEM.FAVARModel && return k in _pe_method_kwargs(MEM.forecast, Tuple{MEM.VARModel{Float64},Int})[1]
+        obj isa MEM.QuantileFactorGrid && return k in _pe_method_kwargs(MEM.forecast, Tuple{MEM.QuantileFactorModel{Float64},Int})[1]
+    end
+    return true
+end
+
+function _pe_invoke_dynamic(fn, args::Tuple, candidates::Vector{Pair{Symbol,Any}}, ctx::ExecutionContext; op_id::String = "", extra_keys::Set{Symbol} = Set{Symbol}())
     argtypes = Tuple{map(typeof, args)...}
     if !hasmethod(fn, argtypes)
         tname = isempty(args) ? "nothing" : string(nameof(typeof(args[1])))
-        _pe_err("spec/unsupported-model",
-            "Operation '$(op_id)' is not supported for handle type '$(tname)'.", "handle";
-            exit_code = 4, got = tname,
-            fix_hint = "Provide a model handle compatible with $(op_id).")
+        _pe_err("spec/unsupported-model", "Operation '$(op_id)' is not supported for handle type '$(tname)'.", "handle";
+            exit_code = 4, got = tname, fix_hint = "Provide a model handle compatible with $(op_id).")
     end
     explicit, has_slurp = _pe_method_kwargs(fn, argtypes)
-    fwd = Pair{Symbol,Any}[]
-    ignored = String[]
+    eff_m = nothing
+    for (ck, cv) in candidates
+        (ck === :method && cv isa Symbol) && (eff_m = cv)
+    end
+    fwd, ignored = Pair{Symbol,Any}[], String[]
     for (k, v) in candidates
         v === nothing && continue
-        if (k in explicit) || has_slurp
+        if (k in explicit) || (has_slurp && ((k in extra_keys) || isempty(args) || _pe_slurp_accepts_kw(fn, args[1], k, eff_m)))
             push!(fwd, k => v)
         else
             push!(ignored, string(k))
         end
     end
-    if !isempty(args) && _pe_supports_rng(fn, args[1], argtypes, explicit, has_slurp)
-        if !any(p -> p.first === :rng, fwd)
-            push!(fwd, :rng => ctx.rng)
-        end
+    if !isempty(args) && _pe_supports_rng(fn, args[1], argtypes, explicit, has_slurp) && !any(p -> p.first === :rng, fwd)
+        push!(fwd, :rng => ctx.rng)
     end
     res = isempty(fwd) ? fn(args...) : fn(args...; fwd...)
     if !isempty(ignored)
         tname = isempty(args) ? "object" : string(nameof(typeof(args[1])))
-        warn = "Ignored option(s) not supported by $(op_id) on $(tname): " * join(ignored, ", ") * "."
-        return HandlerResult(res; warnings = String[warn])
+        return HandlerResult(res; warnings = String["Ignored option(s) not supported by $(op_id) on $(tname): " * join(ignored, ", ") * "."])
     end
     return res
 end
@@ -108,13 +124,14 @@ function _pe_parse_int_or_str(raw::String)
     return p === nothing ? s : p
 end
 
-function _pe_append_extra!(cands::Vector{Pair{Symbol,Any}}, extra)
+function _pe_append_extra!(cands::Vector{Pair{Symbol,Any}}, extra, extra_keys::Set{Symbol})
     extra === nothing && return nothing
     extra isa AbstractDict || _pe_err("usage/invalid-type", "Parameter '--extra' must be a JSON object.", "extra")
     for (k, v) in pairs(extra)
         ks = Symbol(replace(string(k), "-" => "_"))
         val = v isa AbstractString && startswith(v, ":") ? Symbol(v[2:end]) : v
         push!(cands, ks => val)
+        push!(extra_keys, ks)
     end
     return nothing
 end
@@ -281,7 +298,7 @@ function _handle_irf(params::Dict{Symbol,Any}, ctx::ExecutionContext)
         cval = getproperty(obj, :conf_level)
         if cval isa Real && !(cval isa Bool) && isfinite(cval) && 0.0 < Float64(cval) < 1.0
             expl, has_sl = _pe_method_kwargs(MEM.irf, Tuple{map(typeof, args)...})
-            if (:conf_level in expl) || has_sl
+            if (:conf_level in expl) || (has_sl && _pe_slurp_accepts_kw(MEM.irf, obj, :conf_level, eff_method))
                 eff_conf = Float64(cval)
             end
         end
@@ -292,6 +309,7 @@ function _handle_irf(params::Dict{Symbol,Any}, ctx::ExecutionContext)
         :central => params[:central],
         :ci_method => params[:ci_method],
         :n_boot => params[:n_boot],
+        :n_draws => params[:n_draws],
         :conf_level => eff_conf,
         :quantiles => params[:quantiles],
         :shock_names => params[:shock_names],
@@ -301,8 +319,9 @@ function _handle_irf(params::Dict{Symbol,Any}, ctx::ExecutionContext)
         :from => params[:from],
         :sss_method => params[:sss_method],
     ]
-    _pe_append_extra!(cands, params[:extra])
-    out = _pe_invoke_dynamic(MEM.irf, args, cands, ctx; op_id = "irf")
+    extra_keys = Set{Symbol}()
+    _pe_append_extra!(cands, params[:extra], extra_keys)
+    out = _pe_invoke_dynamic(MEM.irf, args, cands, ctx; op_id = "irf", extra_keys = extra_keys)
     if params[:cumulative]
         val = out isa HandlerResult ? out.value : out
         warns = out isa HandlerResult ? copy(out.warnings) : String[]
@@ -345,6 +364,7 @@ function _handle_fevd(params::Dict{Symbol,Any}, ctx::ExecutionContext)
         :ci_method => params[:ci_method],
         :conf_level => params[:conf_level],
         :n_boot => params[:n_boot],
+        :n_draws => params[:n_draws],
         :quantiles => params[:quantiles],
         :normalize => norm_val,
         :shock_names => params[:shock_names],
@@ -357,9 +377,15 @@ end
 function _handle_hd(params::Dict{Symbol,Any}, ctx::ExecutionContext)
     _pe_check_horizons(params)
     obj = load_handle(params[:handle]; ctx = ctx)
+    id_post = nothing
     args = if params[:identified] !== nothing
         id_obj = load_handle(params[:identified]; ctx = ctx)
-        params[:horizons] === nothing ? (obj, id_obj) : (obj, id_obj, params[:horizons])
+        if id_obj isa MEM.BayesianSetIdentifiedSVAR && !hasmethod(MEM.historical_decomposition, Tuple{typeof(obj),typeof(id_obj)})
+            id_post = obj
+            params[:horizons] === nothing ? (id_obj,) : (id_obj, params[:horizons])
+        else
+            params[:horizons] === nothing ? (obj, id_obj) : (obj, id_obj, params[:horizons])
+        end
     elseif params[:horizons] !== nothing
         hasmethod(MEM.historical_decomposition, Tuple{typeof(obj),Int}) ? (obj, params[:horizons]) : (obj,)
     else
@@ -375,9 +401,11 @@ function _handle_hd(params::Dict{Symbol,Any}, ctx::ExecutionContext)
     end
 
     cands = Pair{Symbol,Any}[
+        :post => id_post,
         :method => params[:method],
         :central => params[:central],
         :ci_method => params[:ci_method],
+        :n_draws => params[:n_draws],
         :quantiles => quants,
         :shock_names => params[:shock_names],
         :space => params[:space],
@@ -554,6 +582,7 @@ function register_post_estimation_ops!()::Nothing
             _pe_p(:central, :symbol; choices = ["mean", "median"], desc = "Posterior central tendency for Bayesian handles.", uk = :central),
             _pe_p(:ci_method, :symbol; desc = "Confidence band method (none, analytical, theoretical, bootstrap).", uk = :ci_method),
             _pe_p(:n_boot, :int; desc = "Bootstrap replications.", uk = :n_boot),
+            _pe_p(:n_draws, :int; desc = "Optional cap on posterior draws processed for Bayesian handles.", uk = :n_draws),
             _pe_p(:conf_level, :float; desc = "Confidence level in (0, 1).", uk = :conf_level),
             _pe_p(:quantiles, :array_float; desc = "Posterior quantile levels for Bayesian handles.", uk = :quantiles),
             _pe_p(:shock_names, :array_string; desc = "Structural shock labels.", uk = :shock_names),
@@ -566,7 +595,7 @@ function register_post_estimation_ops!()::Nothing
             _pe_p(:orth, :bool; desc = "Orthogonalized (true) vs generalized (false) IRF where supported."),
             _pe_p(:extra, :json; desc = "Optional model-specific keyword overrides forwarded via Base.kwarg_decl."),
         ],
-        :irf, [:method, :shock, :central, :ci_method, :n_boot, :conf_level, :quantiles, :shock_names, :space, :regime, :normalize, :from, :sss_method, :rng],
+        :irf, [:method, :shock, :central, :ci_method, :n_boot, :n_draws, :conf_level, :quantiles, :shock_names, :space, :regime, :normalize, :from, :sss_method, :rng],
         ["irf", "impulse-response", "post-estimation", "handle", "multivariate"])
 
     _pe_reg!("fevd", _handle_fevd,
@@ -581,31 +610,33 @@ function register_post_estimation_ops!()::Nothing
             _pe_p(:ci_method, :symbol; desc = "Optional inference band method when supported by model."),
             _pe_p(:conf_level, :float; desc = "Confidence level in (0, 1).", uk = :conf_level),
             _pe_p(:n_boot, :int; desc = "Bootstrap replications.", uk = :n_boot),
+            _pe_p(:n_draws, :int; desc = "Optional cap on posterior draws processed for Bayesian handles.", uk = :n_draws),
             _pe_p(:quantiles, :array_float; desc = "Posterior quantile levels.", uk = :quantiles),
             _pe_p(:normalize, :string; desc = "Row normalization ('true'/'false' for --generalized, or 'unit_variance'/'unit_effect')."),
             _pe_p(:shock_names, :array_string; desc = "Structural shock labels.", uk = :shock_names),
             _pe_p(:space, :symbol; choices = ["factor", "panel"], desc = "Output space for StructuralDFM.", uk = :space),
             _pe_p(:include_idiosyncratic, :bool; desc = "Include idiosyncratic share for factor models.", uk = :include_idiosyncratic),
         ],
-        :fevd, [:method, :central, :conf_level, :n_boot, :quantiles, :shock_names, :space, :include_idiosyncratic, :rng],
+        :fevd, [:method, :central, :conf_level, :n_boot, :n_draws, :quantiles, :shock_names, :space, :include_idiosyncratic, :rng],
         ["fevd", "variance-decomposition", "generalized-fevd", "post-estimation", "handle", "multivariate"])
 
     _pe_reg!("hd", _handle_hd,
         "Compute historical shock decomposition for any supported VAR, BVAR, VECM, FAVAR, or structural handle.",
         ParamSpec[
             h_model,
-            _pe_p(:identified, :handle; desc = "Optional identified SVAR handle (SignIdentifiedSet, AriasSVARResult, UhligSVARResult)."),
+            _pe_p(:identified, :handle; desc = "Optional identified SVAR handle (SignIdentifiedSet, AriasSVARResult, UhligSVARResult, BayesianSetIdentifiedSVAR)."),
             _pe_p(:horizons, :int; desc = "Optional decomposition window length (defaults to full sample)."),
             _pe_p(:method, :symbol; desc = "Structural identification method.", uk = :method),
             _pe_p(:central, :symbol; choices = ["mean", "median"], desc = "Posterior central tendency for Bayesian handles.", uk = :central),
-            _pe_p(:ci_method, :symbol; desc = "Optional band method when supported by concrete model."),
+            _pe_p(:ci_method, :symbol; desc = "Optional band method when supported by concrete model.", uk = :ci_method),
+            _pe_p(:n_draws, :int; desc = "Optional cap on posterior draws processed for Bayesian handles.", uk = :n_draws),
             _pe_p(:conf_level, :float; desc = "Nominal credible interval probability converted to quantiles for Bayesian handles."),
             _pe_p(:quantiles, :array_float; desc = "Posterior quantile levels.", uk = :quantiles),
             _pe_p(:shock_names, :array_string; desc = "Structural shock labels.", uk = :shock_names),
             _pe_p(:space, :symbol; choices = ["factor", "panel"], desc = "Decomposition space for factor models.", uk = :space),
             _pe_p(:include_idiosyncratic, :bool; desc = "Include idiosyncratic component.", uk = :include_idiosyncratic),
         ],
-        :historical_decomposition, [:method, :central, :quantiles, :shock_names, :space, :include_idiosyncratic, :rng],
+        :historical_decomposition, [:method, :central, :ci_method, :n_draws, :quantiles, :shock_names, :space, :include_idiosyncratic, :post, :rng],
         ["hd", "historical-decomposition", "post-estimation", "handle", "multivariate"])
 
     _pe_reg!("forecast.run", _handle_forecast_run,

@@ -11,17 +11,7 @@ using JSON3
 using MacroEconometricModels
 using Friedman
 
-_jsd_repo_root()::String = normpath(joinpath(@__DIR__, "..", ".."))
 _jsd_json_bytes(obj)::Vector{UInt8} = Vector{UInt8}(codeunits(JSON3.write(obj)))
-
-function _jsd_find_compiler()::Union{Nothing,String}
-    (Sys.isapple() && isfile("/usr/bin/cc")) && return "/usr/bin/cc"
-    for cand in ("cc", "gcc", "clang")
-        found = Sys.which(cand)
-        found !== nothing && return found
-    end
-    return nothing
-end
 
 function _jsd_short_socket(dir::AbstractString, tag::AbstractString)::Tuple{String,Union{Nothing,String}}
     Sys.iswindows() && return ("\\\\.\\pipe\\frdc-jsd-$(getpid())-$(tag)-$(time_ns())", nothing)
@@ -59,15 +49,6 @@ function _jsd_run_cmd(
         stderr = String(take!(err_buf)),
         elapsed_ms = Float64(time_ns() - t0) / 1.0e6,
     )
-end
-
-function _jsd_build_wrapper(repo_root::String, out_dir::String)
-    script = joinpath(repo_root, "tools", "build_thin_wrapper.jl")
-    jl_exe = Base.julia_cmd().exec[1]
-    cmd = `$(jl_exe) --startup-file=no --project=$(repo_root) $(script) --output-dir $(out_dir) --strict`
-    out_buf, err_buf = IOBuffer(), IOBuffer()
-    proc = run(pipeline(ignorestatus(cmd); stdin = devnull, stdout = out_buf, stderr = err_buf))
-    return (exit_code = Int(proc.exitcode), termsignal = Int(proc.termsignal), stdout = String(take!(out_buf)), stderr = String(take!(err_buf)))
 end
 
 function _jsd_v3_roundtrip(sock_path::AbstractString, msg_type::UInt8, payload; stream_id::UInt64 = UInt64(1))::Friedman.IPCFrame
@@ -156,10 +137,10 @@ end
 
 function _jsd_heavy_cancel_dag(data_file::String)::Dict{String,Any}
     nodes = Any[]
-    for k in 1:8
+    for k in 1:25
         node = Dict{String,Any}(
             "id" => "step_$(k)", "op" => "estimate.multivariate.bvar",
-            "params" => Dict{String,Any}("data" => data_file, "lags" => 3, "sampler" => "gibbs", "n_draws" => 6000 + k, "burnin" => 1000),
+            "params" => Dict{String,Any}("data" => data_file, "lags" => 3, "sampler" => "gibbs", "n_draws" => 250 + k, "burnin" => 50),
         )
         k > 1 && (node["depends_on"] = String["step_$(k - 1)"])
         push!(nodes, node)
@@ -421,22 +402,19 @@ end
     end
 
     @testset "5. Live Overwatch Async Job Lifecycle & WAL Replay" begin
-        compiler = _jsd_find_compiler()
-        if compiler === nothing
-            @test compiler === nothing
+        built = fixture_c99_thin_wrapper()
+        if built === nothing
+            @test built === nothing
         else
-            repo_root = _jsd_repo_root()
+            if built.exit_code != 0
+                @error "build_thin_wrapper.jl failed" stdout = built.stdout stderr = built.stderr
+            end
+            @test built.termsignal == 0 && built.exit_code == 0
+
+            frdc_exe = built.wrapper
+            @test isfile(frdc_exe) && filesize(frdc_exe) > 0
+
             mktempdir() do dir
-                stage_dir = joinpath(dir, "stage")
-                build_res = _jsd_build_wrapper(repo_root, stage_dir)
-                if build_res.exit_code != 0
-                    @error "build_thin_wrapper.jl failed" stdout = build_res.stdout stderr = build_res.stderr
-                end
-                @test build_res.termsignal == 0 && build_res.exit_code == 0
-
-                frdc_exe = joinpath(stage_dir, "bin", "frdc" * (Sys.iswindows() ? ".exe" : ""))
-                @test isfile(frdc_exe) && filesize(frdc_exe) > 0
-
                 state_dir = joinpath(dir, "ow_state")
                 mkpath(state_dir)
                 Friedman.save_handle(fixture_ts_data(), "cancel_ts.jld2"; ctx = Friedman.ExecutionContext(; cwd = dir, data_root = dir, seed = UInt64(9501)))
