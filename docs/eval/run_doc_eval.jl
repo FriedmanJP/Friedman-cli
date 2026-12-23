@@ -728,12 +728,20 @@ end
 function main()
     _C99_BIN_ARG !== nothing && (_run_c99_mode(_C99_BIN_ARG); return nothing)
     failures, op_ran, dag_ran, dsl_ran, eval_passed, eval_total = EvalFailure[], 0, 0, 0, 0, 0
-    mktempdir() do workdir; withenv("FRDC_DATA_ROOT" => workdir) do
-        op_ran, dag_ran, dsl_ran = _run_doc_smoke_blocks!(failures, workdir)
-        eval_passed, eval_total = _run_gold_eval_suite!(failures, workdir)
-    end; end
+    need_tmp = !isfile(Friedman._resolve_sqlite_lib_path()) || !(try isfile(Friedman._resolve_search_db_path()) catch; false end)
+    tmp_wrap = need_tmp ? mktempdir() : nothing
+    try
+        extra_env = tmp_wrap === nothing ? Pair{String,String}[] : begin
+            run(`$(Base.julia_cmd()) --startup-file=no --project=$(ROOT) $(joinpath(ROOT, "tools", "build_thin_wrapper.jl")) --output-dir $(tmp_wrap) --obj-cache-dir $(joinpath(tmp_wrap, "objcache")) --no-shim`)
+            Pair{String,String}["FRDC_SQLITE_LIB" => joinpath(tmp_wrap, "lib", Friedman._sqlite_lib_filename()), "FRDC_SEARCH_DB" => joinpath(tmp_wrap, "share", "frdc", "frdc_search.sqlite")]
+        end
+        mktempdir() do workdir; withenv("FRDC_DATA_ROOT" => workdir, extra_env...) do
+            op_ran, dag_ran, dsl_ran = _run_doc_smoke_blocks!(failures, workdir); eval_passed, eval_total = _run_gold_eval_suite!(failures, workdir)
+        end; end
+    finally
+        tmp_wrap === nothing || (lock(Friedman._SQLITE_LIB_HANDLES) do cache; for h in values(cache); fn = h == C_NULL ? nothing : Base.Libc.Libdl.dlsym(h, :frdc_search_reset_cache; throw_error = false); (fn !== nothing && fn != C_NULL) && ccall(fn, Cvoid, ()); end; end; try rm(tmp_wrap; recursive = true, force = true) catch; end)
+    end
     if !isempty(failures); println(stderr, "run_doc_eval: $(length(failures)) failure(s):"); for f in failures; println(stderr, "  [$(f.suite)] $(f.label): $(f.reason)"); end; exit(1); end
-    println("run_doc_eval: OK ($(eval_total)-task eval=$(eval_passed)/$(eval_total), smoke: op=$(op_ran), dag=$(dag_ran), dsl=$(dsl_ran))")
-    return nothing
+    println("run_doc_eval: OK ($(eval_total)-task eval=$(eval_passed)/$(eval_total), smoke: op=$(op_ran), dag=$(dag_ran), dsl=$(dsl_ran))"); return nothing
 end
 abspath(PROGRAM_FILE) == (@__FILE__) && main()

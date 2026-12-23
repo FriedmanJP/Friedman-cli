@@ -640,63 +640,36 @@ Pkg.activate(_BUILD_PROJECT_DIR)
 const _PRECOMPILE_SCRIPT = joinpath(_BUILD_PROJECT_DIR, "precompile_app.jl")
 _write_precompile_script(_PRECOMPILE_SCRIPT)
 
-# --- Step 4: Compile standalone engine via PackageCompiler.create_app() ---
-const _DEFAULT_CPU_TARGET = if Sys.ARCH === :x86_64
-    "generic"
-elseif Sys.isapple() && Sys.ARCH === :aarch64
-    "apple-m1"
-else
-    "generic"
-end
+# --- Step 4: Stage pack/C99/SQLite catalog, compile standalone frdc-engine, assemble bundle ---
+const _SYS_EXT = Sys.iswindows() ? "dll" : Sys.isapple() ? "dylib" : "so"
+const _EXE_EXT = Sys.iswindows() ? ".exe" : ""
+const _CACHE_PATH = joinpath(_APP_DIR, "share", "frdc", "cli_cache.bin")
+const _EXE_PATH = joinpath(_APP_DIR, "bin", "frdc" * _EXE_EXT)
+const _ENGINE_EXE_PATH = joinpath(_APP_DIR, "bin", "frdc-engine" * _EXE_EXT)
+const _SQLITE_LIB_PATH = joinpath(_APP_DIR, "lib", "libfrdc_sqlite.$(_SYS_EXT)")
+const _SEARCH_DB_PATH = joinpath(_APP_DIR, "share", "frdc", "frdc_search.sqlite")
+
+const _DEFAULT_CPU_TARGET = Sys.isapple() && Sys.ARCH === :aarch64 ? "apple-m1" : "generic"
 const _CPU_TARGET = get(ENV, "FRDC_CPU_TARGET", _DEFAULT_CPU_TARGET)
 const _COMPRESS_SYSIMAGE = lowercase(strip(get(ENV, "FRDC_COMPRESS_SYSIMAGE", "true"))) in ("1", "true", "yes", "on")
 if !haskey(ENV, "JULIA_IMAGE_THREADS") || isempty(strip(ENV["JULIA_IMAGE_THREADS"]))
     ENV["JULIA_IMAGE_THREADS"] = "1"
 end
 
-println("Building standalone frdc-engine via PackageCompiler.create_app()...")
-println("  version=$(_CLI_VERSION), cpu_target=$(_CPU_TARGET), compress_sysimage=$(_COMPRESS_SYSIMAGE), JULIA_IMAGE_THREADS=$(get(ENV, "JULIA_IMAGE_THREADS", "default"))")
-
-create_app(
-    _BUILD_PROJECT_DIR,
-    _APP_DIR;
-    executables = ["frdc-engine" => "julia_main"],
-    precompile_execution_file = _PRECOMPILE_SCRIPT,
-    incremental = true,
-    filter_stdlibs = false,
-    force = true,
-    c_driver_program = _C_DRIVER_PROGRAM,
-    cpu_target = _CPU_TARGET,
-    include_lazy_artifacts = false,
-    include_transitive_dependencies = false,
-    include_preferences = true,
-    sysimage_build_args = `-O1 --strip-metadata`,
-    compress_sysimage = _COMPRESS_SYSIMAGE,
-)
-
-# --- Step 5: Stage share/mems/{data,assets}, generate FRDCACHE v3, build C99 bin/frdc ---
-_stage_mems_resources(_MEMS_PKG_DIR, _APP_DIR)
-
-const _CACHE_PATH = joinpath(_APP_DIR, "share", "frdc", "cli_cache.bin")
-println("Generating deterministic FRDCACHE v3 metadata pack: $(_CACHE_PATH)...")
-withenv("JULIA_PKG_PRECOMPILE_AUTO" => "0") do
-    run(`$(Base.julia_cmd()) --startup-file=no --project=$(_BUILD_PROJECT_DIR) $(_PACK_GEN_SCRIPT) --output $(_CACHE_PATH) --source-stamp 0`)
-end
-(isfile(_CACHE_PATH) && filesize(_CACHE_PATH) >= 48) || error("Failed to generate cli_cache.bin at $(_CACHE_PATH)")
-
-const _SYS_EXT = Sys.iswindows() ? "dll" : Sys.isapple() ? "dylib" : "so"
-const _EXE_EXT = Sys.iswindows() ? ".exe" : ""
-const _EXE_PATH = joinpath(_APP_DIR, "bin", "frdc" * _EXE_EXT)
-const _ENGINE_EXE_PATH = joinpath(_APP_DIR, "bin", "frdc-engine" * _EXE_EXT)
-const _SQLITE_LIB_PATH = joinpath(_APP_DIR, "lib", "libfrdc_sqlite.$(_SYS_EXT)")
-const _SEARCH_DB_PATH = joinpath(_APP_DIR, "share", "frdc", "frdc_search.sqlite")
-isfile(_ENGINE_EXE_PATH) || error("Expected PackageCompiler engine executable not found at $(_ENGINE_EXE_PATH)")
-
-# Build C99 thin wrapper & libfrdc_sqlite in staging so bin/frdc-engine is never overwritten.
 let wrapper_stage = mktempdir(; prefix = "frdc_wrapper_stage_")
     try
+        # Pre-build pack, C99 wrapper, libfrdc_sqlite, and search DB so precompile_app.jl exercises SQLite search.
         stage_cache = joinpath(wrapper_stage, "share", "frdc", "cli_cache.bin")
-        mkpath(dirname(stage_cache)); cp(_CACHE_PATH, stage_cache; force = true)
+        stage_search_db = joinpath(wrapper_stage, "share", "frdc", "frdc_search.sqlite")
+        built_wrapper = joinpath(wrapper_stage, "bin", "frdc" * _EXE_EXT)
+        built_sqlite_lib = joinpath(wrapper_stage, "lib", "libfrdc_sqlite.$(_SYS_EXT)")
+        mkpath(dirname(stage_cache))
+        println("Generating deterministic FRDCACHE v3 metadata pack (staged): $(stage_cache)...")
+        withenv("JULIA_PKG_PRECOMPILE_AUTO" => "0") do
+            run(`$(Base.julia_cmd()) --startup-file=no --project=$(_BUILD_PROJECT_DIR) $(_PACK_GEN_SCRIPT) --output $(stage_cache) --source-stamp 0`)
+        end
+        (isfile(stage_cache) && filesize(stage_cache) >= 48) || error("Failed to generate cli_cache.bin at $(stage_cache)")
+
         builder_args = String["--output-dir", wrapper_stage, "--strict", "--skip-pack"]
         extra_env = Dict{String,String}("JULIA_PKG_PRECOMPILE_AUTO" => "0")
         if isdefined(PackageCompiler, :get_compiler_cmd)
@@ -708,24 +681,49 @@ let wrapper_stage = mktempdir(; prefix = "frdc_wrapper_stage_")
         withenv(extra_env...) do
             run(`$(Base.julia_cmd()) --startup-file=no --project=$(_BUILD_PROJECT_DIR) $(_WRAPPER_BUILD_SCRIPT) $builder_args`)
         end
-        built_wrapper = joinpath(wrapper_stage, "bin", "frdc" * _EXE_EXT)
-        built_sqlite_lib = joinpath(wrapper_stage, "lib", "libfrdc_sqlite.$(_SYS_EXT)")
         isfile(built_wrapper) || error("Thin wrapper binary not produced at $(built_wrapper)")
         isfile(built_sqlite_lib) || error("SQLite shared library not produced at $(built_sqlite_lib)")
-        mkpath(dirname(_SQLITE_LIB_PATH))
+
+        println("Generating deterministic SQLite+FTS5 catalog (staged): $(stage_search_db)...")
+        withenv("JULIA_PKG_PRECOMPILE_AUTO" => "0", "FRDC_SQLITE_LIB" => built_sqlite_lib) do
+            run(`$(Base.julia_cmd()) --startup-file=no --project=$(_BUILD_PROJECT_DIR) $(_SEARCH_DB_GEN_SCRIPT) --output $(stage_search_db) --source-stamp 0`)
+        end
+        (isfile(stage_search_db) && filesize(stage_search_db) > 0) || error("Failed to generate frdc_search.sqlite at $(stage_search_db)")
+
+        println("Building standalone frdc-engine via PackageCompiler.create_app()...")
+        println("  version=$(_CLI_VERSION), cpu_target=$(_CPU_TARGET), compress_sysimage=$(_COMPRESS_SYSIMAGE), JULIA_IMAGE_THREADS=$(get(ENV, "JULIA_IMAGE_THREADS", "default"))")
+        withenv("FRDC_SQLITE_LIB" => built_sqlite_lib, "FRDC_SEARCH_DB" => stage_search_db) do
+            create_app(
+                _BUILD_PROJECT_DIR,
+                _APP_DIR;
+                executables = ["frdc-engine" => "julia_main"],
+                precompile_execution_file = _PRECOMPILE_SCRIPT,
+                incremental = true,
+                filter_stdlibs = false,
+                force = true,
+                c_driver_program = _C_DRIVER_PROGRAM,
+                cpu_target = _CPU_TARGET,
+                include_lazy_artifacts = false,
+                include_transitive_dependencies = false,
+                include_preferences = true,
+                sysimage_build_args = `-O1 --strip-metadata`,
+                compress_sysimage = _COMPRESS_SYSIMAGE,
+            )
+        end
+
+        # --- Step 5: Stage share/mems/{data,assets} and copy prebuilt C99/SQLite/pack artifacts ---
+        isfile(_ENGINE_EXE_PATH) || error("Expected PackageCompiler engine executable not found at $(_ENGINE_EXE_PATH)")
+        _stage_mems_resources(_MEMS_PKG_DIR, _APP_DIR)
+        mkpath(dirname(_CACHE_PATH)); mkpath(dirname(_SQLITE_LIB_PATH))
+        cp(stage_cache, _CACHE_PATH; force = true)
         cp(built_wrapper, _EXE_PATH; force = true)
         cp(built_sqlite_lib, _SQLITE_LIB_PATH; force = true)
+        cp(stage_search_db, _SEARCH_DB_PATH; force = true)
         Sys.iswindows() || chmod(_EXE_PATH, 0o755)
     finally
         rm(wrapper_stage; force = true, recursive = true)
     end
 end
-
-println("Generating deterministic SQLite+FTS5 catalog: $(_SEARCH_DB_PATH)...")
-withenv("JULIA_PKG_PRECOMPILE_AUTO" => "0", "FRDC_SQLITE_LIB" => _SQLITE_LIB_PATH) do
-    run(`$(Base.julia_cmd()) --startup-file=no --project=$(_BUILD_PROJECT_DIR) $(_SEARCH_DB_GEN_SCRIPT) --output $(_SEARCH_DB_PATH) --source-stamp 0`)
-end
-(isfile(_SEARCH_DB_PATH) && filesize(_SEARCH_DB_PATH) > 0) || error("Failed to generate frdc_search.sqlite at $(_SEARCH_DB_PATH)")
 
 # --- Step 6: Enforce artifact denylist, generate license SBOM, stage flat release notices ---
 const _ARTIFACT_COUNT = _check_bundled_artifacts_denylist(_APP_DIR)

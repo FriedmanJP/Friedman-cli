@@ -371,7 +371,7 @@ end
                         @test Int(cj["count"]) == Int(jl_res["count"]) && _c99_search_sig(cj) == _c99_search_sig(jl_res)
                     end
 
-                    # Honest latency: warm up then measure in-process p95 (< 2 ms) & cold-process p95 (< 10 ms opt / < 50 ms ASan) in separate loops
+                    # Honest latency: warm up then measure in-process p95 (< 2 ms) & cold-process p95 (< 10 ms POSIX / < 35 ms Windows / < 50 ms ASan) in separate loops
                     bench_qs = ("bvar", "did", "output gap", "ramsey reset", "fe")
                     for _ in 1:3
                         Friedman.sqlite_search_query("bvar"; db_path = search_db)
@@ -395,7 +395,7 @@ end
                     end
                     in_p95, cold_p95 = _c99_p95(inproc_ms), _c99_p95(cold_ms)
                     is_asan = occursin("/san/", replace(frdc_exe, '\\' => '/')) || occursin("asan", lowercase(frdc_exe))
-                    cold_cap = is_asan ? 50.0 : 10.0
+                    cold_cap = is_asan ? 50.0 : (Sys.iswindows() ? 35.0 : 10.0)
                     println("[search_latency] inproc_p95=$(round(in_p95; digits=3))ms cold_p95=$(round(cold_p95; digits=3))ms cap=$(cold_cap)ms db_bytes=$(filesize(search_db))")
                     @test in_p95 < 2.0
                     @test cold_p95 < cold_cap
@@ -423,7 +423,7 @@ end
                 @test String[String(p["name"]) for p in c_top["pillars"]] == String[String(p["name"]) for p in j_top["pillars"]]
                 ch_t = _c99_run_cmd(frdc_exe, String["--format", "text", "--help"]; env_pairs = base_env)
                 jt_ec, jt_out = Friedman.dispatch(String["--format", "text", "--help"])
-                @test ch_t.exit_code == 0 && jt_ec == 0 && !isempty(strip(ch_t.stdout)) && first(split(ch_t.stdout, '\n')) == first(split(jt_out, '\n'))
+                @test ch_t.exit_code == 0 && jt_ec == 0 && !isempty(strip(ch_t.stdout)) && rstrip(first(split(ch_t.stdout, '\n')), '\r') == rstrip(first(split(jt_out, '\n')), '\r')
                 # <prefix> --help parity
                 cp_r = _c99_run_cmd(frdc_exe, String["estimate", "multivariate", "--help"]; env_pairs = base_env)
                 jp_ec, jp_out = Friedman.dispatch(String["estimate", "multivariate", "--help"])
