@@ -36,7 +36,7 @@ function _load_json_params(raw::AbstractString; stdin_io::Union{Nothing,IO} = no
         parsed isa AbstractDict || throw(FrdcError(
             "usage/invalid-json", "--params payload must be a JSON object.";
             exit_code = 2, retryable = true, field = "params",
-            expected = "JSON object", got = string(typeof(parsed)),
+            expected = "JSON object", got = human_json_type(parsed),
             fix_hint = "Wrap parameters in a JSON object: {\"key\": value}.",
         ))
         Dict{String,Any}(string(k) => _materialize_json(v) for (k, v) in pairs(parsed))
@@ -69,6 +69,20 @@ function _merge_json_params(cli_params::Dict{String,Any}, params_raw::AbstractSt
         end
     end
     return merge(json_dict, cli_params)
+end
+
+function _parse_pos_int_opt(flag::String, field::String, val::String)::Int
+    n = tryparse(Int, strip(val))
+    if n === nothing || n < 1
+        throw(FrdcError(
+            "usage/out-of-range",
+            "Invalid $(flag) value '$(val)': expected integer >= 1.";
+            exit_code = 2, retryable = true, field = field,
+            expected = "integer >= 1", got = val,
+            fix_hint = "Pass a positive integer (>= 1) for $(flag).",
+        ))
+    end
+    return n
 end
 
 function _apply_global_flag!(
@@ -260,9 +274,9 @@ function _apply_global_flag!(
     elseif canon_sym === :wait_ms
         gb.wait_ms = _parse_nonneg_int_opt(flag, "wait_ms", val)
     elseif canon_sym === :budget_wall_ms
-        gb.budget_wall_ms = _parse_nonneg_int_opt(flag, "budget_wall_ms", val)
+        gb.budget_wall_ms = _parse_pos_int_opt(flag, "budget_wall_ms", val)
     elseif canon_sym === :budget_ram_mb
-        gb.budget_ram_mb = _parse_nonneg_int_opt(flag, "budget_ram_mb", val)
+        gb.budget_ram_mb = _parse_pos_int_opt(flag, "budget_ram_mb", val)
     end
     return next_idx
 end
@@ -389,7 +403,10 @@ function parse_cli_args(
     end
 
     if matched_op === nothing
-        # Scan remaining flags first so short flags or --help are handled cleanly
+        # Scan remaining flags first so short flags, meta flags, and invalid global values are handled cleanly.
+        # Record unknown non-global flags so unknown commands followed by op flags still emit usage/unknown-command
+        # with alias-aware RFC 6902 suggested_patch (matching C99 frdc_thin.c).
+        first_unknown_flag = nothing
         while idx <= n
             tok = args[idx]
             if _is_short_flag(tok)
@@ -403,6 +420,7 @@ function parse_cli_args(
                 elseif _is_global_flag(flag)
                     idx = _apply_global_flag!(gb, flag, inline_val, args, idx)
                 else
+                    first_unknown_flag === nothing && (first_unknown_flag = flag)
                     idx += 1
                 end
             else
@@ -410,8 +428,31 @@ function parse_cli_args(
             end
         end
 
+        if first_unknown_flag !== nothing && (meta_action !== nothing || isempty(cmd_tokens))
+            throw(FrdcError(
+                "usage/unknown-flag",
+                "Unknown flag '$(first_unknown_flag)'.";
+                exit_code = 2,
+                retryable = true,
+                field = first_unknown_flag,
+                got = first_unknown_flag,
+                fix_hint = "Run 'frdc --help' to inspect valid flags and commands.",
+            ))
+        end
+
         if meta_action !== nothing
-            return ParsedCommand("", nothing, Dict{String,Any}(), _build_globals(gb), meta_action)
+            if meta_action === :help && !isempty(cmd_tokens)
+                prefix = join(cmd_tokens, ".")
+                sub_ops = String[s.id for s in list_ops() if startswith(s.id, prefix * ".")]
+                if !isempty(sub_ops)
+                    return ParsedCommand(
+                        "", nothing, Dict{String,Any}("_help_prefix" => prefix), _build_globals(gb), :help,
+                    )
+                end
+                # Unknown command passed with --help: fall through to emit usage/unknown-command (exit 2)
+            else
+                return ParsedCommand("", nothing, Dict{String,Any}(), _build_globals(gb), meta_action)
+            end
         end
         if isempty(cmd_tokens)
             throw(FrdcError(
@@ -426,26 +467,20 @@ function parse_cli_args(
         attempted = join(cmd_tokens, " ")
         prefix = join(cmd_tokens, ".") * "."
         sub_ops = String[s.id for s in list_ops() if startswith(s.id, prefix)]
-        hint, patch = if !isempty(sub_ops)
+        hint, patch, retryable = if !isempty(sub_ops)
             p = length(sub_ops) == 1 ?
                 Dict{String,Any}[Dict{String,Any}("op" => "replace", "path" => "/op", "value" => sub_ops[1])] :
                 nothing
-            ("Available subcommands under '$(attempted)': " * join(sub_ops, ", ") * ".", p)
+            ("Available subcommands under '$(attempted)': " * join(sub_ops, ", ") * ".", p, p !== nothing)
         else
-            top_op, suggs = _suggest_unknown_op(attempted, cmd_tokens)
-            h = isempty(suggs) ?
-                "Run 'frdc schema' to list available commands." :
-                "Did you mean: " * join(suggs, ", ") * "?"
-            p = top_op === nothing ? nothing : Dict{String,Any}[
-                Dict{String,Any}("op" => "replace", "path" => "/op", "value" => top_op),
-            ]
-            (h, p)
+            sug = suggest_unknown_op_error(attempted; op_context = "command")
+            (sug.fix_hint, sug.suggested_patch, sug.retryable)
         end
         throw(FrdcError(
             "usage/unknown-command",
             "Unknown command '$(attempted)'.";
             exit_code = 2,
-            retryable = true,
+            retryable = retryable,
             field = "command",
             got = attempted,
             fix_hint = hint,
@@ -455,6 +490,7 @@ function parse_cli_args(
 
     cli_params = Dict{String,Any}()
     cli_keys = Set{String}()
+    unknown_flags = String[]
     extra_pos = matched_len < length(cmd_tokens) ? cmd_tokens[(matched_len + 1):end] : String[]
     _apply_positional_shorthand!(matched_op, extra_pos, cli_params, cli_keys)
 
@@ -564,6 +600,7 @@ function parse_cli_args(
 
         # Unknown --flag: pass through into cli_params so coerce_and_validate_params
         # produces a self-healing usage/unknown-param error with validated suggested_patch.
+        push!(unknown_flags, flag)
         unknown_key = replace(flag[3:end], "-" => "_")
         if inline_val !== nothing
             cli_params[unknown_key] = inline_val
@@ -576,6 +613,19 @@ function parse_cli_args(
             idx += 1
         end
         push!(cli_keys, unknown_key)
+    end
+
+    if meta_action === :help && !isempty(unknown_flags)
+        bad = unknown_flags[1]
+        throw(FrdcError(
+            "usage/unknown-flag",
+            "Unknown flag '$(bad)' for operation '$(matched_op.id)'.";
+            exit_code = 2,
+            retryable = true,
+            field = bad,
+            got = bad,
+            fix_hint = "Run 'frdc $(join(matched_op.path, " ")) --help' to inspect valid flags.",
+        ))
     end
 
     # Merge --params JSON payload unless deferred until after _build_effective_ctx

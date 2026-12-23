@@ -197,7 +197,7 @@ function _mvi_collect_restriction_items(raw)::Vector{Dict{String,Any}}
     return items
 end
 
-function _mvi_parse_restrictions(raw, n_vars::Int, varnames::Vector{String}; shock_names::Vector{String} = String[])
+function _mvi_parse_restrictions(raw, n_vars::Int, varnames::Vector{String}; shock_names::Vector{String} = String[], model = nothing)
     items = _mvi_collect_restriction_items(raw)
     isempty(items) && _mvi_err("usage/invalid-type", "At least one restriction is required.", "restrictions")
     zeros_r = MEM.AbstractSVARRestriction[]
@@ -265,8 +265,24 @@ function _mvi_parse_restrictions(raw, n_vars::Int, varnames::Vector{String}; sho
         elseif rtype == "narrative_shock"
             _mvi_check_keys(d, ("type", "shock", "dates", "sign"), fld)
             ds_raw = _mvi_req_key(d, ("dates",), "dates", fld)
-            ds = ds_raw isa Integer ? Int[Int(ds_raw)] : Int[Int(x) for x in ds_raw]
-            push!(signs_r, MEM.narrative_shock_restriction(s, ds, _mvi_parse_sign(_mvi_req_key(d, ("sign",), "sign", fld), fld)))
+            sg = _mvi_parse_sign(_mvi_req_key(d, ("sign",), "sign", fld), fld)
+            if ds_raw isa Bool
+                _mvi_err("usage/invalid-type", "Narrative 'dates' in $(fld) cannot be boolean.", fld)
+            elseif ds_raw isa Integer
+                push!(signs_r, MEM.narrative_shock_restriction(s, Int[Int(ds_raw)], sg))
+            elseif ds_raw isa AbstractString
+                push!(signs_r, MEM.narrative_shock_restriction(s, String[strip(String(ds_raw))], sg; model = model))
+            elseif ds_raw isa AbstractVector && !isempty(ds_raw)
+                if all(x -> x isa Integer && !(x isa Bool), ds_raw)
+                    push!(signs_r, MEM.narrative_shock_restriction(s, Int[Int(x) for x in ds_raw], sg))
+                elseif all(x -> x isa AbstractString, ds_raw)
+                    push!(signs_r, MEM.narrative_shock_restriction(s, String[strip(String(x)) for x in ds_raw], sg; model = model))
+                else
+                    _mvi_err("usage/invalid-type", "Narrative 'dates' in $(fld) must be all 1-based integers or all calendar date strings.", fld)
+                end
+            else
+                _mvi_err("usage/invalid-type", "Narrative 'dates' in $(fld) must be an integer, calendar date string, or non-empty array thereof.", fld)
+            end
         elseif rtype == "narrative_contribution"
             _mvi_check_keys(d, ("type", "variable", "var", "shock", "window", "dates", "kind"), fld)
             v = _mvi_var_index(_mvi_req_key(d, ("variable", "var"), "variable", fld), varnames, fld)
@@ -346,25 +362,25 @@ end
 
 function _handle_id_narrative(params::Dict{Symbol,Any}, ctx::ExecutionContext)
     m = _mvi_load_typed(params[:handle], MEM.VARModel, ctx, "identify.narrative")
-    rest = _mvi_parse_restrictions(params[:restrictions], size(m.Y, 2), m.varnames; shock_names = _mvi_obj_shock_names(m, params))
+    rest = _mvi_parse_restrictions(params[:restrictions], size(m.Y, 2), m.varnames; shock_names = _mvi_obj_shock_names(m, params), model = m)
     return MEM.identify_narrative(m, rest, params[:horizons]; n_draws = params[:n_draws], n_rotations = params[:n_rotations], n_narrative_sims = params[:n_narrative_sims], shock_names = params[:shock_names], rng = ctx.rng)
 end
 
 function _handle_id_uhlig(params::Dict{Symbol,Any}, ctx::ExecutionContext)
     m = _mvi_load_typed(params[:handle], MEM.VARModel, ctx, "identify.uhlig")
-    rest = _mvi_parse_restrictions(params[:restrictions], size(m.Y, 2), m.varnames; shock_names = _mvi_obj_shock_names(m, params))
+    rest = _mvi_parse_restrictions(params[:restrictions], size(m.Y, 2), m.varnames; shock_names = _mvi_obj_shock_names(m, params), model = m)
     return MEM.identify_uhlig(m, rest, params[:horizons]; shock_names = params[:shock_names], n_starts = params[:n_starts], n_refine = params[:n_refine], max_iter_coarse = params[:max_iter_coarse], max_iter_fine = params[:max_iter_fine], tol_coarse = params[:tol_coarse], tol_fine = params[:tol_fine], penalty_weight = params[:penalty_weight], scale = params[:scale], rng = ctx.rng)
 end
 
 function _handle_id_arias(params::Dict{Symbol,Any}, ctx::ExecutionContext)
     m = _mvi_load_typed(params[:handle], MEM.VARModel, ctx, "identify.arias")
-    rest = _mvi_parse_restrictions(params[:restrictions], size(m.Y, 2), m.varnames; shock_names = _mvi_obj_shock_names(m, params))
+    rest = _mvi_parse_restrictions(params[:restrictions], size(m.Y, 2), m.varnames; shock_names = _mvi_obj_shock_names(m, params), model = m)
     return MEM.identify_arias(m, rest, params[:horizons]; n_draws = params[:n_draws], n_rotations = params[:n_rotations], compute_weights = params[:compute_weights], normalize_weights = params[:normalize_weights], check_id = params[:check_id], n_narrative_sims = params[:n_narrative_sims], shock_names = params[:shock_names], rng = ctx.rng)
 end
 
 function _handle_id_arias_bayesian(params::Dict{Symbol,Any}, ctx::ExecutionContext)
     post = _mvi_load_typed(params[:handle], MEM.BVARPosterior, ctx, "identify.arias-bayesian")
-    rest = _mvi_parse_restrictions(params[:restrictions], post.n, post.varnames; shock_names = _mvi_obj_shock_names(post, params))
+    rest = _mvi_parse_restrictions(params[:restrictions], post.n, post.varnames; shock_names = _mvi_obj_shock_names(post, params), model = post)
     ext_data = params[:data] === nothing ? nothing : load_matrix_input(params[:data]; ctx = ctx)[1]
     return MEM.identify_arias_bayesian(post, rest, params[:horizons]; data = ext_data, n_rotations = params[:n_rotations], quantiles = params[:quantiles], compute_weights = params[:compute_weights], n_narrative_sims = params[:n_narrative_sims], rng = ctx.rng)
 end

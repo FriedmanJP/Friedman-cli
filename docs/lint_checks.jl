@@ -130,7 +130,7 @@ end
 const _ENV_EXTRACT_PATTERNS = (
     r"getenv\s*\(\s*\"(FRDC_[A-Z0-9_]+)\"",
     r"GetEnvironmentVariable[AW]?\s*\(\s*L?\"(FRDC_[A-Z0-9_]+)\"",
-    r"get\s*\(\s*[^,]*env[^,]*,\s*\"(FRDC_[A-Z0-9_]+)\""i,
+    r"get\s*\(\s*[^,]*(?i:env)[^,]*,\s*\"(FRDC_[A-Z0-9_]+)\"",
     r"ENV\s*\[\s*\"(FRDC_[A-Z0-9_]+)\"",
     r"haskey\s*\(\s*ENV\s*,\s*\"(FRDC_[A-Z0-9_]+)\"",
     r"\"(FRDC_[A-Z0-9_]+)=",
@@ -145,12 +145,14 @@ const _ENV_EXTRACT_PATTERNS = (
 )
 
 function _extract_env_vars_from_source()::Set{String}
+    vendored = Set{String}(["yyjson.c", "yyjson.h", "miniz_tinfl.h", "sqlite3.c", "sqlite3.h"])
     found = Set{String}()
     files = String[]
     for t in (joinpath(ROOT, "src"), joinpath(ROOT, "packaging"), joinpath(ROOT, "bin", "frdc"),
-              joinpath(ROOT, "build_release.jl"), joinpath(ROOT, "install.ps1"))
+              joinpath(ROOT, "build_release.jl"))
         if isdir(t)
             for (dir, _, fs) in walkdir(t), f in fs
+                f in vendored && continue
                 push!(files, joinpath(dir, f))
             end
         elseif isfile(t)

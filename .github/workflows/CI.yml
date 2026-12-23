@@ -123,7 +123,7 @@ jobs:
             version: "1.13"
             suite: contracts-core
             precompile_auto: "1"
-            test_args: "--jobs=2 --worker-threads=2 contracts/test_contracts_regression_full contracts/test_contracts_teststat_full contracts/test_golden_values contracts/test_jobs_sweep_distributed contracts/test_contracts_regression_teststat contracts/test_contracts_timeseries contracts/test_contracts_data_math_io !contracts/test_contracts_timeseries_full !contracts/test_contracts_data_math_io_full"
+            test_args: "--jobs=2 --worker-threads=2 contracts/test_contracts_regression_full contracts/test_contracts_teststat_full contracts/test_golden_values contracts/test_jobs_sweep_distributed contracts/test_contracts_regression_teststat contracts/test_contracts_timeseries contracts/test_contracts_data_math_io contracts/test_contracts_v220_data_imputation !contracts/test_contracts_timeseries_full !contracts/test_contracts_data_math_io_full"
           - os: ubuntu-latest
             arch: x64
             version: "1.13"
@@ -135,19 +135,19 @@ jobs:
             version: "1.13"
             suite: contracts-structural
             precompile_auto: "0"
-            test_args: "--jobs=2 --worker-threads=2 contracts/test_contracts_structural_v21 contracts/test_contracts_structural_full contracts/test_contracts_structural_deep contracts/test_contracts_structural_dag"
+            test_args: "--jobs=2 --worker-threads=2 contracts/test_contracts_structural_v21 contracts/test_contracts_structural_full contracts/test_contracts_structural_deep contracts/test_contracts_structural_dag contracts/test_contracts_v220_structural_policy"
           - os: ubuntu-latest
             arch: x64
             version: "1.14+opt"
             suite: unit-and-contracts-a
             precompile_auto: "1"
-            test_args: "--jobs=2 --worker-threads=2 unit/ contracts/test_contracts_regression_full contracts/test_contracts_teststat_full contracts/test_golden_values contracts/test_jobs_sweep_distributed contracts/test_contracts_regression_teststat contracts/test_contracts_timeseries contracts/test_contracts_data_math_io !contracts/test_contracts_timeseries_full !contracts/test_contracts_data_math_io_full"
+            test_args: "--jobs=2 --worker-threads=2 unit/ contracts/test_contracts_regression_full contracts/test_contracts_teststat_full contracts/test_golden_values contracts/test_jobs_sweep_distributed contracts/test_contracts_regression_teststat contracts/test_contracts_timeseries contracts/test_contracts_data_math_io contracts/test_contracts_v220_data_imputation !contracts/test_contracts_timeseries_full !contracts/test_contracts_data_math_io_full"
           - os: ubuntu-latest
             arch: x64
             version: "1.14+opt"
             suite: unit-and-contracts-b
             precompile_auto: "0"
-            test_args: "--jobs=2 --worker-threads=2 contracts/test_contracts_multivariate_est_full contracts/test_contracts_timeseries_full contracts/test_contracts_multivariate_id_post_full contracts/test_contracts_multivariate contracts/test_contracts_data_math_io_full contracts/test_contracts_post_est_and_diag_edges contracts/test_contracts_structural_v21 contracts/test_contracts_structural_full contracts/test_contracts_structural_deep contracts/test_contracts_structural_dag"
+            test_args: "--jobs=2 --worker-threads=2 contracts/test_contracts_multivariate_est_full contracts/test_contracts_timeseries_full contracts/test_contracts_multivariate_id_post_full contracts/test_contracts_multivariate contracts/test_contracts_data_math_io_full contracts/test_contracts_post_est_and_diag_edges contracts/test_contracts_structural_v21 contracts/test_contracts_structural_full contracts/test_contracts_structural_deep contracts/test_contracts_structural_dag contracts/test_contracts_v220_structural_policy"
           - os: windows-latest
             arch: x64
             version: "1.13"
@@ -159,7 +159,7 @@ jobs:
             version: "1.13"
             suite: contracts-windows-core
             precompile_auto: "1"
-            test_args: "--jobs=2 --worker-threads=2 contracts/test_contracts_regression_full contracts/test_contracts_teststat_full contracts/test_golden_values contracts/test_jobs_sweep_distributed contracts/test_contracts_regression_teststat contracts/test_contracts_timeseries contracts/test_contracts_data_math_io !contracts/test_contracts_timeseries_full !contracts/test_contracts_data_math_io_full"
+            test_args: "--jobs=2 --worker-threads=2 contracts/test_contracts_regression_full contracts/test_contracts_teststat_full contracts/test_golden_values contracts/test_jobs_sweep_distributed contracts/test_contracts_regression_teststat contracts/test_contracts_timeseries contracts/test_contracts_data_math_io contracts/test_contracts_v220_data_imputation !contracts/test_contracts_timeseries_full !contracts/test_contracts_data_math_io_full"
           - os: windows-latest
             arch: x64
             version: "1.13"
@@ -171,7 +171,7 @@ jobs:
             version: "1.13"
             suite: contracts-windows-structural
             precompile_auto: "0"
-            test_args: "--jobs=2 --worker-threads=2 contracts/test_contracts_structural_v21 contracts/test_contracts_structural_full contracts/test_contracts_structural_deep contracts/test_contracts_structural_dag"
+            test_args: "--jobs=2 --worker-threads=2 contracts/test_contracts_structural_v21 contracts/test_contracts_structural_full contracts/test_contracts_structural_deep contracts/test_contracts_structural_dag contracts/test_contracts_v220_structural_policy"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 

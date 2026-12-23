@@ -13,7 +13,7 @@ end
 _C99_BIN_ARG === nothing && (import Friedman)
 
 const ROOT = normpath(joinpath(@__DIR__, "..", ".."))
-const _PROJECT_VERSION = let m = match(r"(?m)^version\s*=\s*\"([^\"]+)\"", read(joinpath(ROOT, "Project.toml"), String)); m === nothing ? "2.0.2" : String(m.captures[1]) end
+const _PROJECT_VERSION = let m = match(r"(?m)^version\s*=\s*\"([^\"]+)\"", read(joinpath(ROOT, "Project.toml"), String)); m === nothing ? "2.1.0" : String(m.captures[1]) end
 const EVAL_JSON_PATH = joinpath(@__DIR__, "agent_doc_eval.json")
 const SMOKE_DOC_FILES = ("README.md", "docs/src/recipes.md", "docs/src/orchestration.md", "docs/src/structural-macro.md", "skills/friedman-cli/references/recipes.md")
 const _MCP_RESOURCES_PROBE_NDJSON = join((
@@ -24,7 +24,6 @@ const _MCP_RESOURCES_PROBE_NDJSON = join((
     "{\"jsonrpc\":\"2.0\",\"id\":5,\"method\":\"resources/read\",\"params\":{\"uri\":\"frdc://schema/estimate.multivariate.var\"}}",
     "{\"jsonrpc\":\"2.0\",\"id\":6,\"method\":\"resources/read\",\"params\":{\"uri\":\"frdc://docs/nonexistent\"}}",
 ), "\n") * "\n"
-
 struct EvalFailure; suite::String; label::String; reason::String; end
 struct FencedBlock; rel::String; line::Int; lang::String; tag::Union{Nothing,String}; body::String; end
 struct SmokeCmd; rel::String; line::Int; argv::Vector{String}; stdin_text::Union{Nothing,String}; raw::String; end
@@ -231,7 +230,7 @@ function _assert_sweep_rows_ok(parsed::Dict{String,Any})::Union{Nothing,String}
     (tables isa AbstractVector && !isempty(tables)) || return "sweep returned empty tables[]"
     cols = tables[1] isa Dict ? get(tables[1], "columns", nothing) : nothing
     st = cols isa Dict ? get(cols, "status", nothing) : nothing
-    (st isa AbstractVector && !isempty(st)) || return "sweep tables[1].columns.status missing or empty"
+    (st isa AbstractVector && !isempty(st)) || return "sweep tables[0].columns.status missing or empty"
     bad = [string(v) for v in st if string(v) != "ok"]
     return isempty(bad) ? nothing : "sweep had $(length(bad))/$(length(st)) non-ok row(s): $(join(unique(bad), ", "))"
 end
@@ -319,6 +318,10 @@ function _check_envelope_assertions(parsed::Dict{String,Any}, asrt::Dict{String,
             sp = get(err, "suggested_patch", nothing)
             (sp isa AbstractVector && !isempty(sp) && all(p -> p isa Dict && haskey(p, "op") && haskey(p, "path"), sp)) ||
                 return "error.suggested_patch missing or invalid: $(repr(sp))"
+        end
+        if haskey(ea, "patch_op_value")
+            sp = get(err, "suggested_patch", Any[])
+            (sp isa AbstractVector && any(p -> p isa Dict && get(p, "path", nothing) == "/op" && get(p, "value", nothing) == ea["patch_op_value"], sp)) || return "error.suggested_patch missing /op -> $(repr(ea["patch_op_value"])): $(repr(sp))"
         end
     end
     return nothing
@@ -429,6 +432,10 @@ function _check_step_assertions(step::Dict{String,Any}, code::Int, out::String, 
         for (k, mn) in pairs(get(asrt, "json_min_val", Dict{String,Any}()))
             val = get(parsed, k, nothing)
             (val isa Number && val >= mn) || return "json.$(k)=$(repr(val)) < $(mn)"
+        end
+        if haskey(asrt, "json_first_match_op")
+            ms = get(parsed, "matches", Any[])
+            (ms isa AbstractVector && !isempty(ms) && ms[1] isa Dict && get(ms[1], "op", nothing) == asrt["json_first_match_op"]) || return "matches[0].op != $(repr(asrt["json_first_match_op"]))"
         end
         for k in get(asrt, "json_has_keys", Any[])
             (haskey(parsed, String(k)) && parsed[String(k)] !== nothing) || return "json missing key '$(k)'"
@@ -679,6 +686,14 @@ function _run_c99_mode(c99_bin::String)::Nothing
             merr = rc == 0 ? _verify_mcp_resources_ndjson(out) : "exit $(rc); stderr=$(first(err, 200))"
             merr !== nothing ? push!(failures, EvalFailure("c99-base", "serve --mcp resources", merr)) :
                 (ispath(sock_path) && push!(failures, EvalFailure("c99-base", "serve --mcp resources", "unexpected Overwatch/daemon socket spawned on zero-Julia MCP resource calls")))
+            for (q, exp_op) in (("did", "estimate.regression.did"), ("lp", "estimate.multivariate.lp"), ("output gap", "filter.hp"), ("multiple imputation", "data.impute-multiple"))
+                baseline_ran += 1; rc, out, _ = _run_c99_exec(bin_abs, ["schema", "--search", q], workdir, env_dict); p = rc == 0 ? _try_json(out) : nothing; ms = p isa Dict ? get(p, "matches", Any[]) : Any[]
+                (rc != 0 || !(ms isa AbstractVector) || isempty(ms) || !(ms[1] isa Dict) || get(ms[1], "op", nothing) != exp_op) && push!(failures, EvalFailure("c99-base", "search $(q)", "rc=$(rc) expected $(exp_op) got=$(first(out, 160))"))
+            end
+            for (vid, exp_op) in (("estimate.regression.ols", "estimate.regression.reg"), ("test.dm", "test.diebold-mariano"))
+                baseline_ran += 1; rc, out, _ = _run_c99_exec(bin_abs, ["schema", "--op", vid], workdir, env_dict); p = _try_json(out); sp = p isa Dict ? get(get(p, "error", Dict{String,Any}()), "suggested_patch", Any[]) : Any[]
+                (rc != 2 || !(sp isa AbstractVector) || !any(d -> d isa Dict && get(d, "path", nothing) == "/op" && get(d, "value", nothing) == exp_op, sp)) && push!(failures, EvalFailure("c99-base", "virtual-id $(vid)", "rc=$(rc) expected /op -> $(exp_op) got=$(first(out, 180))"))
+            end
             for rel in SMOKE_DOC_FILES
                 fpath = joinpath(ROOT, rel)
                 isfile(fpath) || continue
@@ -706,26 +721,19 @@ function _run_c99_mode(c99_bin::String)::Nothing
         for f in failures; println(stderr, "  [$(f.suite)] $(f.label): $(f.reason)"); end
         exit(1)
     end
-    println("run_doc_eval --c99-bin: OK (baseline=$(baseline_ran)/8, tagged-c99-smoke=$(smoke_ran))")
+    println("run_doc_eval --c99-bin: OK (baseline=$(baseline_ran)/14, tagged-c99-smoke=$(smoke_ran))")
     return nothing
 end
 
 function main()
     _C99_BIN_ARG !== nothing && (_run_c99_mode(_C99_BIN_ARG); return nothing)
     failures, op_ran, dag_ran, dsl_ran, eval_passed, eval_total = EvalFailure[], 0, 0, 0, 0, 0
-    mktempdir() do workdir
-        withenv("FRDC_DATA_ROOT" => workdir) do
-            op_ran, dag_ran, dsl_ran = _run_doc_smoke_blocks!(failures, workdir)
-            eval_passed, eval_total = _run_gold_eval_suite!(failures, workdir)
-        end
-    end
-    if !isempty(failures)
-        println(stderr, "run_doc_eval: $(length(failures)) failure(s):")
-        for f in failures; println(stderr, "  [$(f.suite)] $(f.label): $(f.reason)"); end
-        exit(1)
-    end
+    mktempdir() do workdir; withenv("FRDC_DATA_ROOT" => workdir) do
+        op_ran, dag_ran, dsl_ran = _run_doc_smoke_blocks!(failures, workdir)
+        eval_passed, eval_total = _run_gold_eval_suite!(failures, workdir)
+    end; end
+    if !isempty(failures); println(stderr, "run_doc_eval: $(length(failures)) failure(s):"); for f in failures; println(stderr, "  [$(f.suite)] $(f.label): $(f.reason)"); end; exit(1); end
     println("run_doc_eval: OK ($(eval_total)-task eval=$(eval_passed)/$(eval_total), smoke: op=$(op_ran), dag=$(dag_ran), dsl=$(dsl_ran))")
     return nothing
 end
-
 abspath(PROGRAM_FILE) == (@__FILE__) && main()

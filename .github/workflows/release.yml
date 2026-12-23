@@ -61,7 +61,7 @@ jobs:
           - os: windows-latest
             arch: x64
             platform: windows-x86_64
-            archive_ext: zip
+            archive_ext: msix
             image_threads: "2"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -77,7 +77,7 @@ jobs:
             echo "version=$VER" >> "$GITHUB_OUTPUT"
           fi
 
-      - name: Pre-flight validate Windows MSIX packaging
+      - name: Pre-flight validate Windows MSIX packaging (x64 + arm64 templates)
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
@@ -85,10 +85,20 @@ jobs:
           $Ver = "${{ steps.version.outputs.version }}"
           $Tmp = Join-Path $env:TEMP ("frdc-msix-preflight-" + [System.Guid]::NewGuid().ToString("N"))
           $DummyApp = Join-Path $Tmp "app"
-          $SideloadMsix = Join-Path $Tmp "sideload.msix"
-          $StoreMsix = Join-Path $Tmp "store.msix"
+          $DummyArmApp = Join-Path $Tmp "app-arm64"
+          $SideloadMsix = Join-Path $Tmp "sideload-x64.msix"
+          $StoreMsix = Join-Path $Tmp "store-x64.msix"
+          $ArmStoreMsix = Join-Path $Tmp "store-arm64.msix"
+          $DataFiles = @(
+            "bea_io.toml", "ddcg.toml", "denmark.toml", "frb_daily.toml", "fred_md.toml",
+            "fred_qd.toml", "gnp_hamilton.toml", "grunfeld.toml", "head_start_rd.toml",
+            "mp_shocks.toml", "mpdta.toml", "mroz.toml", "nile.toml", "nls_wages.toml",
+            "pwt.toml", "stackloss.toml", "us_counties.toml", "us_nsa.toml",
+            "wiod_mrio.toml", "wiot.toml", "critical_values.toml", "references.toml"
+          )
           New-Item -ItemType Directory -Path `
             (Join-Path $DummyApp "bin"), `
+            (Join-Path $DummyApp "lib"), `
             (Join-Path $DummyApp "share\frdc"), `
             (Join-Path $DummyApp "share\mems\data"), `
             (Join-Path $DummyApp "share\mems\assets\fonts"), `
@@ -96,10 +106,12 @@ jobs:
           try {
             Copy-Item "$env:SystemRoot\System32\where.exe" (Join-Path $DummyApp "bin\frdc.exe")
             Copy-Item "$env:SystemRoot\System32\where.exe" (Join-Path $DummyApp "bin\frdc-engine.exe")
+            Copy-Item "$env:SystemRoot\System32\where.exe" (Join-Path $DummyApp "lib\libfrdc_sqlite.dll")
             [System.IO.File]::WriteAllText((Join-Path $DummyApp "share\frdc\cli_cache.bin"), "FRDCACHE-PREFLIGHT")
-            [System.IO.File]::WriteAllText((Join-Path $DummyApp "share\mems\data\denmark.toml"), "preflight = true`n")
-            [System.IO.File]::WriteAllText((Join-Path $DummyApp "share\mems\data\critical_values.toml"), "preflight = true`n")
-            [System.IO.File]::WriteAllText((Join-Path $DummyApp "share\mems\data\references.toml"), "preflight = true`n")
+            [System.IO.File]::WriteAllText((Join-Path $DummyApp "share\frdc\frdc_search.sqlite"), "SQLITE-PREFLIGHT")
+            foreach ($Df in $DataFiles) {
+              [System.IO.File]::WriteAllText((Join-Path $DummyApp "share\mems\data\$Df"), "preflight = true`n")
+            }
             [System.IO.File]::WriteAllText((Join-Path $DummyApp "share\mems\assets\d3.v7.min.js"), "// preflight`n")
             [System.IO.File]::WriteAllText((Join-Path $DummyApp "share\mems\assets\fonts\DejaVuSans.ttf"), "preflight")
             [System.IO.File]::WriteAllText((Join-Path $DummyApp "share\mems\assets\fonts\DejaVuSans-Bold.ttf"), "preflight")
@@ -108,30 +120,65 @@ jobs:
             Copy-Item "THIRD_PARTY_LICENSES.md" (Join-Path $DummyApp "share\licenses\THIRD_PARTY_LICENSES.md")
             Copy-Item "DATA_LICENSES.md" (Join-Path $DummyApp "share\licenses\DATA_LICENSES.md")
             [System.IO.File]::WriteAllText((Join-Path $DummyApp "share\licenses\sbom-licenses.json"), "{}`n")
-            & packaging/msix/pack_msix.ps1 -AppDir $DummyApp -Version "$Ver" -OutputPath $SideloadMsix -Mode "sideload"
-            & packaging/msix/pack_msix.ps1 -AppDir $DummyApp -Version "$Ver" -OutputPath $StoreMsix -Mode "store"
+
+            # Prepare ARM64 pre-flight copy with a synthetic 0xAA64 PE header for bin\frdc.exe
+            Copy-Item -Path $DummyApp -Destination $DummyArmApp -Recurse -Force
+            $ArmPe = New-Object byte[] 128
+            $ArmPe[0] = 0x4D; $ArmPe[1] = 0x5A # MZ
+            $ArmPe[0x3C] = 0x40                # e_lfanew = 0x40
+            $ArmPe[0x40] = 0x50; $ArmPe[0x41] = 0x45 # PE\0\0
+            $ArmPe[0x44] = 0x64; $ArmPe[0x45] = 0xAA # IMAGE_FILE_MACHINE_ARM64 (0xAA64)
+            [System.IO.File]::WriteAllBytes((Join-Path $DummyArmApp "bin\frdc.exe"), $ArmPe)
+
+            & packaging/msix/pack_msix.ps1 -AppDir $DummyApp -Version "$Ver" -Arch x64 -OutputPath $SideloadMsix -Mode "sideload"
+            & packaging/msix/pack_msix.ps1 -AppDir $DummyApp -Version "$Ver" -Arch x64 -OutputPath $StoreMsix -Mode "store"
+            & packaging/msix/pack_msix.ps1 -AppDir $DummyArmApp -Version "$Ver" -Arch arm64 -SkipPeCheck -OutputPath $ArmStoreMsix -Mode "store"
+
             Add-Type -AssemblyName System.IO.Compression.FileSystem
-            foreach ($Pkg in @($SideloadMsix, $StoreMsix)) {
-              $Zip = [System.IO.Compression.ZipFile]::OpenRead($Pkg)
+            $Checks = @(
+              @{ Path = $SideloadMsix; Arch = "x64"; MinVer = "10.0.17763.0" },
+              @{ Path = $StoreMsix; Arch = "x64"; MinVer = "10.0.17763.0" },
+              @{ Path = $ArmStoreMsix; Arch = "arm64"; MinVer = "10.0.22000.0" }
+            )
+            foreach ($Chk in $Checks) {
+              $Zip = [System.IO.Compression.ZipFile]::OpenRead($Chk.Path)
               try {
                 $Entries = @($Zip.Entries | ForEach-Object { $_.FullName.Replace('\', '/') })
                 foreach ($Req in @(
+                  "AppxManifest.xml",
                   "bin/frdc.exe",
                   "bin/frdc-engine.exe",
+                  "lib/libfrdc_sqlite.dll",
                   "share/frdc/cli_cache.bin",
+                  "share/frdc/frdc_search.sqlite",
+                  "share/mems/data/bea_io.toml",
+                  "share/mems/data/wiod_mrio.toml",
                   "LICENSE",
                   "SOURCE_OFFER.txt",
                   "share/licenses/THIRD_PARTY_LICENSES.md",
                   "share/licenses/DATA_LICENSES.md"
                 )) {
                   if ($Entries -notcontains $Req) {
-                    throw "Pre-flight MSIX '$Pkg' missing required entry '$Req'"
+                    throw "Pre-flight MSIX '$($Chk.Path)' missing required entry '$Req'"
                   }
+                }
+                $ManifestEntry = $Zip.GetEntry("AppxManifest.xml")
+                $Reader = [System.IO.StreamReader]::new($ManifestEntry.Open(), [System.Text.Encoding]::UTF8)
+                try { $ManifestXml = $Reader.ReadToEnd() } finally { $Reader.Dispose() }
+                if ($ManifestXml -match '\{\{[^}]+\}\}') {
+                  throw "Pre-flight MSIX '$($Chk.Path)' has unexpanded template token: $($Matches[0])"
+                }
+                if ($ManifestXml -notmatch "ProcessorArchitecture=`"$($Chk.Arch)`"") {
+                  throw "Pre-flight MSIX '$($Chk.Path)' missing ProcessorArchitecture=$($Chk.Arch)"
+                }
+                if ($ManifestXml -notmatch "MinVersion=`"$([regex]::Escape($Chk.MinVer))`"") {
+                  throw "Pre-flight MSIX '$($Chk.Path)' missing MinVersion=$($Chk.MinVer)"
                 }
               } finally {
                 $Zip.Dispose()
               }
             }
+
             $DevKey = "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\AppModelUnlock"
             if (-not (Test-Path $DevKey)) { New-Item -Path $DevKey -Force | Out-Null }
             Set-ItemProperty -Path $DevKey -Name "AllowDevelopmentWithoutDevLicense" -Value 1 -Type DWord
@@ -139,7 +186,7 @@ jobs:
             if ($LASTEXITCODE -ne 0) { throw "Pre-flight Add-AppxPackage -AllowUnsigned failed ($LASTEXITCODE)" }
             $AliasExe = Join-Path $env:LOCALAPPDATA "Microsoft\WindowsApps\frdc.exe"
             if (-not (Test-Path $AliasExe)) { throw "Pre-flight AppExecutionAlias not created at $AliasExe" }
-            Write-Host "Pre-flight MSIX packaging + AppExecutionAlias validation passed."
+            Write-Host "Pre-flight MSIX (x64 + arm64 templates) + AppExecutionAlias validation passed."
           } finally {
             powershell.exe -NoProfile -Command "Get-AppxPackage -Name 'FriedmanJP.Friedman-cli' -ErrorAction SilentlyContinue | Remove-AppxPackage -ErrorAction SilentlyContinue"
             Remove-Item -Path $Tmp -Recurse -Force -ErrorAction SilentlyContinue
@@ -196,7 +243,7 @@ jobs:
         run: julia build_release.jl
         timeout-minutes: 120
 
-      - name: Package Windows MSIX (sideload + Store)
+      - name: Package Windows x64 MSIX (Store + local smoke)
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
@@ -205,11 +252,13 @@ jobs:
           & packaging/msix/pack_msix.ps1 `
             -AppDir "build\frdc" `
             -Version "$Ver" `
+            -Arch x64 `
             -OutputPath "build\frdc-v$Ver-windows-x86_64.msix" `
             -Mode "sideload"
           & packaging/msix/pack_msix.ps1 `
             -AppDir "build\frdc" `
             -Version "$Ver" `
+            -Arch x64 `
             -OutputPath "build\frdc-v$Ver-windows-x86_64-store.msix" `
             -Mode "store"
           Add-Type -AssemblyName System.IO.Compression.FileSystem
@@ -218,9 +267,12 @@ jobs:
             try {
               $Entries = @($Zip.Entries | ForEach-Object { $_.FullName.Replace('\', '/') })
               foreach ($Req in @(
+                "AppxManifest.xml",
                 "bin/frdc.exe",
                 "bin/frdc-engine.exe",
+                "lib/libfrdc_sqlite.dll",
                 "share/frdc/cli_cache.bin",
+                "share/frdc/frdc_search.sqlite",
                 "LICENSE",
                 "SOURCE_OFFER.txt",
                 "share/licenses/THIRD_PARTY_LICENSES.md",
@@ -235,7 +287,7 @@ jobs:
             }
           }
 
-      - name: Smoke-test Windows MSIX AppExecutionAlias (offline, zero-Julia)
+      - name: Smoke-test Windows x64 MSIX AppExecutionAlias (offline, zero-Julia)
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
@@ -300,12 +352,13 @@ jobs:
               $verOut = Invoke-Strict $AliasExe @("--version") -RequireEmptyStderr
               Write-Host "MSIX alias: $($verOut.Trim())"
               $null = Invoke-Strict $AliasExe @("schema", "--search", "huggett") -RequireEmptyStderr
+              $null = Invoke-Strict $AliasExe @("schema", "--search", "did") -RequireEmptyStderr
               $null = Invoke-Strict $AliasExe @("--log-level", "error", "data", "example", "--dataset", "denmark", "--save", ".\denmark.jld2") -RequireEmptyStderr
               if (-not (Test-Path ".\denmark.jld2")) { throw "MSIX alias failed to save denmark.jld2 in caller CWD" }
             } finally {
               Pop-Location
             }
-            Write-Host "MSIX AppExecutionAlias offline smoke passed."
+            Write-Host "MSIX x64 AppExecutionAlias offline smoke passed."
           } finally {
             $env:PATH = $OrigPath
             $env:JULIA_DEPOT_PATH = $OrigDepot
@@ -441,29 +494,20 @@ jobs:
             test -s "$f" || { echo "Missing or empty flattened license notice: build/$f" >&2; exit 1; }
           done
 
-      - name: Flatten license notices & archive (zip)
-        if: matrix.archive_ext == 'zip'
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = "Stop"
-          Set-Location build
-          Compress-Archive -Path frdc -DestinationPath "frdc-v${{ steps.version.outputs.version }}-${{ matrix.platform }}.zip" -Force
-          Copy-Item -Force "frdc\SOURCE_OFFER.txt" "SOURCE_OFFER.txt"
-          Copy-Item -Force "frdc\share\licenses\THIRD_PARTY_LICENSES.md" "THIRD_PARTY_LICENSES.md"
-          Copy-Item -Force "frdc\share\licenses\sbom-licenses.json" "sbom-licenses.json"
-          Copy-Item -Force "frdc\share\licenses\DATA_LICENSES.md" "DATA_LICENSES.md"
-          foreach ($f in @("SOURCE_OFFER.txt", "THIRD_PARTY_LICENSES.md", "sbom-licenses.json", "DATA_LICENSES.md")) {
-            if (-not (Test-Path $f) -or (Get-Item $f).Length -eq 0) {
-              throw "Missing or empty flattened license notice: build/$f"
-            }
-          }
-
-      - name: Upload Store MSIX workflow artifact
+      - name: Upload Store MSIX workflow artifact (Windows x64)
         if: runner.os == 'Windows'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: store-msix-windows-x86_64
           path: build/frdc-v${{ steps.version.outputs.version }}-windows-x86_64-store.msix
+
+      - name: Upload internal Windows x64 bundle for ARM64 MSIX stage
+        if: matrix.platform == 'windows-x86_64'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: internal-win-x64-app
+          path: build/frdc
+          retention-days: 1
 
       - name: Upload Linux x86_64 release & license artifacts
         if: matrix.platform == 'linux-x86_64'
@@ -486,18 +530,286 @@ jobs:
           path: |
             build/frdc-v${{ steps.version.outputs.version }}-${{ matrix.platform }}.${{ matrix.archive_ext }}
 
-      - name: Upload Windows x86_64 release artifacts
-        if: matrix.platform == 'windows-x86_64'
+  build-windows-arm64-msix:
+    name: Build (windows-arm64 MSIX)
+    needs: build
+    runs-on: windows-11-arm
+    timeout-minutes: 45
+    permissions:
+      actions: read
+      contents: read
+    env:
+      LLVM_MINGW_TAG: "20261215"
+      LLVM_MINGW_ASSET: "llvm-mingw-20261215-ucrt-aarch64.zip"
+      LLVM_MINGW_SHA256: "229e7ee3a76c1a8a1814691508bbd1671976262f7b63b9c260aeac3bad047bc6"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Resolve release version
+        id: version
+        shell: bash
+        run: |
+          if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
+            echo "version=${GITHUB_REF_NAME#v}" >> "$GITHUB_OUTPUT"
+          else
+            VER=$(python3 -c 'import tomllib; print(tomllib.load(open("Project.toml", "rb"))["version"])')
+            echo "version=$VER" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Download internal Windows x64 bundle
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: internal-win-x64-app
+          path: build/frdc
+
+      - name: Cache llvm-mingw UCRT ARM64 toolchain
+        id: cache-llvm-mingw
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.tool_cache }}/llvm-mingw/20261215-ucrt-aarch64
+          key: llvm-mingw-win-arm64-20261215-ucrt-aarch64-229e7ee3a76c
+
+      - name: Install & verify pinned llvm-mingw UCRT ARM64
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $InstallRoot = Join-Path "${{ runner.tool_cache }}" "llvm-mingw\20261215-ucrt-aarch64"
+          $BinDir = Join-Path $InstallRoot "llvm-mingw-20261215-ucrt-aarch64\bin"
+          if (-not (Test-Path (Join-Path $BinDir "aarch64-w64-mingw32-clang.exe"))) {
+            New-Item -ItemType Directory -Path $InstallRoot -Force | Out-Null
+            $ZipPath = Join-Path $env:TEMP $env:LLVM_MINGW_ASSET
+            $Url = "https://github.com/mstorsjo/llvm-mingw/releases/download/$env:LLVM_MINGW_TAG/$env:LLVM_MINGW_ASSET"
+            Write-Host "Downloading $Url..."
+            Invoke-WebRequest -Uri $Url -OutFile $ZipPath -UseBasicParsing
+            $ActualHash = (Get-FileHash -Path $ZipPath -Algorithm SHA256).Hash.ToLowerInvariant()
+            if ($ActualHash -ne $env:LLVM_MINGW_SHA256) {
+              throw "llvm-mingw SHA-256 mismatch: expected $env:LLVM_MINGW_SHA256, got $ActualHash"
+            }
+            Expand-Archive -Path $ZipPath -DestinationPath $InstallRoot -Force
+            Remove-Item -Path $ZipPath -Force -ErrorAction SilentlyContinue
+          }
+          $ClangExe = Join-Path $BinDir "aarch64-w64-mingw32-clang.exe"
+          if (-not (Test-Path $ClangExe)) {
+            throw "Expected compiler missing after llvm-mingw extract: $ClangExe"
+          }
+          Add-Content -Path $env:GITHUB_PATH -Value $BinDir
+          & $ClangExe --version
+          if ($LASTEXITCODE -ne 0) { throw "aarch64-w64-mingw32-clang --version failed ($LASTEXITCODE)" }
+
+      - name: Compile native ARM64 thin wrapper (zero Julia)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $PyExe = (Get-Command python3, python -ErrorAction SilentlyContinue | Select-Object -First 1).Source
+          if (-not $PyExe) { throw "Python not found on PATH" }
+          & $PyExe tools/build_win_arm64_wrapper.py --app-dir build/frdc --cc aarch64-w64-mingw32-clang
+          if ($LASTEXITCODE -ne 0) { throw "build_win_arm64_wrapper.py failed ($LASTEXITCODE)" }
+
+      - name: Package Windows ARM64 MSIX (Store + local smoke)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $Ver = "${{ steps.version.outputs.version }}"
+          & packaging/msix/pack_msix.ps1 `
+            -AppDir "build\frdc" `
+            -Version "$Ver" `
+            -Arch arm64 `
+            -SkipPeCheck `
+            -OutputPath "build\frdc-v$Ver-windows-arm64.msix" `
+            -Mode "sideload"
+          & packaging/msix/pack_msix.ps1 `
+            -AppDir "build\frdc" `
+            -Version "$Ver" `
+            -Arch arm64 `
+            -SkipPeCheck `
+            -OutputPath "build\frdc-v$Ver-windows-arm64-store.msix" `
+            -Mode "store"
+          Add-Type -AssemblyName System.IO.Compression.FileSystem
+          foreach ($Pkg in @("build\frdc-v$Ver-windows-arm64.msix", "build\frdc-v$Ver-windows-arm64-store.msix")) {
+            $Zip = [System.IO.Compression.ZipFile]::OpenRead((Resolve-Path $Pkg).Path)
+            try {
+              $Entries = @($Zip.Entries | ForEach-Object { $_.FullName.Replace('\', '/') })
+              foreach ($Req in @(
+                "AppxManifest.xml",
+                "bin/frdc.exe",
+                "bin/frdc-engine.exe",
+                "lib/libfrdc_sqlite.dll",
+                "share/frdc/cli_cache.bin",
+                "share/frdc/frdc_search.sqlite",
+                "LICENSE",
+                "SOURCE_OFFER.txt",
+                "share/licenses/THIRD_PARTY_LICENSES.md",
+                "share/licenses/DATA_LICENSES.md"
+              )) {
+                if ($Entries -notcontains $Req) {
+                  throw "Final ARM64 MSIX '$Pkg' missing required entry '$Req'"
+                }
+              }
+              $ManifestEntry = $Zip.GetEntry("AppxManifest.xml")
+              $Reader = [System.IO.StreamReader]::new($ManifestEntry.Open(), [System.Text.Encoding]::UTF8)
+              try { $ManifestXml = $Reader.ReadToEnd() } finally { $Reader.Dispose() }
+              if ($ManifestXml -match '\{\{[^}]+\}\}') {
+                throw "Final ARM64 MSIX '$Pkg' has unexpanded template token: $($Matches[0])"
+              }
+              if ($ManifestXml -notmatch 'ProcessorArchitecture="arm64"' -or $ManifestXml -notmatch 'MinVersion="10\.0\.22000\.0"') {
+                throw "Final ARM64 MSIX '$Pkg' missing expected arm64/10.0.22000.0 manifest attributes"
+              }
+            } finally {
+              $Zip.Dispose()
+            }
+          }
+
+      - name: Smoke-test Windows ARM64 MSIX AppExecutionAlias (offline, zero-Julia)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $Ver = "${{ steps.version.outputs.version }}"
+          $Root = (Get-Location).Path
+          $MsixPath = Join-Path $Root "build\frdc-v$Ver-windows-arm64.msix"
+          $CleanPath = "$env:SystemRoot\System32;$env:SystemRoot;$env:SystemRoot\System32\Wbem"
+          $AliasCwd = Join-Path $env:TEMP ("frdc-msix-arm64-cwd-" + [System.Guid]::NewGuid().ToString("N"))
+          New-Item -ItemType Directory -Path $AliasCwd -Force | Out-Null
+
+          function Invoke-Strict {
+            param([string]$FilePath, [string[]]$Arguments, [switch]$RequireEmptyStderr)
+            $psi = [System.Diagnostics.ProcessStartInfo]::new()
+            $psi.FileName = $FilePath
+            $psi.UseShellExecute = $false
+            $psi.RedirectStandardOutput = $true
+            $psi.RedirectStandardError = $true
+            $psi.WorkingDirectory = (Get-Location).Path
+            foreach ($a in $Arguments) { [void]$psi.ArgumentList.Add($a) }
+            $proc = [System.Diagnostics.Process]::Start($psi)
+            $outTask = $proc.StandardOutput.ReadToEndAsync()
+            $errTask = $proc.StandardError.ReadToEndAsync()
+            $proc.WaitForExit()
+            $stdout = $outTask.GetAwaiter().GetResult()
+            $stderr = $errTask.GetAwaiter().GetResult()
+            $cmdStr = "$FilePath $($Arguments -join ' ')"
+            if ($proc.ExitCode -ne 0) {
+              throw "Command '$cmdStr' exited $($proc.ExitCode)`nSTDOUT:`n$stdout`nSTDERR:`n$stderr"
+            }
+            if ($RequireEmptyStderr -and $stderr.Trim().Length -gt 0) {
+              throw "Expected empty stderr from '$cmdStr', got:`n$stderr"
+            }
+            return $stdout
+          }
+
+          $OrigPath = $env:PATH
+          $OrigDepot = $env:JULIA_DEPOT_PATH
+          $OrigOffline = $env:JULIA_PKG_OFFLINE
+          $OrigObjcache = $env:JULIA_OBJCACHE
+          $OrigNoAuto = $env:FRDC_NO_AUTOSTART
+          $OrigDaemon = $env:FRDC_DAEMON
+          try {
+            $DevKey = "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\AppModelUnlock"
+            if (-not (Test-Path $DevKey)) { New-Item -Path $DevKey -Force | Out-Null }
+            Set-ItemProperty -Path $DevKey -Name "AllowDevelopmentWithoutDevLicense" -Value 1 -Type DWord
+            powershell.exe -NoProfile -Command "`$ErrorActionPreference = 'Stop'; Add-AppxPackage -Path '$MsixPath' -AllowUnsigned"
+            if ($LASTEXITCODE -ne 0) { throw "ARM64 Add-AppxPackage -AllowUnsigned failed ($LASTEXITCODE)" }
+
+            $AliasExe = Join-Path $env:LOCALAPPDATA "Microsoft\WindowsApps\frdc.exe"
+            if (-not (Test-Path $AliasExe)) { throw "ARM64 AppExecutionAlias not created at $AliasExe" }
+
+            $env:PATH = $CleanPath
+            $env:JULIA_DEPOT_PATH = ""
+            $env:JULIA_PKG_OFFLINE = "true"
+            $env:FRDC_NO_AUTOSTART = "1"
+            $env:FRDC_DAEMON = "0"
+            Remove-Item Env:JULIA_OBJCACHE -ErrorAction SilentlyContinue
+
+            Push-Location $AliasCwd
+            try {
+              $verOut = Invoke-Strict $AliasExe @("--version") -RequireEmptyStderr
+              Write-Host "ARM64 MSIX alias: $($verOut.Trim())"
+              $null = Invoke-Strict $AliasExe @("schema", "--search", "did") -RequireEmptyStderr
+              $null = Invoke-Strict $AliasExe @("--log-level", "error", "data", "example", "--dataset", "denmark", "--save", ".\denmark.jld2") -RequireEmptyStderr
+              if (-not (Test-Path ".\denmark.jld2")) { throw "ARM64 MSIX alias failed to save denmark.jld2" }
+            } finally {
+              Pop-Location
+            }
+            Write-Host "MSIX ARM64 AppExecutionAlias offline smoke passed."
+          } finally {
+            $env:PATH = $OrigPath
+            $env:JULIA_DEPOT_PATH = $OrigDepot
+            $env:JULIA_PKG_OFFLINE = $OrigOffline
+            $env:JULIA_OBJCACHE = $OrigObjcache
+            $env:FRDC_NO_AUTOSTART = $OrigNoAuto
+            $env:FRDC_DAEMON = $OrigDaemon
+            powershell.exe -NoProfile -Command "Get-AppxPackage -Name 'FriedmanJP.Friedman-cli' -ErrorAction SilentlyContinue | Remove-AppxPackage -ErrorAction SilentlyContinue"
+            Remove-Item -Path $AliasCwd -Recurse -Force -ErrorAction SilentlyContinue
+          }
+
+      - name: Run standalone E2E release smoke (Windows ARM64, offline)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $PyExe = (Get-Command python3, python -ErrorAction SilentlyContinue | Select-Object -First 1).Source
+          if (-not $PyExe) { throw "Python not found on PATH" }
+          $CleanPath = "$env:SystemRoot\System32;$env:SystemRoot;$env:SystemRoot\System32\Wbem"
+          $EmptyDepot = Join-Path $env:TEMP ("frdc-smoke-arm64-depot-" + [System.Guid]::NewGuid().ToString("N"))
+          New-Item -ItemType Directory -Path $EmptyDepot -Force | Out-Null
+          $OrigPath = $env:PATH
+          $OrigDepot = $env:JULIA_DEPOT_PATH
+          $OrigOffline = $env:JULIA_PKG_OFFLINE
+          $OrigObjcache = $env:JULIA_OBJCACHE
+          try {
+            $env:PATH = $CleanPath
+            $env:JULIA_DEPOT_PATH = $EmptyDepot
+            $env:JULIA_PKG_OFFLINE = "true"
+            Remove-Item Env:JULIA_OBJCACHE -ErrorAction SilentlyContinue
+            & $PyExe tools/smoke_release_e2e.py `
+              --bin "build/frdc/bin/frdc.exe"
+            if ($LASTEXITCODE -ne 0) { throw "ARM64 smoke_release_e2e.py failed with exit code $LASTEXITCODE" }
+          } finally {
+            $env:PATH = $OrigPath
+            $env:JULIA_DEPOT_PATH = $OrigDepot
+            $env:JULIA_PKG_OFFLINE = $OrigOffline
+            $env:JULIA_OBJCACHE = $OrigObjcache
+            Remove-Item -Path $EmptyDepot -Recurse -Force -ErrorAction SilentlyContinue
+          }
+
+      - name: Run Windows App Certification Kit (appcert.exe) on ARM64 Store MSIX
+        continue-on-error: true
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $Ver = "${{ steps.version.outputs.version }}"
+          $StoreMsix = (Resolve-Path "build\frdc-v$Ver-windows-arm64-store.msix").Path
+          $ReportPath = Join-Path (Get-Location).Path "build\appcert-arm64.xml"
+          $AppCertCandidates = @(
+            (Get-Command "appcert.exe" -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Source -ErrorAction SilentlyContinue),
+            "${env:ProgramFiles(x86)}\Windows Kits\10\App Certification Kit\appcert.exe",
+            "${env:ProgramFiles}\Windows Kits\10\App Certification Kit\appcert.exe"
+          ) | Where-Object { $_ -and (Test-Path $_) }
+          $AppCert = $AppCertCandidates | Select-Object -First 1
+          if (-not $AppCert) {
+            throw "appcert.exe not found on windows-11-arm runner"
+          }
+          Write-Host "Running: $AppCert test -appxpackagepath $StoreMsix -reportoutputpath $ReportPath"
+          & $AppCert reset
+          & $AppCert test -appxpackagepath $StoreMsix -reportoutputpath $ReportPath
+          if ($LASTEXITCODE -ne 0) {
+            Write-Warning "appcert.exe exited $LASTEXITCODE (inspect build/appcert-arm64.xml artifact)"
+            exit $LASTEXITCODE
+          }
+
+      - name: Upload ARM64 WACK appcert.xml report
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: frdc-${{ matrix.platform }}
-          path: |
-            build/frdc-v${{ steps.version.outputs.version }}-${{ matrix.platform }}.${{ matrix.archive_ext }}
-            build/frdc-v${{ steps.version.outputs.version }}-windows-x86_64.msix
+          name: appcert-arm64-report
+          path: build/appcert-arm64.xml
+          if-no-files-found: warn
+
+      - name: Upload Store MSIX workflow artifact (Windows ARM64)
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: store-msix-windows-arm64
+          path: build/frdc-v${{ steps.version.outputs.version }}-windows-arm64-store.msix
 
   create-release:
     name: Create Release
-    needs: build
+    needs: [build, build-windows-arm64-msix]
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     permissions:
@@ -518,6 +830,11 @@ jobs:
           set -euo pipefail
           find artifacts -mindepth 2 -type f -exec mv -t artifacts {} +
           find artifacts -mindepth 1 -type d -empty -delete
+          if find artifacts -type f \( -iname '*.zip' -o -iname '*.msix' -o -iname '*.msixbundle' -o -iname '*windows*' \) | grep -q .; then
+            echo "ERROR: Windows binary/MSIX artifact must NOT be attached to GitHub Releases (Store-only policy)!" >&2
+            find artifacts -type f \( -iname '*.zip' -o -iname '*.msix' -o -iname '*.msixbundle' -o -iname '*windows*' \) >&2
+            exit 1
+          fi
           for req in SOURCE_OFFER.txt THIRD_PARTY_LICENSES.md sbom-licenses.json DATA_LICENSES.md; do
             test -s "artifacts/$req" || { echo "Missing required release license notice: artifacts/$req" >&2; exit 1; }
           done
@@ -538,5 +855,4 @@ jobs:
           files: |
             artifacts/*
             install.sh
-            install.ps1
             uninstall.sh

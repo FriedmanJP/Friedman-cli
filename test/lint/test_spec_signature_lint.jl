@@ -5,10 +5,14 @@
 # Licensed under GPL-3.0-only. See LICENSE for details.
 
 using Test
+using JSON3
 using Friedman
 
 const _VALID_OP_ID_RE = r"^[a-z][a-z0-9-]*(\.[a-z0-9][a-z0-9-]*){0,2}$"
 const _VALID_CLI_FLAG_RE = r"^--[a-z][a-z0-9-]+$"
+const _VALID_SCHEMA_REF_RE = r"^frdc://schema/[a-z0-9._-]+$"
+const _PROSE_FLAG_RE = r"(?<![A-Za-z0-9_])(--[a-z][a-z0-9-]+)"
+const _RAW_JULIA_TYPE_TOKENS = ("Vector{", "Matrix{", "Array{", "Dict{", "NamedTuple", "JSON3.")
 
 function _repo_root()::String
     return normpath(joinpath(@__DIR__, "..", ".."))
@@ -216,6 +220,158 @@ function _lint_fastpath_pack_cost_keys(rel::String, raw::String)::Vector{String}
     return errs
 end
 
+function _walk_wrapper_c_files(root::AbstractString)::Vector{String}
+    base = joinpath(root, "packaging", "thin_wrapper")
+    isdir(base) || return String[]
+    skip = Set(["sqlite3.c", "sqlite3.h", "yyjson.c", "yyjson.h", "miniz_tinfl.h"])
+    out = String[]
+    for f in sort!(readdir(base))
+        (endswith(f, ".c") || endswith(f, ".h")) || continue
+        f in skip && continue
+        push!(out, "packaging/thin_wrapper/" * f)
+    end
+    return out
+end
+
+function _lint_schema_ref_literals(rel::String, raw::String)::Vector{String}
+    errs = String[]
+    for (lineno, line) in enumerate(eachsplit(raw, '\n'))
+        for m in eachmatch(r"schema_ref\s*=\s*\"([^\"]+)\"", line)
+            v = String(m.captures[1])
+            occursin("\$(", v) && continue
+            occursin(_VALID_SCHEMA_REF_RE, v) ||
+                push!(errs, "$(rel):$(lineno): invalid schema_ref '$(v)'")
+        end
+        for m in eachmatch(r"\"(frdc://schema/[^\"]*)\"", line)
+            v = String(m.captures[1])
+            (occursin("\$(", v) || occursin("%s", v) || v == "frdc://schema/" || v == "frdc://schema/{op_id}") && continue
+            occursin(_VALID_SCHEMA_REF_RE, v) ||
+                push!(errs, "$(rel):$(lineno): invalid schema URI '$(v)'")
+        end
+    end
+    return errs
+end
+
+function _collect_static_strings!(out::Vector{String}, ex)::Nothing
+    if ex isa String
+        push!(out, ex)
+    elseif ex isa Expr && ex.head === :string
+        for a in ex.args
+            a isa String && push!(out, a)
+        end
+    end
+    return nothing
+end
+
+function _lint_error_prose_ast(rel::String, raw::String)::Vector{String}
+    errs = String[]
+    ast = Meta.parseall(raw; filename = rel)
+    checked_kws = (:fix_hint, :expected, :got)
+    function _walk(ex)
+        ex isa Expr || return
+        if ex.head === :kw && length(ex.args) == 2 && ex.args[1] in checked_kws
+            kname = ex.args[1]
+            strs = String[]
+            _collect_static_strings!(strs, ex.args[2])
+            for s in strs
+                for tok in _RAW_JULIA_TYPE_TOKENS
+                    if occursin(tok, s)
+                        push!(errs, "$(rel): $(kname) leaks raw Julia type '$(tok)' in $(repr(s))")
+                    end
+                end
+                if occursin("`plot --", s) || occursin("`handle ", s)
+                    push!(errs, "$(rel): $(kname) contains bare backticked subcommand in $(repr(s))")
+                end
+                if occursin("frdc --pillars", s)
+                    push!(errs, "$(rel): $(kname) contains unexecutable leading 'frdc --pillars' in $(repr(s))")
+                end
+            end
+        end
+        for a in ex.args
+            _walk(a)
+        end
+    end
+    _walk(ast)
+    return errs
+end
+
+function _global_and_meta_flags()::Set{String}
+    flags = Set{String}()
+    for f in Friedman._GLOBAL_VALUE_FLAGS
+        push!(flags, f)
+    end
+    for f in Friedman._GLOBAL_ALIAS_FLAGS
+        push!(flags, f)
+    end
+    for f in Friedman._GLOBAL_BOOL_FLAGS
+        push!(flags, f)
+        startswith(f, "--") && push!(flags, "--no-" * f[3:end])
+    end
+    for f in Friedman._META_FLAGS
+        push!(flags, f)
+    end
+    return flags
+end
+
+function _lint_intra_op_flags(spec::Friedman.OpSpec, gflags::Set{String})::Vector{String}
+    valid = copy(gflags)
+    for p in spec.params
+        push!(valid, p.cli_flag)
+        if p.type === :bool && startswith(p.cli_flag, "--")
+            push!(valid, "--no-" * p.cli_flag[3:end])
+        end
+    end
+    errs = String[]
+    for (src, text) in vcat(
+        Tuple{String,String}[("summary", spec.summary)],
+        Tuple{String,String}[("param:$(p.name)", p.description) for p in spec.params],
+    )
+        for m in eachmatch(_PROSE_FLAG_RE, text)
+            fl = String(m.captures[1])
+            (fl in valid) || push!(errs, "$(spec.id) $(src): cites unknown flag '$(fl)'")
+        end
+    end
+    return errs
+end
+
+function _dummy_value_for_param(p::Friedman.ParamSpec)::String
+    if p.choices !== nothing && !isempty(p.choices)
+        return String(p.choices[1])
+    end
+    t = p.type
+    t === :handle && return "m.jld2"
+    t === :path && return "x.csv"
+    t === :handle_or_json && return "m.jld2"
+    t === :int && return string(p.min_val !== nothing ? max(1, ceil(Int, p.min_val)) : 1)
+    t === :float && return string(p.exclusive_min !== nothing ? (Float64(p.exclusive_min) + 0.5) : (p.min_val !== nothing ? Float64(p.min_val) : 0.5))
+    t === :json && return "{}"
+    t === :array_string && return "a,b"
+    t === :array_float && return "0.5,1.0"
+    t === :array_int && return "1,2"
+    return "val"
+end
+
+function _hint_roundtrip_argv(spec::Friedman.OpSpec)::Vector{String}
+    hint = Friedman.cli_invocation_hint(spec.id)
+    toks = String[String(t) for t in split(hint)]
+    if !isempty(toks) && toks[1] == "frdc"
+        popfirst!(toks)
+    end
+    by_flag = Dict{String,Friedman.ParamSpec}(p.cli_flag => p for p in spec.params)
+    out = String[]
+    i = 1
+    while i <= length(toks)
+        tok = toks[i]
+        if startswith(tok, "<") && endswith(tok, ">") && i > 1 && haskey(by_flag, toks[i - 1])
+            push!(out, _dummy_value_for_param(by_flag[toks[i - 1]]))
+        else
+            push!(out, tok)
+        end
+        i += 1
+    end
+    return out
+end
+
 @testset "Law C2: OpSpec & Handler Signature Bijection Lint" begin
     @testset "2.1 All registered OpSpecs satisfy canonical metadata, flags, schema, and uniqueness" begin
         ops = Friedman.list_ops()
@@ -339,5 +495,109 @@ end
             "function _pack_op_dict(spec)::Dict{String,Any}\n    return Dict{String,Any}(\"id\" => spec.id)\nend\n",
         )
         @test length(bad_pack) == 3
+
+        @test !isempty(_lint_schema_ref_literals("src/fake.jl", "schema_ref = \"docs/bad.md\"\n"))
+        @test !isempty(_lint_schema_ref_literals("src/fake.jl", "schema_ref = \"frdc://schema/BAD URI\"\n"))
+        @test !isempty(_lint_error_prose_ast("src/fake.jl", "FrdcError(\"e\", \"m\"; fix_hint = \"pass Vector{Int}\")\n"))
+        @test !isempty(_lint_error_prose_ast("src/fake.jl", "FrdcError(\"e\", \"m\"; fix_hint = \"run `plot --describe`\")\n"))
+        @test !isempty(_lint_error_prose_ast("src/fake.jl", "FrdcError(\"e\", \"m\"; fix_hint = \"run frdc --pillars core schema\")\n"))
+        bad_flag_spec = Friedman.OpSpec(
+            "lint.badflag", good_handler; pillar = :core,
+            summary = "Uses --definitely-not-a-flag for testing.",
+        )
+        @test !isempty(_lint_intra_op_flags(bad_flag_spec, _global_and_meta_flags()))
+    end
+
+    @testset "2.5 100% schema_ref URI gate & zero raw-type/bare-subcommand error prose (#415)" begin
+        root = _repo_root()
+        sref_errs = String[]
+        prose_errs = String[]
+        for rel in _walk_jl_files(root, "src")
+            raw = read(joinpath(root, rel), String)
+            append!(sref_errs, _lint_schema_ref_literals(rel, raw))
+            append!(prose_errs, _lint_error_prose_ast(rel, raw))
+        end
+        for rel in _walk_wrapper_c_files(root)
+            raw = read(joinpath(root, rel), String)
+            append!(sref_errs, _lint_schema_ref_literals(rel, raw))
+        end
+        @test isempty(sref_errs)
+        @test isempty(prose_errs)
+    end
+
+    @testset "2.6 Intra-op --flag reference gate across all registered OpSpecs (#415)" begin
+        gflags = _global_and_meta_flags()
+        flag_errs = String[]
+        for spec in Friedman.list_ops()
+            append!(flag_errs, _lint_intra_op_flags(spec, gflags))
+        end
+        @test isempty(flag_errs)
+    end
+
+    @testset "2.7 schema/dag-v2.json vs parse_dag_spec & validate_dag parity (HALL-03)" begin
+        dag_schema_path = joinpath(_repo_root(), "schema", "dag-v2.json")
+        @test isfile(dag_schema_path)
+        ds = JSON3.read(read(dag_schema_path, String))
+
+        # dag_version == 2 accepted alongside schema_version == 2; invalid version rejected
+        @test Int(ds["properties"]["schema_version"]["const"]) == 2
+        @test Int(ds["properties"]["dag_version"]["const"]) == 2
+        norm_dv = Friedman.parse_dag_spec(Dict{String,Any}(
+            "dag_version" => 2,
+            "nodes" => Any[Dict{String,Any}("id" => "step_1", "op" => "data.example")],
+        ))
+        @test Int(norm_dv["dag_version"]) == 2
+        err_dv = try
+            Friedman.parse_dag_spec(Dict{String,Any}(
+                "dag_version" => 1,
+                "nodes" => Any[Dict{String,Any}("id" => "step_1", "op" => "data.example")],
+            ))
+            nothing
+        catch ex
+            ex
+        end
+        @test err_dv isa Friedman.FrdcError && err_dv.code == "usage/invalid-dag"
+
+        # HALL-03: node id pattern rejects dots both in schema and in validate_dag
+        id_pat = Regex(String(ds["\$defs"]["DagNode"]["properties"]["id"]["pattern"]))
+        @test occursin(id_pat, "step_1") && occursin(id_pat, "step-1")
+        @test !occursin(id_pat, "step.1")
+        err_dot = try
+            Friedman.validate_dag(Dict{String,Any}(
+                "schema_version" => 2,
+                "nodes" => Any[Dict{String,Any}("id" => "step.1", "op" => "data.example")],
+            ))
+            nothing
+        catch ex
+            ex
+        end
+        @test err_dot isa Friedman.FrdcError && err_dot.code == "usage/invalid-dag"
+
+        # PlotSpec.path alias present alongside out
+        plot_obj = first(b for b in ds["\$defs"]["PlotSpec"]["oneOf"] if get(b, "type", "") == "object")
+        @test haskey(plot_obj["properties"], :path) && haskey(plot_obj["properties"], :out)
+        @test any(req -> "path" in String[String(x) for x in req["required"]], plot_obj["anyOf"])
+
+        # max_rows: 0 allowed in ReportSpec and EmitSpec
+        rep_obj = first(b for b in ds["\$defs"]["ReportSpec"]["oneOf"] if get(b, "type", "") == "object")
+        emit_obj = first(b for b in ds["\$defs"]["EmitSpec"]["oneOf"] if get(b, "type", "") == "object")
+        @test Int(rep_obj["properties"]["max_rows"]["minimum"]) == 0
+        @test Int(emit_obj["properties"]["max_rows"]["minimum"]) == 0
+    end
+
+    @testset "2.8 Generative cli_invocation_hint -> parse_cli_args round-trip (#417)" begin
+        rt_errs = String[]
+        for spec in Friedman.list_ops()
+            argv = _hint_roundtrip_argv(spec)
+            try
+                parsed = Friedman.parse_cli_args(argv)
+                if parsed.op_id != spec.id
+                    push!(rt_errs, "$(spec.id): argv $(argv) parsed to '$(parsed.op_id)'")
+                end
+            catch ex
+                push!(rt_errs, "$(spec.id): argv $(argv) threw $(typeof(ex)): $(sprint(showerror, ex))")
+            end
+        end
+        @test isempty(rt_errs)
     end
 end

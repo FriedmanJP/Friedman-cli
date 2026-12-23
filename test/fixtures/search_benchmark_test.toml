@@ -1,0 +1,450 @@
+# Frozen held-out retrieval benchmark for Friedman-cli v2.1.0 (#422).
+# Authored strictly blind to schema/search_catalog.toml from OpSpec registrations
+# in src/pillars/*.jl and task prompts in docs/eval/agent_doc_eval.json.
+# DO NOT tune this file after inspecting search scores.
+
+schema_version = 1
+split = "test"
+frozen = true
+
+# --- Tier A: strict acronyms & short econometric IDs (14) ---
+
+[[queries]]
+id = "T_A01"
+tier = "A"
+query = "iv"
+expected = ["estimate.regression.iv", "estimate.regression.panel-iv", "estimate.multivariate.lp-iv"]
+
+[[queries]]
+id = "T_A02"
+tier = "A"
+query = "sur"
+expected = ["estimate.regression.sur"]
+
+[[queries]]
+id = "T_A03"
+tier = "A"
+query = "3sls"
+expected = ["estimate.regression.3sls"]
+
+[[queries]]
+id = "T_A04"
+tier = "A"
+query = "ardl"
+expected = ["estimate.timeseries.ardl", "estimate.timeseries.nardl", "estimate.timeseries.pmg"]
+
+[[queries]]
+id = "T_A05"
+tier = "A"
+query = "garch"
+expected = ["estimate.timeseries.garch", "estimate.timeseries.gjr-garch", "estimate.timeseries.egarch"]
+
+[[queries]]
+id = "T_A06"
+tier = "A"
+query = "egarch"
+expected = ["estimate.timeseries.egarch"]
+
+[[queries]]
+id = "T_A07"
+tier = "A"
+query = "pvar"
+expected = ["estimate.multivariate.pvar", "estimate.multivariate.pvar-feols"]
+
+[[queries]]
+id = "T_A08"
+tier = "A"
+query = "favar"
+expected = ["estimate.multivariate.favar"]
+
+[[queries]]
+id = "T_A09"
+tier = "A"
+query = "dfm"
+expected = ["estimate.multivariate.dynamic-factors", "estimate.multivariate.nowcast-dfm", "estimate.multivariate.structural-dfm"]
+
+[[queries]]
+id = "T_A10"
+tier = "A"
+query = "smm"
+expected = ["estimate.regression.smm"]
+
+[[queries]]
+id = "T_A11"
+tier = "A"
+query = "rdd"
+expected = ["estimate.regression.rdd"]
+
+[[queries]]
+id = "T_A12"
+tier = "A"
+query = "tvpvar"
+expected = ["estimate.multivariate.tvpvar"]
+
+[[queries]]
+id = "T_A13"
+tier = "A"
+query = "mcar"
+expected = ["test.mcar"]
+
+[[queries]]
+id = "T_A14"
+tier = "A"
+query = "bsm"
+expected = ["estimate.timeseries.bsm"]
+
+# --- Tier B: econometric concepts & multi-op queries (18) ---
+
+[[queries]]
+id = "T_B01"
+tier = "B"
+query = "spatial hac"
+expected = ["math.conley-se", "estimate.regression.reg"]
+
+[[queries]]
+id = "T_B02"
+tier = "B"
+query = "unit root test"
+expected = ["test.adf", "test.pp", "test.dfgls", "test.ers", "test.ng-perron", "test.unit-root-summary"]
+
+[[queries]]
+id = "T_B03"
+tier = "B"
+query = "cointegration rank"
+expected = ["select.vecm-rank", "test.johansen"]
+
+[[queries]]
+id = "T_B04"
+tier = "B"
+query = "heteroskedasticity test"
+expected = ["test.breusch-pagan", "test.white", "test.glejser", "test.harvey", "test.arch-lm"]
+
+[[queries]]
+id = "T_B05"
+tier = "B"
+query = "serial correlation"
+expected = ["test.ljung-box", "test.breusch-godfrey", "test.durbin-watson", "test.box-pierce", "test.wooldridge-ar"]
+
+[[queries]]
+id = "T_B06"
+tier = "B"
+query = "multicollinearity"
+expected = ["regression.vif"]
+
+[[queries]]
+id = "T_B07"
+tier = "B"
+query = "overdispersion"
+expected = ["test.dispersion"]
+
+[[queries]]
+id = "T_B08"
+tier = "B"
+query = "weak instruments"
+expected = ["test.weak-instruments", "test.anderson-rubin"]
+
+[[queries]]
+id = "T_B09"
+tier = "B"
+query = "overidentification"
+expected = ["test.sargan", "test.hansen-j", "test.overidentification"]
+
+[[queries]]
+id = "T_B10"
+tier = "B"
+query = "parallel trends"
+expected = ["test.pretrend"]
+
+[[queries]]
+id = "T_B11"
+tier = "B"
+query = "count data"
+expected = ["estimate.regression.poisson", "estimate.regression.negbin"]
+
+[[queries]]
+id = "T_B12"
+tier = "B"
+query = "censored regression"
+expected = ["estimate.regression.tobit"]
+
+[[queries]]
+id = "T_B13"
+tier = "B"
+query = "quantile regression"
+expected = ["estimate.regression.qreg"]
+
+[[queries]]
+id = "T_B14"
+tier = "B"
+query = "panel unit root"
+expected = ["test.llc", "test.ips", "test.pesaran-cips", "test.breitung", "test.moon-perron", "test.hadri", "test.fisher-panel", "test.panel-unit-root-summary"]
+
+[[queries]]
+id = "T_B15"
+tier = "B"
+query = "normality test"
+expected = ["test.jarque-bera", "test.doornik-hansen", "test.henze-zirkler", "test.mardia", "test.normality-summary"]
+
+[[queries]]
+id = "T_B16"
+tier = "B"
+query = "long memory"
+expected = ["estimate.timeseries.arfima", "test.gph", "test.local-whittle", "estimate.timeseries.figarch"]
+
+[[queries]]
+id = "T_B17"
+tier = "B"
+query = "bandpass filter"
+expected = ["filter.baxter-king", "filter.bandpass"]
+
+[[queries]]
+id = "T_B18"
+tier = "B"
+query = "bubble test"
+expected = ["test.sadf", "test.gsadf"]
+
+# --- Tier C: author & paper queries (16) ---
+
+[[queries]]
+id = "T_C01"
+tier = "C"
+query = "ramsey reset"
+expected = ["test.reset"]
+
+[[queries]]
+id = "T_C02"
+tier = "C"
+query = "engle granger"
+expected = ["test.engle-granger", "estimate.multivariate.vecm"]
+
+[[queries]]
+id = "T_C03"
+tier = "C"
+query = "blanchard quah"
+expected = ["identify.long-run"]
+
+[[queries]]
+id = "T_C04"
+tier = "C"
+query = "mertens ravn"
+expected = ["identify.proxy"]
+
+[[queries]]
+id = "T_C05"
+tier = "C"
+query = "antolin diaz"
+expected = ["identify.narrative"]
+
+[[queries]]
+id = "T_C06"
+tier = "C"
+query = "giacomini kitagawa"
+expected = ["identify.robust-bayes"]
+
+[[queries]]
+id = "T_C07"
+tier = "C"
+query = "cameron gelbach miller"
+expected = ["math.wild-cluster"]
+
+[[queries]]
+id = "T_C08"
+tier = "C"
+query = "goodman bacon"
+expected = ["regression.bacon"]
+
+[[queries]]
+id = "T_C09"
+tier = "C"
+query = "baqaee farhi"
+expected = ["io.bf.network", "io.bf.hulten", "io.bf.equilibrium", "io.bf.misallocation", "io.bf.wedge-decomp", "io.bf.domar", "io.bf.shock"]
+
+[[queries]]
+id = "T_C10"
+tier = "C"
+query = "koopman wang wei"
+expected = ["io.export-decomp", "io.vertical-spec"]
+
+[[queries]]
+id = "T_C11"
+tier = "C"
+query = "primiceri"
+expected = ["estimate.multivariate.tvpvar"]
+
+[[queries]]
+id = "T_C12"
+tier = "C"
+query = "barnichon brownlees"
+expected = ["estimate.multivariate.smooth-lp"]
+
+[[queries]]
+id = "T_C13"
+tier = "C"
+query = "diebold mariano"
+expected = ["test.diebold-mariano"]
+
+[[queries]]
+id = "T_C14"
+tier = "C"
+query = "iskrev"
+expected = ["structural.identification"]
+
+[[queries]]
+id = "T_C15"
+tier = "C"
+query = "mckay wolf"
+expected = ["structural.policy.counterfactual-rule", "structural.policy.news-matrix", "structural.policy.lucas-wedge"]
+
+[[queries]]
+id = "T_C16"
+tier = "C"
+query = "harvey basic structural"
+expected = ["estimate.timeseries.bsm"]
+
+# --- Tier D: multi-step workflow phrasing (12) ---
+
+[[queries]]
+id = "T_D01"
+tier = "D"
+query = "check whether residuals are normally distributed"
+expected = ["test.jarque-bera", "test.doornik-hansen", "test.henze-zirkler", "test.mardia", "test.normality-summary"]
+
+[[queries]]
+id = "T_D02"
+tier = "D"
+query = "decompose historical shocks in a var"
+expected = ["hd"]
+
+[[queries]]
+id = "T_D03"
+tier = "D"
+query = "compute forecast error variance decomposition"
+expected = ["fevd"]
+
+[[queries]]
+id = "T_D04"
+tier = "D"
+query = "run staggered difference in differences event study"
+expected = ["estimate.regression.did-event-study", "estimate.regression.did"]
+
+[[queries]]
+id = "T_D05"
+tier = "D"
+query = "test granger non causality between panel series"
+expected = ["test.dh-causality", "test.granger"]
+
+[[queries]]
+id = "T_D06"
+tier = "D"
+query = "estimate growth at risk predictive quantiles"
+expected = ["forecast.gar"]
+
+[[queries]]
+id = "T_D07"
+tier = "D"
+query = "compare competing forecast accuracy with nested models"
+expected = ["test.clark-west", "test.diebold-mariano", "forecast.evaluate"]
+
+[[queries]]
+id = "T_D08"
+tier = "D"
+query = "compute sector output loss from hypothetical extraction"
+expected = ["io.hypothetical-extraction"]
+
+[[queries]]
+id = "T_D09"
+tier = "D"
+query = "solve occasionally binding zlb constraint transition"
+expected = ["structural.occbin"]
+
+[[queries]]
+id = "T_D10"
+tier = "D"
+query = "evaluate dsge local identification rank condition"
+expected = ["structural.identification"]
+
+[[queries]]
+id = "T_D11"
+tier = "D"
+query = "pool multiple regression models via rubins rules"
+expected = ["data.pool-mi"]
+
+[[queries]]
+id = "T_D12"
+tier = "D"
+query = "detect and winsorize extreme outliers in panel"
+expected = ["data.winsorize", "data.outliers", "data.clean-outliers"]
+
+# --- Tier E: v2.2.0 imputation, frequency, smoother, counterfactual, modesty (12) ---
+
+[[queries]]
+id = "T_E01"
+tier = "E"
+query = "missing completely at random test"
+expected = ["test.mcar"]
+
+[[queries]]
+id = "T_E02"
+tier = "E"
+query = "multiple imputation datasets"
+expected = ["data.impute-multiple"]
+
+[[queries]]
+id = "T_E03"
+tier = "E"
+query = "single imputation missing values"
+expected = ["data.impute", "data.fix"]
+
+[[queries]]
+id = "T_E04"
+tier = "E"
+query = "pooled multivariate wald test multiply imputed"
+expected = ["test.wald-mi"]
+
+[[queries]]
+id = "T_E05"
+tier = "E"
+query = "disaggregate quarterly series to monthly"
+expected = ["data.disaggregate-freq"]
+
+[[queries]]
+id = "T_E06"
+tier = "E"
+query = "aggregate monthly time series to quarterly"
+expected = ["data.aggregate-freq"]
+
+[[queries]]
+id = "T_E07"
+tier = "E"
+query = "align multiple time series onto common calendar"
+expected = ["data.align"]
+
+[[queries]]
+id = "T_E08"
+tier = "E"
+query = "ragged edge missingness bounds"
+expected = ["data.ragged-edge", "data.trim-ragged-edge"]
+
+[[queries]]
+id = "T_E09"
+tier = "E"
+query = "durbin koopman kalman simulation smoother"
+expected = ["estimate.timeseries.sim-smooth"]
+
+[[queries]]
+id = "T_E10"
+tier = "E"
+query = "zlb optimal policy perturbation counterfactual"
+expected = ["structural.policy.opp"]
+
+[[queries]]
+id = "T_E11"
+tier = "E"
+query = "lucas wedge surprise versus news anticipation"
+expected = ["structural.policy.lucas-wedge"]
+
+[[queries]]
+id = "T_E12"
+tier = "E"
+query = "leeper zha modesty diagnostic"
+expected = ["structural.policy.modesty"]

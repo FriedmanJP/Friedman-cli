@@ -622,6 +622,32 @@ using Friedman
         enet_0 = Friedman.coerce_and_validate_params(enet_spec, Dict{String,Any}("data" => ":stackloss", "depvar" => "stack_loss", "alpha" => 0.0))
         enet_1 = Friedman.coerce_and_validate_params(enet_spec, Dict{String,Any}("data" => ":stackloss", "depvar" => "stack_loss", "alpha" => 1.0))
         @test enet_0[:alpha] == 0.0 && enet_1[:alpha] == 1.0
+
+        # Non-negative :ridge on all 5 structural.policy.* ops (minimum 0.0, accepts 0.0, rejects < 0)
+        for (op_id, base) in (
+            ("structural.policy.counterfactual-rule", Dict{String,Any}("causal_effects" => "ce.jld2")),
+            ("structural.policy.opp", Dict{String,Any}()),
+            ("structural.policy.optimal", Dict{String,Any}("causal_effects" => "ce.jld2")),
+            ("structural.policy.modesty", Dict{String,Any}()),
+            ("structural.policy.lucas-wedge", Dict{String,Any}("baseline" => "b.jld2", "causal_effects" => "ce.jld2")),
+        )
+            pspec = Friedman.get_op(op_id)
+            @test pspec !== nothing
+            pjs = Friedman.op_json_schema(pspec)
+            @test pjs["properties"]["ridge"]["minimum"] == 0.0
+            @test !haskey(pjs["properties"]["ridge"], "exclusiveMinimum")
+            ok_p = Friedman.coerce_and_validate_params(pspec, merge(base, Dict{String,Any}("ridge" => 0.0)))
+            @test ok_p[:ridge] == 0.0
+            p_neg = Friedman.parse_cli_args([op_id, "--ridge", "-0.5"])
+            err_neg = try
+                Friedman.coerce_and_validate_params(pspec, merge(base, p_neg.raw_params))
+                nothing
+            catch e
+                e
+            end
+            @test err_neg isa Friedman.FrdcError && err_neg.code == "usage/out-of-range" && err_neg.exit_code == 2
+            @test err_neg.field == "ridge" && err_neg.schema_ref == "frdc://schema/$(op_id)"
+        end
     end
 
     @testset "Collision-free global aliases, GlobalOpts.seen, and serve --no-mcp" begin
@@ -682,9 +708,14 @@ using Friedman
         @test js_srv["status"] == "ok" && js_srv["op"] == "serve"
     end
 
-    @testset "Canonical econometric discovery search rankings and op_search_keywords" begin
-        @test occursin("ols", Friedman.op_search_keywords(Friedman.get_op("estimate.regression.reg")))
-        @test occursin("smets", Friedman.op_search_keywords(Friedman.get_op("structural.preset")))
+    @testset "Canonical econometric discovery search rankings via SQLite+FTS5" begin
+        r_ols = Friedman.search_ops("ols"; limit = 5)
+        @test !isempty(r_ols) && r_ols[1]["op"] == "estimate.regression.reg"
+        r_sw = Friedman.search_ops("smets"; limit = 5)
+        @test !isempty(r_sw) && r_sw[1]["op"] == "structural.preset"
+        s_ols = Friedman.suggest_unknown_op_error("estimate.regression.ols")
+        @test s_ols.retryable === true && s_ols.suggested_patch !== nothing
+        @test any(p -> get(p, "value", "") == "estimate.regression.reg", s_ols.suggested_patch)
         canonical_cases = (
             ("ols", "estimate.regression.reg"),
             ("ordinary least squares", "estimate.regression.reg"),

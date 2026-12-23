@@ -181,7 +181,7 @@ function _math_extract_vcov_inputs(params::Dict{Symbol,Any}, ctx::ExecutionConte
             retryable = true,
             field = design_ref === nothing ? "design" : "residuals",
             fix_hint = "Provide --handle <reg.jld2> or both --design <X> and --residuals <u>.",
-            schema_ref = "frdc schema --op math.vcov",
+            schema_ref = "frdc://schema/math.vcov",
         ))
     end
     X, xnames = load_matrix_input(design_ref; ctx = ctx)

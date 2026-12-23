@@ -6,7 +6,7 @@
 
 *Enforced by `test/lint/test_upstream_parity_lint.jl`.*
 
-1. **Exact Version Pin**: `Project.toml` pins `MacroEconometricModels = "=2.1.4"` under `[compat]` and imports the upstream module through the single internal alias `const MEM = MacroEconometricModels`.
+1. **Exact Version Pin**: `Project.toml` pins `MacroEconometricModels = "=2.2.0"` under `[compat]` and imports the upstream module through the single internal alias `const MEM = MacroEconometricModels`.
 2. **Live Symbol & Keyword Parity**: Every registered `OpSpec` declaring `upstream_fn` and `upstream_kwargs` (or `ParamSpec.upstream_kwarg`) must resolve to an exported or `public` symbol in `MacroEconometricModels`, and every declared keyword must appear in that symbol's live `Base.kwarg_decl`.
 3. **Complete Exception Bijection**: All eight concrete subtypes of `MacroEconometricModels.MacroModelError` (`DataValidationError`, `SerializationError`, `SpecificationError`, `ConvergenceError`, `IdentificationError`, `SingularSystemError`, `DSGESolveError`, `StochasticSingularityError`) must map explicitly in `Friedman.map_exception` to deterministic exit codes (`3`, `4`, or `5`) with non-empty `fix_hint` guidance.
 4. **Zero Retired Upstream Symbols**: Source files under `src/` must never invoke retired upstream wrappers or retired keyword spellings while preserving valid constructor keywords (such as `HMC`/`NUTS` `burnin`, `SMC` `n_smc`, `SMC2` `n_smc`/`n_particles`, and `DSGEVAR` `n_particles`).
@@ -68,4 +68,4 @@
 5. **2-Phase Constitutional Docs Linter & Closed-Book Agent Eval**:
    - Pre-build `docs/lint_docs.jl` enforces deterministic token ceilings (`ceil(ncodeunits / 4)`), live-registry zero-drift and stale-identifier checks, `skills/friedman-cli/SKILL.md` frontmatter and reference parity, `README.md` HTML hygiene and canonical badges, explicit `:---` table alignment, `frdc-meta` page headers, valid `MacroEconometricModels.jl` `/api/<pillar>/` cross-links, schema `$id` parity, and Law C5 legacy bans.
    - Post-build `docs/lint_docs.jl --check-build` verifies `llms.txt` (`<= 1,200 tok`), `llms-full.txt` (`<= 32,500 tok`), lowered `.md` mirrors (zero leaked `@id`/`@ref`), `search_index.js <= 512 KiB`, and zero unused Catppuccin CSS assets.
-   - `docs/eval/run_doc_eval.jl` executes all tagged recipe/DAG/DSL smoke blocks and the 19-task closed-book benchmark in `docs/eval/agent_doc_eval.json` (plus `--c99-bin` smoke against the compiled C99 thin wrapper).
+   - `docs/eval/run_doc_eval.jl` executes all tagged recipe/DAG/DSL smoke blocks and the 25-task closed-book benchmark in `docs/eval/agent_doc_eval.json` (plus `--c99-bin` smoke against the compiled C99 thin wrapper).

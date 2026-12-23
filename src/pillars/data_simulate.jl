@@ -376,6 +376,7 @@ function _handle_data_simulate(params::Dict{Symbol,Any}, ctx::ExecutionContext)
             mems_fn = String[s.mems for s in _SIM_DGP_SPECS],
             container = String[s.container for s in _SIM_DGP_SPECS],
             kwargs = String[join(string.(s.kwargs), ", ") for s in _SIM_DGP_SPECS],
+            param_flag = fill("--dgp-params", length(_SIM_DGP_SPECS)),
         )
     end
     dgp_name = params[:dgp]
@@ -389,7 +390,7 @@ function _handle_data_simulate(params::Dict{Symbol,Any}, ctx::ExecutionContext)
             expected = join(_SIM_DGP_CHOICES, ", "),
             got = "missing",
             fix_hint = "Example: frdc data simulate --dgp var --n-obs 200 (or pass --list).",
-            schema_ref = "frdc schema --op data.simulate",
+            schema_ref = "frdc://schema/data.simulate",
         ))
     end
     spec = _sim_find_spec(String(strip(dgp_name)))
@@ -404,73 +405,49 @@ function _handle_data_simulate(params::Dict{Symbol,Any}, ctx::ExecutionContext)
     ))
 
     kw_dict = Dict{Symbol,Any}()
-    n_obs = params[:n_obs]
-    n_units = params[:n_units]
-    n_vars = params[:n_vars]
+    sim_warns = String[]
+    n_obs, n_units, n_vars = params[:n_obs], params[:n_units], params[:n_vars]
 
     if n_obs !== nothing && n_units !== nothing && !(:T in spec.kwargs) && (:N in spec.kwargs)
-        throw(FrdcError(
-            "usage/conflicting-options",
-            "DGP '$(spec.name)' only accepts sample size N (no time dimension T); pass either --n-obs or --n-units, not both.";
-            exit_code = 2,
-            retryable = true,
-            field = "n_units",
-            fix_hint = "Remove --n-units or --n-obs.",
-        ))
+        throw(FrdcError("usage/conflicting-options", "DGP '$(spec.name)' only accepts sample size N (no time dimension T); pass either --n-obs or --n-units, not both.";
+            exit_code = 2, retryable = true, field = "n_units", fix_hint = "Remove --n-units or --n-obs."))
     end
     if n_obs !== nothing
-        if :T in spec.kwargs
-            kw_dict[:T] = n_obs
-        elseif :N in spec.kwargs
-            kw_dict[:N] = n_obs
-        elseif :n_draws in spec.kwargs
-            kw_dict[:n_draws] = n_obs
+        if :T in spec.kwargs; kw_dict[:T] = n_obs
+        elseif :N in spec.kwargs; kw_dict[:N] = n_obs
+        elseif :n_draws in spec.kwargs; kw_dict[:n_draws] = n_obs
         end
     end
     if n_units !== nothing
-        if :N in spec.kwargs
-            kw_dict[:N] = n_units
-        elseif :n_vars in spec.kwargs
-            kw_dict[:n_vars] = n_units
+        if :N in spec.kwargs; kw_dict[:N] = n_units
+        elseif :n_vars in spec.kwargs; kw_dict[:n_vars] = n_units
+        else; push!(sim_warns, "Ignored --n-units=$(n_units): DGP '$(spec.name)' does not accept N or n_vars.")
         end
     end
     var_resize_k = nothing
     if n_vars !== nothing
         if n_vars < 1
-            throw(FrdcError(
-                "usage/out-of-range",
-                "Parameter '--n-vars' must be >= 1 (got $(n_vars)).";
-                exit_code = 2,
-                retryable = true,
-                field = "n_vars",
-                expected = ">= 1",
-                got = string(n_vars),
-            ))
-        elseif :n_vars in spec.kwargs
-            kw_dict[:n_vars] = n_vars
-        elseif :k in spec.kwargs
-            kw_dict[:k] = n_vars
-        elseif :r in spec.kwargs
-            kw_dict[:r] = n_vars
-        elseif :q in spec.kwargs
-            kw_dict[:q] = n_vars
-        elseif spec.name in ("var", "bvar")
-            var_resize_k = n_vars
+            throw(FrdcError("usage/out-of-range", "Parameter '--n-vars' must be >= 1 (got $(n_vars)).";
+                exit_code = 2, retryable = true, field = "n_vars", expected = ">= 1", got = string(n_vars)))
+        elseif :n_vars in spec.kwargs; kw_dict[:n_vars] = n_vars
+        elseif :k in spec.kwargs; kw_dict[:k] = n_vars
+        elseif :r in spec.kwargs; kw_dict[:r] = n_vars
+        elseif :q in spec.kwargs; kw_dict[:q] = n_vars
+        elseif spec.name == "var"; var_resize_k = n_vars
         elseif !(spec.name in ("pce_draws", "dsge_observed"))
-            throw(FrdcError(
-                "usage/conflicting-options",
-                "DGP '$(spec.name)' has fixed dimension and does not accept --n-vars=$(n_vars).";
-                exit_code = 2,
-                retryable = true,
-                field = "n_vars",
-            ))
+            throw(FrdcError("usage/conflicting-options", "DGP '$(spec.name)' has fixed dimension and does not accept --n-vars=$(n_vars).";
+                exit_code = 2, retryable = true, field = "n_vars"))
         end
     end
-    if params[:burn] !== nothing && (:burn in spec.kwargs)
-        kw_dict[:burn] = params[:burn]
+    if params[:burn] !== nothing
+        if :burn in spec.kwargs; kw_dict[:burn] = params[:burn]
+        else; push!(sim_warns, "Ignored --burn=$(params[:burn]): DGP '$(spec.name)' does not accept burn-in.")
+        end
     end
-    if params[:kind] !== nothing && (:kind in spec.kwargs)
-        kw_dict[:kind] = params[:kind]
+    if params[:kind] !== nothing
+        if :kind in spec.kwargs; kw_dict[:kind] = params[:kind]
+        else; push!(sim_warns, "Ignored --kind=$(params[:kind]): DGP '$(spec.name)' does not accept kind.")
+        end
     end
 
     pos_override = nothing
@@ -553,7 +530,11 @@ function _handle_data_simulate(params::Dict{Symbol,Any}, ctx::ExecutionContext)
     else
         spec.fn(ctx.rng; kw_pairs...)
     end
-    return _sim_to_container(spec.name, res)
+    if n_vars !== nothing && pos_override !== nothing && (spec.name in ("pce_draws", "dsge_observed"))
+        push!(sim_warns, "Ignored --n-vars=$(n_vars): overridden by explicit matrix in --dgp-params.")
+    end
+    out_c = _sim_to_container(spec.name, res)
+    return isempty(sim_warns) ? out_c : HandlerResult(out_c; warnings = sim_warns)
 end
 
 function _truth_get_spec_dict(params::Dict{Symbol,Any})::Dict{String,Any}
@@ -580,7 +561,7 @@ function _truth_require(d::AbstractDict, keys_try::Tuple, label::String)
         retryable = true,
         field = label,
         fix_hint = "Supply '$(label)' inside --spec JSON.",
-        schema_ref = "frdc schema --op data.truth",
+        schema_ref = "frdc://schema/data.truth",
     ))
 end
 
@@ -599,6 +580,15 @@ function _truth_3d_table(arr::Array{Float64,3}, time_col::Symbol, val_col::Symbo
     return NamedTuple{(time_col, :variable, :shock, val_col)}((t_out, v_out, s_out, val_out))
 end
 
+function _truth_check_dup(cli_set::Bool, sp::AbstractDict, spec_keys::Tuple, field::String)::Bool
+    has_sp = any(k -> haskey(sp, k) && sp[k] !== nothing, spec_keys)
+    if cli_set && has_sp
+        throw(FrdcError("usage/conflicting-options", "Parameter '--$(replace(field, "_" => "-"))' was supplied both via CLI flag and inside --spec; specify only one.";
+            exit_code = 2, retryable = true, field = field, schema_ref = "frdc://schema/data.truth"))
+    end
+    return has_sp
+end
+
 function _handle_data_truth(params::Dict{Symbol,Any}, ctx::ExecutionContext)
     if params[:list]
         return (
@@ -612,13 +602,9 @@ function _handle_data_truth(params::Dict{Symbol,Any}, ctx::ExecutionContext)
         throw(FrdcError(
             "usage/missing-required",
             "Specify --truth <name> or pass --list to enumerate all 8 analytical truth oracles.";
-            exit_code = 2,
-            retryable = true,
-            field = "truth",
-            expected = join(_TRUTH_CHOICES, ", "),
-            got = "missing",
+            exit_code = 2, retryable = true, field = "truth", expected = join(_TRUTH_CHOICES, ", "), got = "missing",
             fix_hint = "Example: frdc data truth --truth arma_spectrum --phi 0.7 --sigma 1.0.",
-            schema_ref = "frdc schema --op data.truth",
+            schema_ref = "frdc://schema/data.truth",
         ))
     end
     sp = _truth_get_spec_dict(params)
@@ -627,11 +613,7 @@ function _handle_data_truth(params::Dict{Symbol,Any}, ctx::ExecutionContext)
     if t == "var_irf"
         A = _sim_to_mat_or_mats(_truth_require(sp, ("A", "a"), "A"), "A")
         B0 = _sim_to_matrix(_truth_require(sp, ("B0", "b0"), "B0"), "B0")
-        spec_has_h = haskey(sp, "H") || haskey(sp, "horizon")
-        if params[:horizon] !== nothing && spec_has_h
-            throw(FrdcError("usage/conflicting-options", "Horizon was supplied both via --horizon and inside --spec; specify only one.";
-                exit_code = 2, retryable = true, field = "horizon"))
-        end
+        spec_has_h = _truth_check_dup(params[:horizon] !== nothing, sp, ("H", "horizon"), "horizon")
         H = params[:horizon] !== nothing ? params[:horizon] : (spec_has_h ? Int(haskey(sp, "H") ? sp["H"] : sp["horizon"]) : 12)
         H >= 0 || throw(FrdcError("usage/out-of-range", "Parameter '--horizon' must be >= 0 for var_irf (got $(H)).";
             exit_code = 2, retryable = true, field = "horizon", expected = ">= 0", got = string(H)))
@@ -639,11 +621,7 @@ function _handle_data_truth(params::Dict{Symbol,Any}, ctx::ExecutionContext)
     elseif t == "var_fevd"
         A = _sim_to_mat_or_mats(_truth_require(sp, ("A", "a"), "A"), "A")
         B0 = _sim_to_matrix(_truth_require(sp, ("B0", "b0"), "B0"), "B0")
-        spec_has_h = haskey(sp, "H") || haskey(sp, "horizon")
-        if params[:horizon] !== nothing && spec_has_h
-            throw(FrdcError("usage/conflicting-options", "Horizon was supplied both via --horizon and inside --spec; specify only one.";
-                exit_code = 2, retryable = true, field = "horizon"))
-        end
+        spec_has_h = _truth_check_dup(params[:horizon] !== nothing, sp, ("H", "horizon"), "horizon")
         H = params[:horizon] !== nothing ? params[:horizon] : (spec_has_h ? Int(haskey(sp, "H") ? sp["H"] : sp["horizon"]) : 12)
         H >= 1 || throw(FrdcError("usage/out-of-range", "Parameter '--horizon' must be >= 1 for var_fevd (got $(H)).";
             exit_code = 2, retryable = true, field = "horizon", expected = ">= 1", got = string(H)))
@@ -662,24 +640,18 @@ function _handle_data_truth(params::Dict{Symbol,Any}, ctx::ExecutionContext)
         nr, nc = size(G0)
         syms = vcat([:row], Symbol[Symbol("x$(j)") for j in 1:nc])
         vecs = Any[String["x$(i)" for i in 1:nr]]
-        for j in 1:nc
-            push!(vecs, Float64[G0[i, j] for i in 1:nr])
-        end
+        for j in 1:nc; push!(vecs, Float64[G0[i, j] for i in 1:nr]); end
         return NamedTuple{Tuple(syms)}(Tuple(vecs))
     elseif t == "arma_spectrum"
-        phi = params[:phi] !== nothing ? params[:phi] :
-              (haskey(sp, "phi") ? Float64[_coerce_json_float(x) for x in sp["phi"]] : Float64[])
-        theta = params[:theta] !== nothing ? params[:theta] :
-                (haskey(sp, "theta") ? Float64[_coerce_json_float(x) for x in sp["theta"]] : Float64[])
-        if params[:sigma] !== nothing && haskey(sp, "sigma")
-            throw(FrdcError("usage/conflicting-options", "Sigma was supplied both via --sigma and inside --spec; specify only one.";
-                exit_code = 2, retryable = true, field = "sigma"))
-        end
-        sig = params[:sigma] !== nothing ? Float64(params[:sigma]) : (haskey(sp, "sigma") ? Float64(sp["sigma"]) : 1.0)
-        freqs = if params[:freqs] !== nothing && !isempty(params[:freqs])
-            params[:freqs]
-        elseif haskey(sp, "freqs")
-            Float64[_coerce_json_float(x) for x in sp["freqs"]]
+        has_phi = _truth_check_dup(params[:phi] !== nothing, sp, ("phi",), "phi")
+        has_theta = _truth_check_dup(params[:theta] !== nothing, sp, ("theta",), "theta")
+        has_sig = _truth_check_dup(params[:sigma] !== nothing, sp, ("sigma",), "sigma")
+        has_freqs = _truth_check_dup(params[:freqs] !== nothing, sp, ("freqs",), "freqs")
+        phi = params[:phi] !== nothing ? params[:phi] : (has_phi ? Float64[_coerce_json_float(x) for x in sp["phi"]] : Float64[])
+        theta = params[:theta] !== nothing ? params[:theta] : (has_theta ? Float64[_coerce_json_float(x) for x in sp["theta"]] : Float64[])
+        sig = params[:sigma] !== nothing ? Float64(params[:sigma]) : (has_sig ? Float64(sp["sigma"]) : 1.0)
+        freqs = if params[:freqs] !== nothing && !isempty(params[:freqs]); params[:freqs]
+        elseif has_freqs; Float64[_coerce_json_float(x) for x in sp["freqs"]]
         else
             nf = max(2, Int(get(sp, "n_freqs", params[:n_freqs])))
             collect(Base.range(0.0, Float64(pi); length = nf))
@@ -687,36 +659,29 @@ function _handle_data_truth(params::Dict{Symbol,Any}, ctx::ExecutionContext)
         dens = MEM.true_arma_spectrum(phi, theta, sig, freqs)
         return (freq = Float64[Float64(f) for f in freqs], density = Float64[Float64(d) for d in dens])
     elseif t == "logit_ame" || t == "probit_ame"
+        _truth_check_dup(params[:design] !== nothing, sp, ("X", "design"), "design")
+        _truth_check_dup(params[:beta] !== nothing, sp, ("beta",), "beta")
         X, xnames = if params[:design] !== nothing
             load_matrix_input(params[:design]; ctx = ctx)
         else
             Xm = _sim_to_matrix(_truth_require(sp, ("X", "design"), "X"), "X")
             (Xm, String["x$(j)" for j in 1:size(Xm, 2)])
         end
-        beta = if params[:beta] !== nothing && !isempty(params[:beta])
-            params[:beta]
-        else
-            Float64[_coerce_json_float(x) for x in _truth_require(sp, ("beta",), "beta")]
-        end
+        beta = (params[:beta] !== nothing && !isempty(params[:beta])) ? params[:beta] :
+               Float64[_coerce_json_float(x) for x in _truth_require(sp, ("beta",), "beta")]
         vals = t == "logit_ame" ? MEM.true_logit_ame(X, beta) : MEM.true_probit_ame(X, beta)
         return (variable = xnames, ame = Float64[Float64(v) for v in vals])
     elseif t == "mm_aggregate"
         F_mat = _sim_to_matrix(_truth_require(sp, ("F", "factors"), "F"), "F")
         Lq = _sim_to_matrix(_truth_require(sp, ("Lambda_Q", "loadings"), "Lambda_Q"), "Lambda_Q")
-        w = if params[:weights] !== nothing && !isempty(params[:weights])
-            params[:weights]
-        elseif haskey(sp, "weights")
-            Float64[_coerce_json_float(x) for x in sp["weights"]]
-        else
-            Float64[1.0, 2.0, 3.0, 2.0, 1.0]
-        end
+        has_w = _truth_check_dup(params[:weights] !== nothing, sp, ("weights",), "weights")
+        w = (params[:weights] !== nothing && !isempty(params[:weights])) ? params[:weights] :
+            (has_w ? Float64[_coerce_json_float(x) for x in sp["weights"]] : Float64[1.0, 2.0, 3.0, 2.0, 1.0])
         agg = MEM.true_mm_aggregate(F_mat, Lq; weights = w)
         nr, nc = size(agg)
         syms = vcat([:period], Symbol[Symbol("q$(j)") for j in 1:nc])
         vecs = Any[collect(1:nr)]
-        for j in 1:nc
-            push!(vecs, Float64[agg[i, j] for i in 1:nr])
-        end
+        for j in 1:nc; push!(vecs, Float64[agg[i, j] for i in 1:nr]); end
         return NamedTuple{Tuple(syms)}(Tuple(vecs))
     end
 
@@ -751,7 +716,7 @@ function register_data_simulate_ops!()::Nothing
             ParamSpec(:n_vars; type = :int, default = nothing, description = "Variable, regressor, or factor count (k, n_vars, r, or q)."),
             ParamSpec(:burn; type = :int, default = nothing, description = "Burn-in observations discarded before retaining sample."),
             ParamSpec(:kind; type = :symbol, default = nothing, description = "Subtype selector for multi-kind DGPs (e.g. ols, garch, ms, adf)."),
-            ParamSpec(:dgp_params; type = :json, default = nothing, description = "JSON object of DGP-specific keyword overrides (use global --seed for RNG)."),
+            ParamSpec(:dgp_params; type = :json, default = nothing, upstream_bag = true, description = "JSON object of DGP-specific keyword overrides (use global --seed for RNG)."),
         ],
         produces_handle = true,
         supports_plot = true,
@@ -767,10 +732,10 @@ function register_data_simulate_ops!()::Nothing
             ParamSpec(:truth; type = :string, default = nothing, choices = _TRUTH_CHOICES, description = "Analytical truth oracle name (required unless --list is set)."),
             ParamSpec(:list; type = :bool, default = false, description = "Enumerate all 8 supported analytical truth oracles and their inputs."),
             ParamSpec(:spec; type = :json, default = nothing, description = "JSON object supplying oracle inputs (A, B0, Sigma, eps, F, Lambda_Q, etc.)."),
-            ParamSpec(:horizon; type = :int, default = nothing, description = "Maximum horizon H for var_irf (0..H) and var_fevd (1..H) (default: 12)."),
+            ParamSpec(:horizon; type = :int, default = nothing, description = "Maximum horizon H for var_irf (0..H) and var_fevd (1..H); defaults to 12 when omitted in both flag and --spec."),
             ParamSpec(:phi; type = :array_float, default = nothing, description = "AR polynomial coefficients for arma_spectrum."),
             ParamSpec(:theta; type = :array_float, default = nothing, description = "MA polynomial coefficients for arma_spectrum."),
-            ParamSpec(:sigma; type = :float, default = nothing, description = "Innovation standard deviation for arma_spectrum (default: 1.0)."),
+            ParamSpec(:sigma; type = :float, default = nothing, description = "Innovation standard deviation for arma_spectrum; defaults to 1.0 when omitted in both flag and --spec."),
             ParamSpec(:freqs; type = :array_float, default = nothing, description = "Evaluation angular frequencies in [0, pi] for arma_spectrum."),
             ParamSpec(:n_freqs; type = :int, default = 64, description = "Number of grid frequencies when --freqs is omitted."),
             ParamSpec(:design; type = :path, default = nothing, description = "Design matrix X (inline JSON, file, or handle) for logit_ame / probit_ame."),

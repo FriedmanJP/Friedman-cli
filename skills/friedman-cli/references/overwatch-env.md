@@ -1,6 +1,6 @@
-# Overwatch Pool, Async WAL & Environment Variables (`frdc` v2.0.2)
+# Overwatch Pool, Async WAL & Environment Variables (`frdc` v2.1.0)
 
-Operational reference for the C99 Overwatch supervisor (`frdc __overwatch`), `FRDIPC v3` worker pool, `--parallel distributed` guardrails, async `job.*` WAL, and all **27 user-configurable `FRDC_*` env vars**.
+Operational reference for the C99 Overwatch supervisor (`frdc __overwatch`), `FRDIPC v3` worker pool, `--parallel distributed` guardrails, async `job.*` WAL, SQLite+FTS5 discovery (`frdc_search.sqlite` + `libfrdc_sqlite`), and all **30 user-configurable `FRDC_*` env vars**.
 
 ## 1. Overwatch Supervisor: Profiles, 5-Tier RSS, DRR & AIMD
 
@@ -35,7 +35,7 @@ Operational reference for the C99 Overwatch supervisor (`frdc __overwatch`), `FR
 - **WAL & retention**: Async-only NDJSON `journal.wal` under `FRDC_STATE_DIR` (`1024`-job table, `256 KiB` single-job inline cap, `8 MiB` total inline cap, `256 MiB` / `1 h` spilled result retention). In-flight jobs interrupted by a broker crash replay to terminal `env/broker-restarted` (exit `6`).
 - **Per-agent budgets**: Enforce cumulative limits via `--budget-wall-ms` and `--budget-ram-mb` (`env/budget-exceeded`, exit `6`).
 
-## 4. Complete User `FRDC_*` Environment Variables (27 Runtime & Build Vars)
+## 4. Complete User `FRDC_*` Environment Variables (30 Runtime & Build Vars)
 
 | Variable | Default / Range | Purpose |
 |:---|:---|:---|
@@ -62,6 +62,9 @@ Operational reference for the C99 Overwatch supervisor (`frdc __overwatch`), `FR
 | `FRDC_DAEMON_START_TIMEOUT_MS` | `15000` (`100..120000`) | Max wait for daemon/Overwatch readiness in milliseconds |
 | `FRDC_ENGINE` | Sibling `frdc-engine` | Explicit path override to the `frdc-engine` executable |
 | `FRDC_CACHE_PACK` | Sibling `cli_cache.bin` | Explicit path override to the `FRDCACHE v3` catalog file |
+| `FRDC_SEARCH_DB` | `share/frdc/frdc_search.sqlite` | Override path to SQLite+FTS5 search catalog (`frdc_search.sqlite`) |
+| `FRDC_SQLITE_LIB` | `lib/libfrdc_sqlite.*` | Override path to shared `libfrdc_sqlite` loaded by Julia bridge |
+| `FRDC_SEARCH_LOG` | Unset (off) | Opt-in local NDJSON file path logging search/suggest queries |
 | `FRDC_JULIA` | `julia` | Julia executable path used by source shim `./bin/frdc` and thin-wrapper builder |
 | `FRDC_OBJCACHE` | `1` (standalone only) | Set `0` to disable standalone `frdc-engine` on-disk object cache (pooled workers always disable it) |
 | `FRDC_CACHE_DIR` | Default cache dir | Override standalone `frdc-engine` on-disk object cache directory |

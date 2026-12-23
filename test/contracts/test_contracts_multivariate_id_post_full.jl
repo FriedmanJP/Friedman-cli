@@ -193,7 +193,7 @@ end
             Friedman.save_handle(_MVIP_MEM.TimeSeriesData(Y_new; varnames = ["m1", "m2", "q1"], frequency = _MVIP_MEM.Monthly), "nc_new.jld2"; ctx = ctx)
             _mvip_ok("estimate.multivariate.nowcast-dfm", Dict{String,Any}("data" => "nc_old.jld2", "n_monthly" => 2, "n_quarterly" => 1, "factors" => 1, "lags" => 1, "max_iter" => 15), ctx; save = "ncdfm.jld2")
             _mvip_ok("nowcast.run", Dict{String,Any}("handle" => "ncdfm.jld2"), ctx)
-            _mvip_ok("nowcast.news", Dict{String,Any}("handle" => "ncdfm.jld2", "old_data" => "nc_old.jld2", "new_data" => "nc_new.jld2", "target_period" => 36), ctx)
+            _mvip_ok("nowcast.news", Dict{String,Any}("handle" => "ncdfm.jld2", "old_data" => "nc_old.jld2", "new_data" => "nc_new.jld2", "target_period" => "36"), ctx)
 
             # predict (--fitted, --newdata, error) & residuals
             reg_m = _MVIP_MEM.estimate_reg(Y2[:, 1], hcat(ones(size(Y2, 1)), Y2[:, 2]); varnames = ["c", "x"])

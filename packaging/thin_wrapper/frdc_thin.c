@@ -45,6 +45,17 @@
 
 #include "frdc_thin.h"
 #include "frdc_overwatch.h"
+#include "search_sqlite.h"
+
+#ifndef FRDC_CLI_VERSION
+#  define FRDC_CLI_VERSION "2.1.0"
+#endif
+#ifndef FRDC_MEMS_VERSION
+#  define FRDC_MEMS_VERSION "2.2.0"
+#endif
+#ifndef FRDC_JULIA_VERSION
+#  define FRDC_JULIA_VERSION "1.13"
+#endif
 
 #if defined(__clang__)
 #  pragma clang diagnostic push
@@ -144,29 +155,6 @@ uint32_t frdc_rd_u32_le(const uint8_t *p) {
 uint64_t frdc_rd_u64_le(const uint8_t *p) {
     return ((uint64_t)frdc_rd_u32_le(p)) |
            (((uint64_t)frdc_rd_u32_le(p + 4)) << 32);
-}
-
-/* Pure C99 natural log (avoids linking -lm on Linux glibc) */
-static double frdc_ln(double x) {
-    if (x <= 0.0) return 0.0;
-    int k = 0;
-    while (x >= 2.0) {
-        x *= 0.5;
-        k++;
-    }
-    while (x < 1.0) {
-        x *= 2.0;
-        k--;
-    }
-    double t = (x - 1.0) / (x + 1.0);
-    double t2 = t * t;
-    double term = t;
-    double sum = t;
-    for (int denom = 3; denom <= 19; denom += 2) {
-        term *= t2;
-        sum += term / (double)denom;
-    }
-    return (double)k * 0.69314718055994530942 + 2.0 * sum;
 }
 
 static double frdc_round4(double x) {
@@ -350,9 +338,9 @@ int frdc_pack_load(const char *path, frdc_pack_t *out) {
     yyjson_val *v_skill = yyjson_obj_get(root, "skill_bundle");
     yyjson_val *v_inst = yyjson_obj_get(root, "mcp_instructions");
 
-    out->cli_version = (v_cli && yyjson_is_str(v_cli)) ? yyjson_get_str(v_cli) : "2.0.2";
-    out->mems_version = (v_mems && yyjson_is_str(v_mems)) ? yyjson_get_str(v_mems) : "2.1.4";
-    out->julia_version = (v_jl && yyjson_is_str(v_jl)) ? yyjson_get_str(v_jl) : "1.13";
+    out->cli_version = (v_cli && yyjson_is_str(v_cli)) ? yyjson_get_str(v_cli) : FRDC_CLI_VERSION;
+    out->mems_version = (v_mems && yyjson_is_str(v_mems)) ? yyjson_get_str(v_mems) : FRDC_MEMS_VERSION;
+    out->julia_version = (v_jl && yyjson_is_str(v_jl)) ? yyjson_get_str(v_jl) : FRDC_JULIA_VERSION;
     out->mcp_protocol_version =
         (v_mcp && yyjson_is_str(v_mcp)) ? yyjson_get_str(v_mcp) : "2024-11-05";
     out->mcp_resources = (v_res && yyjson_is_arr(v_res)) ? v_res : NULL;
@@ -522,201 +510,38 @@ int frdc_is_short_flag(const char *tok) {
 }
 
 /* -------------------------------------------------------------------------
- * Progressive 3-depth schema & BM25 search (parity with schema.jl/registry.jl)
+ * Progressive 3-depth schema & unified SQLite+FTS5 C ABI search (#421)
  * ------------------------------------------------------------------------- */
 
-typedef struct {
-    char **items;
-    size_t count;
-    size_t cap;
-} str_vec_t;
+static int file_exists(const char *path);
 
-static void str_vec_free(str_vec_t *v) {
-    if (!v) return;
-    for (size_t i = 0; i < v->count; i++) {
-        free(v->items[i]);
-    }
-    free(v->items);
-    v->items = NULL;
-    v->count = 0;
-    v->cap = 0;
-}
+static int resolve_search_db_path(char *out, size_t cap) {
+    if (!out || cap < 16U) return -1;
+    out[0] = '\0';
 
-static int str_vec_pushn(str_vec_t *v, const char *s, size_t len) {
-    if (v->count >= v->cap) {
-        size_t ncap = (v->cap == 0) ? 16U : (v->cap * 2U);
-        char **ni = (char **)realloc(v->items, ncap * sizeof(char *));
-        if (!ni) return -1;
-        v->items = ni;
-        v->cap = ncap;
+    const char *env_db = getenv("FRDC_SEARCH_DB");
+    if (env_db && env_db[0] != '\0') {
+        if (!file_exists(env_db)) return -1;
+        int n = snprintf(out, cap, "%s", env_db);
+        return (n > 0 && (size_t)n < cap) ? 0 : -1;
     }
-    char *cp = (char *)malloc(len + 1U);
-    if (!cp) return -1;
-    memcpy(cp, s, len);
-    cp[len] = '\0';
-    v->items[v->count++] = cp;
-    return 0;
-}
 
-static int str_vec_contains(const str_vec_t *v, const char *s) {
-    for (size_t i = 0; i < v->count; i++) {
-        if (strcmp(v->items[i], s) == 0) return 1;
-    }
-    return 0;
-}
+    char exe_dir[FRDC_PATH_MAX];
+    exe_dir[0] = '\0';
+    if (frdc_get_exe_dir(exe_dir, sizeof(exe_dir)) != 0) return -1;
 
-static int str_ends_with(const char *s, size_t len, const char *sfx) {
-    size_t slen = strlen(sfx);
-    if (len < slen) return 0;
-    return memcmp(s + len - slen, sfx, slen) == 0;
-}
-
-static void search_stem_token(char *tok, size_t *len_io) {
-    size_t len = *len_io;
-    if (len < 4U) return;
-    static const char *const keep[] = {
-        "2sls", "3sls", "feols", "tsls", "dfgls", "fgls", "cips", "kpss",
-        "series", "bayes", "andrews", "hausman", "gauss", "status", "focus",
-        "loss", "cross", "class", "analysis", "basis", "hypothesis", "metropolis",
-        "exogenous", "endogenous", "heterogeneous", "simultaneous", "continuous",
-        "gls", "ols", "wls", "ips", "ers", "sadf", "gsadf",
-        "smets", "wouters", "phillips",
-    };
-    for (size_t i = 0U; i < sizeof(keep) / sizeof(keep[0]); i++) {
-        if (strcmp(tok, keep[i]) == 0) return;
-    }
-    if (len >= 5U && str_ends_with(tok, len, "ies")) {
-        tok[len - 3U] = 'y';
-        tok[len - 2U] = '\0';
-        *len_io = len - 2U;
-        return;
-    }
-    if (len >= 6U && str_ends_with(tok, len, "sses")) {
-        tok[len - 2U] = '\0';
-        *len_io = len - 2U;
-        return;
-    }
-    if (len >= 5U && (str_ends_with(tok, len, "ches") || str_ends_with(tok, len, "shes") ||
-                      str_ends_with(tok, len, "xes") || str_ends_with(tok, len, "zes"))) {
-        tok[len - 2U] = '\0';
-        *len_io = len - 2U;
-        return;
-    }
-    if (tok[len - 1U] == 's' &&
-        !str_ends_with(tok, len, "ss") && !str_ends_with(tok, len, "us") &&
-        !str_ends_with(tok, len, "is") && !str_ends_with(tok, len, "sls") &&
-        !str_ends_with(tok, len, "gls") && !str_ends_with(tok, len, "ols")) {
-        tok[len - 1U] = '\0';
-        *len_io = len - 1U;
-    }
-}
-
-static void tokenize_append(str_vec_t *out, const char *text, int unique_only) {
-    if (!text) return;
-    size_t i = 0;
-    while (text[i] != '\0') {
-        while (text[i] != '\0' && !isalnum((unsigned char)text[i])) i++;
-        size_t start = i;
-        while (text[i] != '\0' && isalnum((unsigned char)text[i])) i++;
-        if (i > start) {
-            size_t tlen = i - start;
-            char stack_buf[128];
-            char *tmp = (tlen < sizeof(stack_buf)) ? stack_buf : (char *)malloc(tlen + 1U);
-            if (!tmp) return;
-            for (size_t j = 0; j < tlen; j++) {
-                tmp[j] = (char)tolower((unsigned char)text[start + j]);
-            }
-            tmp[tlen] = '\0';
-            search_stem_token(tmp, &tlen);
-            if (!unique_only || !str_vec_contains(out, tmp)) {
-                (void)str_vec_pushn(out, tmp, tlen);
-            }
-            if (tmp != stack_buf) free(tmp);
-        }
-    }
-}
-
-static double search_canonical_boost(const char *q_trimmed, const char *id_low) {
-    if (!q_trimmed || !id_low || q_trimmed[0] == '\0') return 0.0;
-    static const struct {
-        const char *phrase;
-        const char *op_id;
-        double      boost;
-    } rules[] = {
-        {"ols", "estimate.regression.reg", 30.0},
-        {"ordinary least squares", "estimate.regression.reg", 30.0},
-        {"linear regression", "estimate.regression.reg", 30.0},
-        {"weighted least squares", "estimate.regression.reg", 30.0},
-        {"wls", "estimate.regression.reg", 30.0},
-        {"2sls", "estimate.regression.iv", 28.0},
-        {"two stage least squares", "estimate.regression.iv", 28.0},
-        {"instrumental variables", "estimate.regression.iv", 28.0},
-        {"fixed effects", "estimate.regression.panel-reg", 28.0},
-        {"random effects", "estimate.regression.panel-reg", 28.0},
-        {"panel regression", "estimate.regression.panel-reg", 28.0},
-        {"arellano bond", "estimate.regression.panel-iv", 28.0},
-        {"arellano bond", "estimate.multivariate.pvar", 24.0},
-        {"difference in differences", "estimate.regression.did", 30.0},
-        {"callaway santanna", "estimate.regression.did", 30.0},
-        {"event study", "estimate.regression.did-event-study", 30.0},
-        {"local projections", "estimate.multivariate.lp", 30.0},
-        {"local projection", "estimate.multivariate.lp", 30.0},
-        {"jorda", "estimate.multivariate.lp", 30.0},
-        {"vector autoregression", "estimate.multivariate.var", 30.0},
-        {"bayesian var", "estimate.multivariate.bvar", 30.0},
-        {"minnesota prior", "estimate.multivariate.bvar", 30.0},
-        {"error correction", "estimate.multivariate.vecm", 30.0},
-        {"cointegration", "test.johansen", 28.0},
-        {"forecasts", "forecast.run", 26.0},
-        {"forecast", "forecast.run", 26.0},
-        {"phillips perron", "test.pp", 30.0},
-        {"stationarity", "test.kpss", 28.0},
-        {"unit root", "test.adf", 28.0},
-        {"structural break", "test.bai-perron", 28.0},
-        {"granger causality", "test.granger", 30.0},
-        {"serial correlation", "test.breusch-godfrey", 28.0},
-        {"heteroskedasticity", "test.white", 28.0},
-        {"heteroskedasticity", "test.breusch-pagan", 24.0},
-        {"baxter king", "filter.baxter-king", 30.0},
-        {"principal components", "estimate.multivariate.factors", 28.0},
-        {"dynamic factor model", "estimate.multivariate.dynamic-factors", 28.0},
-        {"markov switching", "estimate.timeseries.ms", 30.0},
-        {"stochastic volatility", "estimate.timeseries.sv", 30.0},
-        {"smets wouters", "structural.preset", 30.0},
-        {"aiyagari", "structural.preset", 30.0},
-        {"hank", "structural.preset", 30.0},
-        {"huggett", "structural.preset", 30.0},
-        {"krusell smith", "structural.preset", 30.0},
-        {"rbc", "structural.preset", 26.0},
-        {"new keynesian", "structural.preset", 28.0},
-        {"sovereign default", "structural.sovereign-moments", 28.0},
-        {"sovereign default", "structural.preset", 24.0},
-        {"input output", "io.leontief", 28.0},
-        {"leontief inverse", "io.leontief", 30.0},
-    };
-    double best = 0.0;
-    for (size_t i = 0U; i < sizeof(rules) / sizeof(rules[0]); i++) {
-        if (strcmp(id_low, rules[i].op_id) == 0 &&
-            (strcmp(q_trimmed, rules[i].phrase) == 0 ||
-             strstr(q_trimmed, rules[i].phrase) != NULL)) {
-            if (rules[i].boost > best) best = rules[i].boost;
-        }
-    }
-    return best;
-}
-
-typedef struct {
-    yyjson_val *op_obj;
-    const char *id;
-    double      score;
-} scored_op_t;
-
-static int cmp_scored_op(const void *a, const void *b) {
-    const scored_op_t *sa = (const scored_op_t *)a;
-    const scored_op_t *sb = (const scored_op_t *)b;
-    if (sa->score > sb->score) return -1;
-    if (sa->score < sb->score) return 1;
-    return strcmp(sa->id, sb->id);
+#ifdef _WIN32
+    int n = snprintf(out, cap, "%s\\..\\share\\frdc\\frdc_search.sqlite", exe_dir);
+    if (n > 0 && (size_t)n < cap && file_exists(out)) return 0;
+    n = snprintf(out, cap, "%s\\share\\frdc\\frdc_search.sqlite", exe_dir);
+    if (n > 0 && (size_t)n < cap && file_exists(out)) return 0;
+#else
+    int n = snprintf(out, cap, "%s/../share/frdc/frdc_search.sqlite", exe_dir);
+    if (n > 0 && (size_t)n < cap && file_exists(out)) return 0;
+    n = snprintf(out, cap, "%s/share/frdc/frdc_search.sqlite", exe_dir);
+    if (n > 0 && (size_t)n < cap && file_exists(out)) return 0;
+#endif
+    return -1;
 }
 
 static yyjson_val *op_get_params_arr(yyjson_val *op_obj) {
@@ -727,299 +552,68 @@ static yyjson_val *op_get_params_arr(yyjson_val *op_obj) {
     return NULL;
 }
 
-static void op_collect_doc_tokens(yyjson_val *op_obj, str_vec_t *doc_toks) {
-    yyjson_val *v_id = yyjson_obj_get(op_obj, "id");
-    yyjson_val *v_pil = yyjson_obj_get(op_obj, "pillar");
-    yyjson_val *v_sum = yyjson_obj_get(op_obj, "summary");
-    yyjson_val *v_tags = yyjson_obj_get(op_obj, "tags");
-    yyjson_val *v_kw = yyjson_obj_get(op_obj, "search_keywords");
-    yyjson_val *v_params = op_get_params_arr(op_obj);
-
-    if (v_id && yyjson_is_str(v_id)) tokenize_append(doc_toks, yyjson_get_str(v_id), 0);
-    if (v_pil && yyjson_is_str(v_pil)) tokenize_append(doc_toks, yyjson_get_str(v_pil), 0);
-    if (v_sum && yyjson_is_str(v_sum)) tokenize_append(doc_toks, yyjson_get_str(v_sum), 0);
-    if (v_kw && yyjson_is_str(v_kw)) tokenize_append(doc_toks, yyjson_get_str(v_kw), 0);
-
-    if (v_tags && yyjson_is_arr(v_tags)) {
-        size_t ti = 0, tm = 0;
-        yyjson_val *t = NULL;
-        yyjson_arr_foreach(v_tags, ti, tm, t) {
-            if (yyjson_is_str(t)) tokenize_append(doc_toks, yyjson_get_str(t), 0);
-        }
-    }
-
-    if (v_params && yyjson_is_arr(v_params)) {
-        size_t pi = 0, pm = 0;
-        yyjson_val *pr = NULL;
-        yyjson_arr_foreach(v_params, pi, pm, pr) {
-            yyjson_val *pn = yyjson_obj_get(pr, "name");
-            yyjson_val *pd = yyjson_obj_get(pr, "description");
-            if (pn && yyjson_is_str(pn)) tokenize_append(doc_toks, yyjson_get_str(pn), 0);
-            if (pd && yyjson_is_str(pd)) tokenize_append(doc_toks, yyjson_get_str(pd), 0);
-        }
-    }
-}
-
-static yyjson_mut_val *schema_search_ops(
+static yyjson_mut_val *schema_search_ops_sqlite(
     yyjson_mut_doc *doc,
-    const frdc_pack_t *pack,
     uint16_t mask,
     const char *query,
-    int limit)
+    int limit,
+    char *err_code,
+    size_t err_code_cap,
+    char *err_msg,
+    size_t err_msg_cap,
+    char *err_hint,
+    size_t err_hint_cap)
 {
-    yyjson_mut_val *res = yyjson_mut_obj(doc);
-    yyjson_mut_obj_add_str(doc, res, "depth", "search");
-    yyjson_mut_obj_add_strcpy(doc, res, "query", query);
-
-    yyjson_mut_val *matches = yyjson_mut_arr(doc);
-    if (limit <= 0) {
-        yyjson_mut_obj_add_int(doc, res, "count", 0);
-        yyjson_mut_obj_add_val(doc, res, "matches", matches);
-        return res;
+    char db_path[FRDC_PATH_MAX];
+    if (resolve_search_db_path(db_path, sizeof(db_path)) != 0) {
+        if (err_code && err_code_cap) snprintf(err_code, err_code_cap, "env/search-db-missing");
+        if (err_msg && err_msg_cap) {
+            snprintf(err_msg, err_msg_cap,
+                     "Could not locate SQLite search catalog 'frdc_search.sqlite'.");
+        }
+        if (err_hint && err_hint_cap) {
+            snprintf(err_hint, err_hint_cap,
+                     "Run tools/build_thin_wrapper.jl or set FRDC_SEARCH_DB to a valid catalog path.");
+        }
+        return NULL;
     }
 
-    size_t total_ops = yyjson_arr_size(pack->ops);
-    yyjson_val **cands = (yyjson_val **)malloc((total_ops + 1U) * sizeof(yyjson_val *));
-    if (!cands) {
-        yyjson_mut_obj_add_int(doc, res, "count", 0);
-        yyjson_mut_obj_add_val(doc, res, "matches", matches);
-        return res;
+    char *out_json = NULL;
+    size_t out_len = 0U;
+    int rc = frdc_search_query_json(
+        db_path, query ? query : "", (uint32_t)mask, limit, 0, &out_json, &out_len);
+    if (rc != FRDC_SEARCH_OK || !out_json) {
+        frdc_search_free(out_json);
+        if (err_code && err_code_cap) snprintf(err_code, err_code_cap, "env/search-engine-error");
+        if (err_msg && err_msg_cap) {
+            snprintf(err_msg, err_msg_cap,
+                     "frdc_search_query_json failed with C ABI status %d.", rc);
+        }
+        if (err_hint && err_hint_cap) {
+            snprintf(err_hint, err_hint_cap,
+                     "Verify frdc_search.sqlite exists and matches the current schema version.");
+        }
+        return NULL;
     }
 
-    size_t n_docs = 0;
-    size_t idx = 0, max = 0;
-    yyjson_val *op_obj = NULL;
-    yyjson_arr_foreach(pack->ops, idx, max, op_obj) {
-        yyjson_val *v_bit = yyjson_obj_get(op_obj, "bit");
-        if (!v_bit || !yyjson_is_int(v_bit)) continue;
-        uint16_t bit = (uint16_t)yyjson_get_uint(v_bit);
-        if ((bit & mask) != 0U) {
-            cands[n_docs++] = op_obj;
+    yyjson_doc *parsed = yyjson_read(out_json, out_len, 0);
+    frdc_search_free(out_json);
+    if (!parsed) {
+        if (err_code && err_code_cap) snprintf(err_code, err_code_cap, "env/search-engine-error");
+        if (err_msg && err_msg_cap) {
+            snprintf(err_msg, err_msg_cap, "Failed to parse JSON returned by search engine.");
         }
+        return NULL;
     }
-
-    char q_trimmed[512];
-    str_trim_lower(query, q_trimmed, sizeof(q_trimmed));
-    str_vec_t q_tokens;
-    memset(&q_tokens, 0, sizeof(q_tokens));
-    tokenize_append(&q_tokens, q_trimmed, 1);
-
-    if (q_tokens.count == 0 || n_docs == 0) {
-        size_t top_n = ((size_t)limit < n_docs) ? (size_t)limit : n_docs;
-        if (q_tokens.count > 0) top_n = 0;
-        for (size_t i = 0; i < top_n; i++) {
-            yyjson_val *s = cands[i];
-            yyjson_mut_val *m = yyjson_mut_obj(doc);
-            yyjson_val *v_id = yyjson_obj_get(s, "id");
-            yyjson_val *v_path = yyjson_obj_get(s, "path");
-            yyjson_val *v_pil = yyjson_obj_get(s, "pillar");
-            yyjson_val *v_sum = yyjson_obj_get(s, "summary");
-            yyjson_val *v_tags = yyjson_obj_get(s, "tags");
-            yyjson_mut_obj_add_str(doc, m, "op", v_id ? yyjson_get_str(v_id) : "");
-            if (v_path) yyjson_mut_obj_add_val(doc, m, "path", yyjson_val_mut_copy(doc, v_path));
-            yyjson_mut_obj_add_str(doc, m, "pillar", v_pil ? yyjson_get_str(v_pil) : "");
-            yyjson_mut_obj_add_str(doc, m, "summary", v_sum ? yyjson_get_str(v_sum) : "");
-            if (v_tags) yyjson_mut_obj_add_val(doc, m, "tags", yyjson_val_mut_copy(doc, v_tags));
-            yyjson_mut_obj_add_real(doc, m, "score", 1.0);
-            yyjson_mut_arr_append(matches, m);
-        }
-        yyjson_mut_obj_add_uint(doc, res, "count", (uint64_t)top_n);
-        yyjson_mut_obj_add_val(doc, res, "matches", matches);
-        str_vec_free(&q_tokens);
-        free(cands);
-        return res;
+    yyjson_val *root = yyjson_doc_get_root(parsed);
+    yyjson_mut_val *copy = root ? yyjson_val_mut_copy(doc, root) : NULL;
+    yyjson_doc_free(parsed);
+    if (!copy) {
+        if (err_code && err_code_cap) snprintf(err_code, err_code_cap, "internal/unexpected");
+        if (err_msg && err_msg_cap) snprintf(err_msg, err_msg_cap, "Out of memory copying search JSON.");
+        return NULL;
     }
-
-    str_vec_t *doc_toks = (str_vec_t *)calloc(n_docs, sizeof(str_vec_t));
-    size_t *df = (size_t *)calloc(q_tokens.count, sizeof(size_t));
-    scored_op_t *scored = (scored_op_t *)malloc(n_docs * sizeof(scored_op_t));
-
-    if (!doc_toks || !df || !scored) {
-        free(doc_toks);
-        free(df);
-        free(scored);
-        str_vec_free(&q_tokens);
-        free(cands);
-        yyjson_mut_obj_add_int(doc, res, "count", 0);
-        yyjson_mut_obj_add_val(doc, res, "matches", matches);
-        return res;
-    }
-
-    size_t total_len = 0;
-    for (size_t i = 0; i < n_docs; i++) {
-        op_collect_doc_tokens(cands[i], &doc_toks[i]);
-        total_len += doc_toks[i].count;
-        for (size_t q = 0; q < q_tokens.count; q++) {
-            if (str_vec_contains(&doc_toks[i], q_tokens.items[q])) {
-                df[q]++;
-            }
-        }
-    }
-
-    double avg_dl = (double)total_len / (double)n_docs;
-    if (avg_dl < 1.0) avg_dl = 1.0;
-
-    size_t scored_n = 0;
-    for (size_t i = 0; i < n_docs; i++) {
-        yyjson_val *s = cands[i];
-        const char *id_str = yyjson_get_str(yyjson_obj_get(s, "id"));
-        const char *pil_str = yyjson_get_str(yyjson_obj_get(s, "pillar"));
-        if (!id_str) id_str = "";
-        if (!pil_str) pil_str = "";
-
-        double score = 0.0;
-        char id_low[256];
-        str_trim_lower(id_str, id_low, sizeof(id_low));
-        size_t qlen = strlen(q_trimmed);
-        if (strcmp(id_low, q_trimmed) == 0) {
-            score += 20.0;
-        } else if (strncmp(id_low, q_trimmed, qlen) == 0) {
-            score += 10.0;
-        } else if (strstr(id_low, q_trimmed) != NULL) {
-            score += 5.0;
-        }
-        score += search_canonical_boost(q_trimmed, id_low);
-
-        str_vec_t path_toks, tag_toks, param_toks;
-        memset(&path_toks, 0, sizeof(path_toks));
-        memset(&tag_toks, 0, sizeof(tag_toks));
-        memset(&param_toks, 0, sizeof(param_toks));
-
-        yyjson_val *v_path = yyjson_obj_get(s, "path");
-        if (v_path && yyjson_is_arr(v_path)) {
-            size_t pi = 0, pm = 0;
-            yyjson_val *pt = NULL;
-            yyjson_arr_foreach(v_path, pi, pm, pt) {
-                if (yyjson_is_str(pt)) tokenize_append(&path_toks, yyjson_get_str(pt), 0);
-            }
-        }
-        yyjson_val *v_tags = yyjson_obj_get(s, "tags");
-        if (v_tags && yyjson_is_arr(v_tags)) {
-            size_t ti = 0, tm = 0;
-            yyjson_val *tg = NULL;
-            yyjson_arr_foreach(v_tags, ti, tm, tg) {
-                if (yyjson_is_str(tg)) tokenize_append(&tag_toks, yyjson_get_str(tg), 0);
-            }
-        }
-        yyjson_val *v_kw = yyjson_obj_get(s, "search_keywords");
-        if (v_kw && yyjson_is_str(v_kw)) {
-            const char *kw_s = yyjson_get_str(v_kw);
-            tokenize_append(&tag_toks, kw_s, 0);
-            if (qlen >= 3U && strstr(kw_s, q_trimmed) != NULL) {
-                score += 8.0;
-            }
-        }
-        yyjson_val *v_params = op_get_params_arr(s);
-        if (v_params && yyjson_is_arr(v_params)) {
-            size_t pi = 0, pm = 0;
-            yyjson_val *pr = NULL;
-            yyjson_arr_foreach(v_params, pi, pm, pr) {
-                yyjson_val *pn = yyjson_obj_get(pr, "name");
-                if (pn && yyjson_is_str(pn)) tokenize_append(&param_toks, yyjson_get_str(pn), 0);
-            }
-        }
-
-        double dl = (doc_toks[i].count > 0) ? (double)doc_toks[i].count : 1.0;
-
-        for (size_t q = 0; q < q_tokens.count; q++) {
-            const char *qt = q_tokens.items[q];
-            size_t qt_len = strlen(qt);
-
-            if (str_vec_contains(&path_toks, qt)) {
-                score += 6.0;
-            } else {
-                for (size_t k = 0; k < path_toks.count; k++) {
-                    if (strstr(path_toks.items[k], qt) != NULL) {
-                        score += 2.5;
-                        break;
-                    }
-                }
-            }
-
-            if (strcmp(qt, pil_str) == 0) {
-                score += 3.5;
-            }
-
-            if (str_vec_contains(&tag_toks, qt)) {
-                score += 5.0;
-            } else {
-                for (size_t k = 0; k < tag_toks.count; k++) {
-                    if (strstr(tag_toks.items[k], qt) != NULL) {
-                        score += 2.0;
-                        break;
-                    }
-                }
-            }
-
-            if (str_vec_contains(&param_toks, qt)) {
-                score += 2.0;
-            }
-
-            size_t tf = 0;
-            for (size_t k = 0; k < doc_toks[i].count; k++) {
-                if (strcmp(doc_toks[i].items[k], qt) == 0) tf++;
-            }
-
-            if (tf > 0) {
-                double idf = frdc_ln(1.0 + ((double)n_docs - (double)df[q] + 0.5) / ((double)df[q] + 0.5));
-                score += idf * ((double)tf * 2.5) / ((double)tf + 1.5 * (0.25 + 0.75 * dl / avg_dl));
-            } else {
-                for (size_t k = 0; k < doc_toks[i].count; k++) {
-                    if (strncmp(doc_toks[i].items[k], qt, qt_len) == 0) {
-                        score += 0.75;
-                        break;
-                    }
-                }
-            }
-        }
-
-        str_vec_free(&path_toks);
-        str_vec_free(&tag_toks);
-        str_vec_free(&param_toks);
-
-        if (score > 0.0) {
-            scored[scored_n].op_obj = s;
-            scored[scored_n].id = id_str;
-            scored[scored_n].score = score;
-            scored_n++;
-        }
-    }
-
-    if (scored_n > 1) {
-        qsort(scored, scored_n, sizeof(scored_op_t), cmp_scored_op);
-    }
-
-    size_t top_k = ((size_t)limit < scored_n) ? (size_t)limit : scored_n;
-    for (size_t i = 0; i < top_k; i++) {
-        yyjson_val *s = scored[i].op_obj;
-        yyjson_mut_val *m = yyjson_mut_obj(doc);
-        yyjson_val *v_id = yyjson_obj_get(s, "id");
-        yyjson_val *v_path = yyjson_obj_get(s, "path");
-        yyjson_val *v_pil = yyjson_obj_get(s, "pillar");
-        yyjson_val *v_sum = yyjson_obj_get(s, "summary");
-        yyjson_val *v_tags = yyjson_obj_get(s, "tags");
-
-        yyjson_mut_obj_add_str(doc, m, "op", v_id ? yyjson_get_str(v_id) : "");
-        if (v_path) yyjson_mut_obj_add_val(doc, m, "path", yyjson_val_mut_copy(doc, v_path));
-        yyjson_mut_obj_add_str(doc, m, "pillar", v_pil ? yyjson_get_str(v_pil) : "");
-        yyjson_mut_obj_add_str(doc, m, "summary", v_sum ? yyjson_get_str(v_sum) : "");
-        if (v_tags) yyjson_mut_obj_add_val(doc, m, "tags", yyjson_val_mut_copy(doc, v_tags));
-        yyjson_mut_obj_add_real(doc, m, "score", frdc_round4(scored[i].score));
-        yyjson_mut_arr_append(matches, m);
-    }
-
-    yyjson_mut_obj_add_uint(doc, res, "count", (uint64_t)top_k);
-    yyjson_mut_obj_add_val(doc, res, "matches", matches);
-
-    for (size_t i = 0; i < n_docs; i++) {
-        str_vec_free(&doc_toks[i]);
-    }
-    free(doc_toks);
-    free(df);
-    free(scored);
-    str_vec_free(&q_tokens);
-    free(cands);
-    return res;
+    return copy;
 }
 
 static yyjson_val *pack_find_op(const frdc_pack_t *pack, const char *op_id) {
@@ -1075,12 +669,16 @@ yyjson_mut_val *frdc_build_schema_json(
 {
     if (!doc || !pack) return NULL;
 
-    /* 1. Search mode */
+    /* 1. Search mode (unified SQLite+FTS5 C ABI) */
     if (search) {
         char stmp[512];
         str_trim_lower(search, stmp, sizeof(stmp));
         if (stmp[0] != '\0') {
-            return schema_search_ops(doc, pack, mask, search, limit);
+            return schema_search_ops_sqlite(
+                doc, mask, search, limit,
+                err_code, err_code_cap,
+                err_msg, err_msg_cap,
+                err_hint, err_hint_cap);
         }
     }
 
@@ -1110,7 +708,9 @@ yyjson_mut_val *frdc_build_schema_json(
                              "Operation '%s' belongs to disabled pillar '%s'.", norm_id, pstr);
                 }
                 if (err_hint && err_hint_cap) {
-                    snprintf(err_hint, err_hint_cap, "Enable pillar '%s' via --pillars.", pstr);
+                    snprintf(err_hint, err_hint_cap,
+                             "Enable pillar '%s' when starting the session (e.g. 'frdc serve --pillars all' or include '%s').",
+                             pstr, pstr);
                 }
                 return NULL;
             }
@@ -1180,7 +780,9 @@ yyjson_mut_val *frdc_build_schema_json(
                              "Pillar '%s' is disabled in the active pillar mask.", p_low);
                 }
                 if (err_hint && err_hint_cap) {
-                    snprintf(err_hint, err_hint_cap, "Include '%s' in --pillars.", p_low);
+                    snprintf(err_hint, err_hint_cap,
+                             "Pillar '%s' is excluded by the active session pillar mask; restart with 'frdc serve --pillars all' (or include '%s'). 'frdc schema --pillars' only narrows the active mask.",
+                             p_low, p_low);
                 }
                 return NULL;
             }
@@ -1283,9 +885,9 @@ static yyjson_mut_val *build_envelope_meta(
     const frdc_pack_t *pack,
     double elapsed_ms)
 {
-    const char *cli_v = (pack && pack->cli_version) ? pack->cli_version : "2.0.2";
-    const char *mems_v = (pack && pack->mems_version) ? pack->mems_version : "2.1.4";
-    const char *jl_v = (pack && pack->julia_version) ? pack->julia_version : "1.13";
+    const char *cli_v = (pack && pack->cli_version) ? pack->cli_version : FRDC_CLI_VERSION;
+    const char *mems_v = (pack && pack->mems_version) ? pack->mems_version : FRDC_MEMS_VERSION;
+    const char *jl_v = (pack && pack->julia_version) ? pack->julia_version : FRDC_JULIA_VERSION;
     if (elapsed_ms < 0.0) elapsed_ms = 0.0;
 
     yyjson_mut_val *meta = yyjson_mut_obj(doc);
@@ -1310,6 +912,110 @@ static void write_mut_doc_stdout(yyjson_mut_doc *doc) {
         (void)fflush(stdout);
         free(s);
     }
+}
+
+static void emit_error_envelope_with_patch(
+    const frdc_pack_t *pack,
+    const char *op,
+    const char *code,
+    int exit_code,
+    int retryable,
+    const char *message,
+    const char *field,
+    const char *expected,
+    const char *got,
+    const char *fix_hint,
+    const char *schema_ref,
+    yyjson_val *suggested_patch_arr,
+    double elapsed_ms)
+{
+    yyjson_mut_doc *doc = yyjson_mut_doc_new(NULL);
+    if (!doc) return;
+
+    yyjson_mut_val *root = yyjson_mut_obj(doc);
+    yyjson_mut_doc_set_root(doc, root);
+
+    yyjson_mut_obj_add_int(doc, root, "schema_version", 2);
+    yyjson_mut_obj_add_str(doc, root, "mode", "single");
+    yyjson_mut_obj_add_str(doc, root, "status", "error");
+    yyjson_mut_obj_add_str(doc, root, "op", op ? op : "");
+    yyjson_mut_obj_add_val(doc, root, "meta", build_envelope_meta(doc, pack, elapsed_ms));
+    yyjson_mut_obj_add_val(doc, root, "tables", yyjson_mut_arr(doc));
+    yyjson_mut_obj_add_val(doc, root, "reports", yyjson_mut_obj(doc));
+    yyjson_mut_obj_add_val(doc, root, "artifacts", yyjson_mut_arr(doc));
+    yyjson_mut_obj_add_null(doc, root, "nodes");
+    yyjson_mut_obj_add_val(doc, root, "warnings", yyjson_mut_arr(doc));
+
+    yyjson_mut_val *err = yyjson_mut_obj(doc);
+    yyjson_mut_obj_add_str(doc, err, "code", code ? code : "internal/unexpected");
+    yyjson_mut_obj_add_int(doc, err, "exit_code", exit_code);
+    yyjson_mut_obj_add_bool(doc, err, "retryable", retryable != 0);
+    yyjson_mut_obj_add_str(doc, err, "message", message ? message : "Error");
+    if (field && field[0] != '\0') yyjson_mut_obj_add_str(doc, err, "field", field);
+    if (expected && expected[0] != '\0') yyjson_mut_obj_add_str(doc, err, "expected", expected);
+    if (got && got[0] != '\0') yyjson_mut_obj_add_str(doc, err, "got", got);
+    if (fix_hint && fix_hint[0] != '\0') yyjson_mut_obj_add_str(doc, err, "fix_hint", fix_hint);
+    if (suggested_patch_arr && yyjson_is_arr(suggested_patch_arr) &&
+        yyjson_arr_size(suggested_patch_arr) > 0U) {
+        yyjson_mut_val *pcopy = yyjson_val_mut_copy(doc, suggested_patch_arr);
+        if (pcopy) yyjson_mut_obj_add_val(doc, err, "suggested_patch", pcopy);
+    }
+    if (schema_ref && schema_ref[0] != '\0') {
+        yyjson_mut_obj_add_str(doc, err, "schema_ref", schema_ref);
+    }
+
+    yyjson_mut_obj_add_val(doc, root, "error", err);
+    write_mut_doc_stdout(doc);
+    yyjson_mut_doc_free(doc);
+}
+
+static int emit_suggested_op_error(
+    const frdc_pack_t *pack,
+    const char *env_op,
+    const char *err_code,
+    const char *field,
+    const char *attempted,
+    uint16_t mask,
+    const char *schema_ref,
+    double t0)
+{
+    char db_path[FRDC_PATH_MAX];
+    if (resolve_search_db_path(db_path, sizeof(db_path)) != 0) return 0;
+
+    char *sjson = NULL;
+    size_t slen = 0U;
+    int rc = frdc_search_suggest_op_json(
+        db_path, attempted ? attempted : "", (uint32_t)mask, &sjson, &slen);
+    if (rc != FRDC_SEARCH_OK || !sjson) {
+        frdc_search_free(sjson);
+        return 0;
+    }
+
+    yyjson_doc *parsed = yyjson_read(sjson, slen, 0);
+    frdc_search_free(sjson);
+    if (!parsed) return 0;
+
+    yyjson_val *root = yyjson_doc_get_root(parsed);
+    yyjson_val *vhint = root ? yyjson_obj_get(root, "fix_hint") : NULL;
+    yyjson_val *vpatch = root ? yyjson_obj_get(root, "suggested_patch") : NULL;
+    const char *hint = (vhint && yyjson_is_str(vhint) && yyjson_get_str(vhint)[0] != '\0')
+        ? yyjson_get_str(vhint)
+        : "Run 'frdc schema' to inspect enabled pillars and operations.";
+    int has_patch = (vpatch && yyjson_is_arr(vpatch) && yyjson_arr_size(vpatch) > 0U) ? 1 : 0;
+
+    char msg[512];
+    if (strcmp(err_code, "usage/unknown-command") == 0) {
+        snprintf(msg, sizeof(msg), "Unknown command '%s'.", attempted ? attempted : "");
+    } else {
+        snprintf(msg, sizeof(msg), "Unknown operation '%s'.", attempted ? attempted : "");
+    }
+
+    emit_error_envelope_with_patch(
+        pack, env_op, err_code, 2, has_patch, msg,
+        field, NULL, attempted, hint, schema_ref,
+        has_patch ? vpatch : NULL, frdc_monotonic_ms() - t0);
+    yyjson_doc_free(parsed);
+    return 1;
 }
 
 static void emit_error_envelope_ex(
@@ -1396,9 +1102,9 @@ void frdc_emit_error_envelope(
 }
 
 static void emit_version_envelope(const frdc_pack_t *pack, int text_mode, double elapsed_ms) {
-    const char *cli_v = (pack && pack->cli_version) ? pack->cli_version : "2.0.2";
-    const char *mems_v = (pack && pack->mems_version) ? pack->mems_version : "2.1.4";
-    const char *jl_v = (pack && pack->julia_version) ? pack->julia_version : "1.13";
+    const char *cli_v = (pack && pack->cli_version) ? pack->cli_version : FRDC_CLI_VERSION;
+    const char *mems_v = (pack && pack->mems_version) ? pack->mems_version : FRDC_MEMS_VERSION;
+    const char *jl_v = (pack && pack->julia_version) ? pack->julia_version : FRDC_JULIA_VERSION;
 
     if (text_mode) {
         printf("frdc %s (MacroEconometricModels %s, Julia %s)\n",
@@ -1466,6 +1172,81 @@ static void emit_version_envelope(const frdc_pack_t *pack, int text_mode, double
     yyjson_mut_doc_free(doc);
 }
 
+static const char *const FRDC_CANONICAL_GLOBAL_FLAGS[] = {
+    "--agent-id", "--async", "--async-fallback", "--budget-ram-mb",
+    "--budget-wall-ms", "--caller-agent-id", "--detail", "--format",
+    "--horizons", "--log-level", "--max-output-bytes", "--max-rows",
+    "--no-daemon", "--out-format", "--params", "--plot-theme",
+    "--precision", "--save", "--save-plot", "--seed",
+    "--select", "--shocks", "--slice-horizons", "--slice-max-rows",
+    "--slice-shocks", "--slice-vars", "--slice-view", "--table-layout",
+    "--unsafe-allow-heavy", "--vars", "--view", "--wait-ms",
+};
+
+static int cmp_cstr_ptr(const void *a, const void *b) {
+    const char *sa = *(const char *const *)a;
+    const char *sb = *(const char *const *)b;
+    return strcmp(sa ? sa : "", sb ? sb : "");
+}
+
+static size_t collect_top_command_roots(const frdc_pack_t *pack, const char ***out_arr) {
+    *out_arr = NULL;
+    if (!pack || !pack->ops) return 0U;
+    size_t cap = 32U;
+    size_t n = 0U;
+    const char **roots = (const char **)malloc(cap * sizeof(const char *));
+    if (!roots) return 0U;
+
+    size_t idx = 0U, max = 0U;
+    yyjson_val *op_obj = NULL;
+    yyjson_arr_foreach(pack->ops, idx, max, op_obj) {
+        const char *root_tok = NULL;
+        yyjson_val *vpath = yyjson_obj_get(op_obj, "path");
+        if (vpath && yyjson_is_arr(vpath) && yyjson_arr_size(vpath) > 0U) {
+            yyjson_val *p0 = yyjson_arr_get_first(vpath);
+            if (p0 && yyjson_is_str(p0)) root_tok = yyjson_get_str(p0);
+        }
+        if (!root_tok || root_tok[0] == '\0') {
+            yyjson_val *vid = yyjson_obj_get(op_obj, "id");
+            if (!vid || !yyjson_is_str(vid)) continue;
+            root_tok = yyjson_get_str(vid);
+        }
+        int seen = 0;
+        for (size_t i = 0U; i < n; i++) {
+            if (strcmp(roots[i], root_tok) == 0) {
+                seen = 1;
+                break;
+            }
+        }
+        if (seen) continue;
+        if (n >= cap) {
+            size_t ncap = cap * 2U;
+            const char **nr = (const char **)realloc(roots, ncap * sizeof(const char *));
+            if (!nr) break;
+            roots = nr;
+            cap = ncap;
+        }
+        roots[n++] = root_tok;
+    }
+    if (n > 1U) qsort(roots, n, sizeof(const char *), cmp_cstr_ptr);
+    *out_arr = roots;
+    return n;
+}
+
+static int pack_has_prefix_ops(const frdc_pack_t *pack, const char *dot_prefix) {
+    if (!pack || !pack->ops || !dot_prefix || dot_prefix[0] == '\0') return 0;
+    size_t plen = strlen(dot_prefix);
+    size_t idx = 0U, max = 0U;
+    yyjson_val *op_obj = NULL;
+    yyjson_arr_foreach(pack->ops, idx, max, op_obj) {
+        yyjson_val *vid = yyjson_obj_get(op_obj, "id");
+        if (!vid || !yyjson_is_str(vid)) continue;
+        const char *id = yyjson_get_str(vid);
+        if (strncmp(id, dot_prefix, plen) == 0 && id[plen] == '.') return 1;
+    }
+    return 0;
+}
+
 static void emit_help_json(const frdc_pack_t *pack) {
     yyjson_mut_doc *doc = yyjson_mut_doc_new(NULL);
     if (!doc) return;
@@ -1473,39 +1254,50 @@ static void emit_help_json(const frdc_pack_t *pack) {
     yyjson_mut_val *root = yyjson_mut_obj(doc);
     yyjson_mut_doc_set_root(doc, root);
 
+    yyjson_mut_obj_add_int(doc, root, "depth", 0);
     yyjson_mut_obj_add_str(doc, root, "cli_version", pack->cli_version);
     yyjson_mut_obj_add_str(doc, root, "mems_version", pack->mems_version);
+    yyjson_mut_obj_add_str(doc, root, "julia_version", pack->julia_version);
     yyjson_mut_obj_add_str(doc, root, "usage",
                            "frdc <command> [--<kebab-flag> <value> | --params '{...}']");
     yyjson_mut_obj_add_uint(doc, root, "total_ops", (uint64_t)yyjson_arr_size(pack->ops));
 
     yyjson_mut_val *cmds = yyjson_mut_arr(doc);
-    static const char *const top_cmds[] = {
-        "schema", "run", "serve", "daemon", "cache", "handle", "report", "plot"
-    };
-    for (size_t i = 0; i < sizeof(top_cmds) / sizeof(top_cmds[0]); i++) {
-        yyjson_mut_arr_add_str(doc, cmds, top_cmds[i]);
+    const char **roots = NULL;
+    size_t n_roots = collect_top_command_roots(pack, &roots);
+    for (size_t i = 0U; i < n_roots; i++) {
+        yyjson_mut_arr_add_str(doc, cmds, roots[i]);
     }
+    free(roots);
     yyjson_mut_obj_add_val(doc, root, "commands", cmds);
 
     yyjson_mut_val *pils = yyjson_mut_arr(doc);
-    size_t idx = 0, max = 0;
+    size_t idx = 0U, max = 0U;
     yyjson_val *p = NULL;
     yyjson_arr_foreach(pack->pillars, idx, max, p) {
         yyjson_val *vn = yyjson_obj_get(p, "name");
+        yyjson_val *vb = yyjson_obj_get(p, "bit");
         yyjson_val *vc = yyjson_obj_get(p, "count");
         yyjson_val *vs = yyjson_obj_get(p, "summary");
         if (!vn || !yyjson_is_str(vn)) continue;
 
         yyjson_mut_val *row = yyjson_mut_obj(doc);
         const char *name = yyjson_get_str(vn);
+        uint16_t bit = (vb && yyjson_is_int(vb)) ? (uint16_t)yyjson_get_uint(vb) : frdc_pillar_bit(name);
         yyjson_mut_obj_add_str(doc, row, "pillar", name);
         yyjson_mut_obj_add_str(doc, row, "name", name);
+        yyjson_mut_obj_add_uint(doc, row, "bit", (uint64_t)bit);
         yyjson_mut_obj_add_uint(doc, row, "count", (vc && yyjson_is_int(vc)) ? yyjson_get_uint(vc) : 0U);
         yyjson_mut_obj_add_str(doc, row, "summary", (vs && yyjson_is_str(vs)) ? yyjson_get_str(vs) : "");
         yyjson_mut_arr_append(pils, row);
     }
     yyjson_mut_obj_add_val(doc, root, "pillars", pils);
+
+    yyjson_mut_val *gfs = yyjson_mut_arr(doc);
+    for (size_t i = 0U; i < sizeof(FRDC_CANONICAL_GLOBAL_FLAGS) / sizeof(FRDC_CANONICAL_GLOBAL_FLAGS[0]); i++) {
+        yyjson_mut_arr_add_str(doc, gfs, FRDC_CANONICAL_GLOBAL_FLAGS[i]);
+    }
+    yyjson_mut_obj_add_val(doc, root, "global_flags", gfs);
 
     yyjson_mut_val *hints = yyjson_mut_obj(doc);
     yyjson_mut_obj_add_str(doc, hints, "inspect_pillar", "frdc schema --pillar <pillar>");
@@ -1515,6 +1307,205 @@ static void emit_help_json(const frdc_pack_t *pack) {
 
     write_mut_doc_stdout(doc);
     yyjson_mut_doc_free(doc);
+}
+
+static void emit_top_help_text(const frdc_pack_t *pack) {
+    printf("frdc %s (MacroEconometricModels %s, Julia %s) — %zu operations\n",
+           pack->cli_version, pack->mems_version, pack->julia_version,
+           yyjson_arr_size(pack->ops));
+    puts("Usage: frdc <command> [--<kebab-flag> <value> | --params '{...}']");
+
+    const char **roots = NULL;
+    size_t n_roots = collect_top_command_roots(pack, &roots);
+    if (n_roots > 0U) {
+        puts("\nCommands:");
+        fputs("  ", stdout);
+        for (size_t i = 0U; i < n_roots; i++) {
+            printf("%s%s", i > 0U ? ", " : "", roots[i]);
+        }
+        putchar('\n');
+    }
+    free(roots);
+
+    puts("\nPillars:");
+    size_t idx = 0U, max = 0U;
+    yyjson_val *p = NULL;
+    yyjson_arr_foreach(pack->pillars, idx, max, p) {
+        yyjson_val *vn = yyjson_obj_get(p, "name");
+        yyjson_val *vc = yyjson_obj_get(p, "count");
+        yyjson_val *vs = yyjson_obj_get(p, "summary");
+        if (!vn || !yyjson_is_str(vn)) continue;
+        printf("  %-14s %3llu  %s\n",
+               yyjson_get_str(vn),
+               (unsigned long long)((vc && yyjson_is_int(vc)) ? yyjson_get_uint(vc) : 0U),
+               (vs && yyjson_is_str(vs)) ? yyjson_get_str(vs) : "");
+    }
+
+    puts("\nGlobal flags:");
+    fputs("  ", stdout);
+    for (size_t i = 0U; i < sizeof(FRDC_CANONICAL_GLOBAL_FLAGS) / sizeof(FRDC_CANONICAL_GLOBAL_FLAGS[0]); i++) {
+        printf("%s%s", i > 0U ? " " : "", FRDC_CANONICAL_GLOBAL_FLAGS[i]);
+    }
+    puts("\n\nDiscovery:\n  frdc schema --search <query> | frdc schema --pillar <pillar> | frdc schema --op <op_id>");
+    (void)fflush(stdout);
+}
+
+static void format_op_command(yyjson_val *op_obj, char *out, size_t cap) {
+    out[0] = '\0';
+    size_t w = (size_t)snprintf(out, cap, "frdc");
+    yyjson_val *vpath = yyjson_obj_get(op_obj, "path");
+    if (vpath && yyjson_is_arr(vpath) && yyjson_arr_size(vpath) > 0U) {
+        size_t pi = 0U, pm = 0U;
+        yyjson_val *tok = NULL;
+        yyjson_arr_foreach(vpath, pi, pm, tok) {
+            if (yyjson_is_str(tok) && w + 1U < cap) {
+                w += (size_t)snprintf(out + w, cap - w, " %s", yyjson_get_str(tok));
+            }
+        }
+        return;
+    }
+    yyjson_val *vid = yyjson_obj_get(op_obj, "id");
+    if (vid && yyjson_is_str(vid) && w + 2U < cap) {
+        out[w++] = ' ';
+        const char *s = yyjson_get_str(vid);
+        for (size_t i = 0U; s[i] != '\0' && w + 1U < cap; i++) {
+            out[w++] = (s[i] == '.') ? ' ' : s[i];
+        }
+        out[w] = '\0';
+    }
+}
+
+static void emit_prefix_help_json(const frdc_pack_t *pack, const char *dot_prefix) {
+    yyjson_mut_doc *doc = yyjson_mut_doc_new(NULL);
+    if (!doc) return;
+    yyjson_mut_val *root = yyjson_mut_obj(doc);
+    yyjson_mut_doc_set_root(doc, root);
+
+    size_t plen = strlen(dot_prefix);
+    yyjson_mut_val *ops_arr = yyjson_mut_arr(doc);
+    uint64_t count = 0U;
+    size_t idx = 0U, max = 0U;
+    yyjson_val *op_obj = NULL;
+    yyjson_arr_foreach(pack->ops, idx, max, op_obj) {
+        yyjson_val *vid = yyjson_obj_get(op_obj, "id");
+        if (!vid || !yyjson_is_str(vid)) continue;
+        const char *id = yyjson_get_str(vid);
+        if (strncmp(id, dot_prefix, plen) != 0 || id[plen] != '.') continue;
+
+        char cmd[320];
+        format_op_command(op_obj, cmd, sizeof(cmd));
+        yyjson_val *vpil = yyjson_obj_get(op_obj, "pillar");
+        yyjson_val *vsum = yyjson_obj_get(op_obj, "summary");
+
+        yyjson_mut_val *entry = yyjson_mut_obj(doc);
+        yyjson_mut_obj_add_str(doc, entry, "op", id);
+        yyjson_mut_obj_add_strcpy(doc, entry, "command", cmd);
+        yyjson_mut_obj_add_str(doc, entry, "pillar", (vpil && yyjson_is_str(vpil)) ? yyjson_get_str(vpil) : "");
+        yyjson_mut_obj_add_str(doc, entry, "summary", (vsum && yyjson_is_str(vsum)) ? yyjson_get_str(vsum) : "");
+        yyjson_mut_arr_append(ops_arr, entry);
+        count++;
+    }
+
+    yyjson_mut_obj_add_int(doc, root, "depth", 1);
+    yyjson_mut_obj_add_strcpy(doc, root, "prefix", dot_prefix);
+    yyjson_mut_obj_add_uint(doc, root, "count", count);
+    yyjson_mut_obj_add_val(doc, root, "operations", ops_arr);
+
+    yyjson_mut_val *hints = yyjson_mut_obj(doc);
+    yyjson_mut_obj_add_str(doc, hints, "inspect_op", "frdc schema --op <op_id>");
+    yyjson_mut_obj_add_str(doc, hints, "op_help", "frdc <command> --help");
+    yyjson_mut_obj_add_val(doc, root, "next_hints", hints);
+
+    write_mut_doc_stdout(doc);
+    yyjson_mut_doc_free(doc);
+}
+
+static void emit_prefix_help_text(const frdc_pack_t *pack, const char *dot_prefix) {
+    size_t plen = strlen(dot_prefix);
+    uint64_t count = 0U;
+    size_t idx = 0U, max = 0U;
+    yyjson_val *op_obj = NULL;
+    yyjson_arr_foreach(pack->ops, idx, max, op_obj) {
+        yyjson_val *vid = yyjson_obj_get(op_obj, "id");
+        if (!vid || !yyjson_is_str(vid)) continue;
+        const char *id = yyjson_get_str(vid);
+        if (strncmp(id, dot_prefix, plen) == 0 && id[plen] == '.') count++;
+    }
+
+    char label[256];
+    size_t w = 0U;
+    for (size_t i = 0U; dot_prefix[i] != '\0' && w + 1U < sizeof(label); i++) {
+        label[w++] = (dot_prefix[i] == '.') ? ' ' : dot_prefix[i];
+    }
+    label[w] = '\0';
+    printf("%s (%llu operations):\n", label, (unsigned long long)count);
+
+    yyjson_arr_foreach(pack->ops, idx, max, op_obj) {
+        yyjson_val *vid = yyjson_obj_get(op_obj, "id");
+        if (!vid || !yyjson_is_str(vid)) continue;
+        const char *id = yyjson_get_str(vid);
+        if (strncmp(id, dot_prefix, plen) != 0 || id[plen] != '.') continue;
+        char cmd[320];
+        format_op_command(op_obj, cmd, sizeof(cmd));
+        yyjson_val *vsum = yyjson_obj_get(op_obj, "summary");
+        printf("  %-34s %s\n", cmd, (vsum && yyjson_is_str(vsum)) ? yyjson_get_str(vsum) : "");
+    }
+    puts("\nRun 'frdc <command> --help' or 'frdc schema --op <op_id>' for flags and JSON Schema.");
+    (void)fflush(stdout);
+}
+
+static void emit_op_help_text(yyjson_val *spec) {
+    yyjson_val *vid = yyjson_obj_get(spec, "id");
+    yyjson_val *vpil = yyjson_obj_get(spec, "pillar");
+    yyjson_val *vsum = yyjson_obj_get(spec, "summary");
+    char cmd[320];
+    format_op_command(spec, cmd, sizeof(cmd));
+    printf("%s  [pillar: %s]\n",
+           (vid && yyjson_is_str(vid)) ? yyjson_get_str(vid) : "",
+           (vpil && yyjson_is_str(vpil)) ? yyjson_get_str(vpil) : "");
+    if (vsum && yyjson_is_str(vsum)) puts(yyjson_get_str(vsum));
+    printf("Usage: %s [--<flag> <value> | --params '{...}']\n", cmd);
+
+    yyjson_val *params = op_get_params_arr(spec);
+    if (params && yyjson_is_arr(params) && yyjson_arr_size(params) > 0U) {
+        puts("\nFlags:");
+        size_t pi = 0U, pm = 0U;
+        yyjson_val *pr = NULL;
+        yyjson_arr_foreach(params, pi, pm, pr) {
+            yyjson_val *vf = yyjson_obj_get(pr, "flag");
+            yyjson_val *vt = yyjson_obj_get(pr, "type");
+            yyjson_val *vr = yyjson_obj_get(pr, "required");
+            yyjson_val *vd = yyjson_obj_get(pr, "default");
+            yyjson_val *vc = yyjson_obj_get(pr, "choices");
+            yyjson_val *vdesc = yyjson_obj_get(pr, "description");
+            printf("  %-24s%s%s",
+                   (vf && yyjson_is_str(vf)) ? yyjson_get_str(vf) : "",
+                   (vt && yyjson_is_str(vt)) ? yyjson_get_str(vt) : "string",
+                   (vr && yyjson_get_bool(vr)) ? " [required]" : "");
+            if (vc && yyjson_is_arr(vc) && yyjson_arr_size(vc) > 0U) {
+                fputs(" {", stdout);
+                size_t ci = 0U, cm = 0U;
+                yyjson_val *cv = NULL;
+                yyjson_arr_foreach(vc, ci, cm, cv) {
+                    if (ci > 0U) putchar('|');
+                    if (yyjson_is_str(cv)) fputs(yyjson_get_str(cv), stdout);
+                }
+                putchar('}');
+            }
+            if (vd && !yyjson_is_null(vd)) {
+                char *ds = yyjson_val_write(vd, 0, NULL);
+                if (ds) {
+                    printf(" (default: %s)", ds);
+                    free(ds);
+                }
+            }
+            putchar('\n');
+            if (vdesc && yyjson_is_str(vdesc) && yyjson_get_str(vdesc)[0] != '\0') {
+                printf("      %s\n", yyjson_get_str(vdesc));
+            }
+        }
+    }
+    (void)fflush(stdout);
 }
 
 /* -------------------------------------------------------------------------
@@ -2172,7 +2163,7 @@ static int handle_schema_cli(
             frdc_emit_error_envelope(
                 pack, "schema", "usage/invalid-pillar", 2, 1,
                 perr, "pillars",
-                "core, math, data, timeseries, multivariate, regression, teststat, structural, io, reporting, plotting",
+                "core, math, data, timeseries, multivariate, regression, teststat, structural, io, reporting, plotting, control",
                 pillars_raw,
                 "Pass --pillars all or a comma-separated list of valid pillar names.",
                 frdc_monotonic_ms() - t0);
@@ -2183,7 +2174,7 @@ static int handle_schema_cli(
     yyjson_mut_doc *doc = yyjson_mut_doc_new(NULL);
     if (!doc) return 1;
 
-    char err_code[64], err_msg[256], err_hint[256];
+    char err_code[64], err_msg[512], err_hint[1024];
     err_code[0] = '\0';
     err_msg[0] = '\0';
     err_hint[0] = '\0';
@@ -2196,18 +2187,28 @@ static int handle_schema_cli(
 
     if (!res) {
         yyjson_mut_doc_free(doc);
+        if (strcmp(err_code, "usage/unknown-op") == 0 && op &&
+            emit_suggested_op_error(
+                pack, "schema", "usage/unknown-op", "op", op, mask, "frdc://schema/schema", t0)) {
+            return 2;
+        }
+        int is_env_err = (strncmp(err_code, "env/", 4) == 0);
+        int exit_c = is_env_err ? 6 : 2;
+        int retry = (!is_env_err &&
+                     strcmp(err_code, "usage/pillar-denied") != 0 &&
+                     strcmp(err_code, "usage/unknown-op") != 0);
         frdc_emit_error_envelope(
             pack, "schema",
             err_code[0] ? err_code : "usage/invalid-schema",
-            2,
-            strcmp(err_code, "usage/pillar-denied") != 0,
+            exit_c,
+            retry,
             err_msg[0] ? err_msg : "Schema discovery failed.",
             op ? "op" : (pillar ? "pillar" : NULL),
             NULL,
             op ? op : (pillar ? pillar : NULL),
             err_hint[0] ? err_hint : NULL,
             frdc_monotonic_ms() - t0);
-        return 2;
+        return exit_c;
     }
 
     yyjson_mut_doc_set_root(doc, res);
@@ -5184,6 +5185,186 @@ static int ensure_pack_loaded(
     return *pack_ok;
 }
 
+static int pack_op_has_flag(yyjson_val *op_obj, const char *flag, int *out_is_bool) {
+    if (out_is_bool) *out_is_bool = 0;
+    if (!op_obj || !flag) return 0;
+    yyjson_val *params = op_get_params_arr(op_obj);
+    if (!params || !yyjson_is_arr(params)) return 0;
+    int is_neg = (strncmp(flag, "--no-", 5) == 0);
+    size_t pi = 0U, pm = 0U;
+    yyjson_val *pr = NULL;
+    yyjson_arr_foreach(params, pi, pm, pr) {
+        yyjson_val *vf = yyjson_obj_get(pr, "flag");
+        yyjson_val *vt = yyjson_obj_get(pr, "type");
+        if (!vf || !yyjson_is_str(vf)) continue;
+        const char *pf = yyjson_get_str(vf);
+        int pbool = (vt && yyjson_is_str(vt) && strcmp(yyjson_get_str(vt), "bool") == 0);
+        if (strcmp(pf, flag) == 0) {
+            if (out_is_bool) *out_is_bool = pbool;
+            return 1;
+        }
+        if (is_neg && pbool && pf[0] == '-' && pf[1] == '-' && strcmp(pf + 2, flag + 5) == 0) {
+            if (out_is_bool) *out_is_bool = 1;
+            return 1;
+        }
+    }
+    return 0;
+}
+
+static int validate_help_global_value(
+    const frdc_pack_t *pack,
+    const char *flag,
+    const char *val,
+    double t0)
+{
+    char low[64];
+    str_trim_lower(val ? val : "", low, sizeof(low));
+    if (is_format_flag(flag)) {
+        if (strcmp(low, "json") != 0 && strcmp(low, "ndjson") != 0 &&
+            strcmp(low, "csv") != 0 && strcmp(low, "text") != 0 &&
+            strcmp(low, "latex") != 0 && strcmp(low, "html") != 0) {
+            char msg[192];
+            snprintf(msg, sizeof(msg), "Invalid output format '%s'.", val ? val : "");
+            frdc_emit_error_envelope(
+                pack, "", "usage/invalid-choice", 2, 1, msg,
+                "format", "json, ndjson, csv, text, latex, html", val,
+                "Use one of: json, ndjson, csv, text, latex, html.",
+                frdc_monotonic_ms() - t0);
+            return 2;
+        }
+    } else if (strcmp(flag, "--table-layout") == 0) {
+        if (strcmp(low, "columnar") != 0 && strcmp(low, "rows") != 0) {
+            frdc_emit_error_envelope(
+                pack, "", "usage/invalid-choice", 2, 1, "Invalid table layout.",
+                "table_layout", "columnar, rows", val,
+                "Use 'columnar' or 'rows'.", frdc_monotonic_ms() - t0);
+            return 2;
+        }
+    } else if (strcmp(flag, "--detail") == 0) {
+        if (strcmp(low, "full") != 0 && strcmp(low, "summary") != 0) {
+            frdc_emit_error_envelope(
+                pack, "", "usage/invalid-choice", 2, 1, "Invalid detail level.",
+                "detail", "full, summary", val,
+                "Use 'full' or 'summary'.", frdc_monotonic_ms() - t0);
+            return 2;
+        }
+    } else if (strcmp(flag, "--plot-theme") == 0) {
+        if (strcmp(low, "default") != 0 && strcmp(low, "dark") != 0) {
+            frdc_emit_error_envelope(
+                pack, "", "usage/invalid-choice", 2, 1, "Invalid --plot-theme value.",
+                "plot_theme", "default, dark", val,
+                "Use 'default' or 'dark'.", frdc_monotonic_ms() - t0);
+            return 2;
+        }
+    } else if (strcmp(flag, "--log-level") == 0) {
+        if (strcmp(low, "debug") != 0 && strcmp(low, "info") != 0 &&
+            strcmp(low, "warn") != 0 && strcmp(low, "warning") != 0 &&
+            strcmp(low, "error") != 0) {
+            frdc_emit_error_envelope(
+                pack, "", "usage/invalid-choice", 2, 1, "Invalid log level.",
+                "log_level", "debug, info, warn, error", val,
+                "Use one of: debug, info, warn, error.", frdc_monotonic_ms() - t0);
+            return 2;
+        }
+    } else if (strcmp(flag, "--budget-wall-ms") == 0 || strcmp(flag, "--budget-ram-mb") == 0) {
+        char *endp = NULL;
+        long lv = strtol(low, &endp, 10);
+        if (!endp || endp == low || *endp != '\0' || lv < 1L) {
+            char msg[192], hint[192];
+            snprintf(msg, sizeof(msg), "Invalid %s value '%s': expected integer >= 1.", flag, val ? val : "");
+            snprintf(hint, sizeof(hint), "Pass a positive integer (>= 1) for %s.", flag);
+            frdc_emit_error_envelope(
+                pack, "", "usage/out-of-range", 2, 1, msg,
+                strcmp(flag, "--budget-wall-ms") == 0 ? "budget_wall_ms" : "budget_ram_mb",
+                "integer >= 1", val, hint, frdc_monotonic_ms() - t0);
+            return 2;
+        }
+    } else if (strcmp(flag, "--max-rows") == 0 || strcmp(flag, "--slice-max-rows") == 0 ||
+               strcmp(flag, "--max-output-bytes") == 0 || strcmp(flag, "--wait-ms") == 0) {
+        char *endp = NULL;
+        long lv = strtol(low, &endp, 10);
+        if (!endp || endp == low || *endp != '\0' || lv < 0L) {
+            char msg[192];
+            snprintf(msg, sizeof(msg), "Invalid %s value '%s': expected integer >= 0.", flag, val ? val : "");
+            frdc_emit_error_envelope(
+                pack, "", "usage/invalid-type", 2, 1, msg,
+                flag, "integer >= 0", val, "Pass a non-negative integer.",
+                frdc_monotonic_ms() - t0);
+            return 2;
+        }
+    } else if (strcmp(flag, "--precision") == 0 && strcmp(low, "exact") != 0) {
+        char *endp = NULL;
+        long lv = strtol(low, &endp, 10);
+        if (!endp || endp == low || *endp != '\0' || lv < 0L || lv > 16L) {
+            frdc_emit_error_envelope(
+                pack, "", "usage/invalid-type", 2, 1,
+                "Invalid --precision value: expected 'exact' or integer 0..16.",
+                "precision", "exact or integer 0..16", val,
+                "Pass 'exact' or an integer from 0 to 16.", frdc_monotonic_ms() - t0);
+            return 2;
+        }
+    }
+    return 0;
+}
+
+static int validate_help_flag_range(
+    const frdc_pack_t *pack,
+    yyjson_val *op_obj,
+    int start_idx,
+    int end_idx,
+    char **eff_argv,
+    double t0)
+{
+    for (int i = start_idx; i < end_idx; i++) {
+        const char *tok = eff_argv[i];
+        if (!tok) continue;
+        if (strncmp(tok, "--", 2) != 0) continue;
+        char flag[64];
+        const char *inline_val = split_flag_val(tok, flag, sizeof(flag));
+        if (strcmp(flag, "--help") == 0 || strcmp(flag, "--no-daemon") == 0 ||
+            strcmp(flag, "--unsafe-allow-heavy") == 0 || strcmp(flag, "--async") == 0 ||
+            strcmp(flag, "--async-fallback") == 0) {
+            continue;
+        }
+        if (is_known_global_value_flag(flag)) {
+            const char *val = inline_val;
+            if (!val) {
+                if (i + 1 >= end_idx || !eff_argv[i + 1] || strncmp(eff_argv[i + 1], "--", 2) == 0) {
+                    char msg[160], hint[160];
+                    snprintf(msg, sizeof(msg), "Flag '%s' requires a value.", flag);
+                    snprintf(hint, sizeof(hint), "Provide a value after %s.", flag);
+                    frdc_emit_error_envelope(
+                        pack, "", "usage/missing-value", 2, 1, msg,
+                        flag, NULL, NULL, hint, frdc_monotonic_ms() - t0);
+                    return 2;
+                }
+                val = eff_argv[++i];
+            }
+            if (validate_help_global_value(pack, flag, val, t0) != 0) return 2;
+            continue;
+        }
+        if (op_obj != NULL) {
+            int pbool = 0;
+            if (pack_op_has_flag(op_obj, flag, &pbool)) {
+                if (!inline_val && !pbool && i + 1 < end_idx &&
+                    eff_argv[i + 1] && strncmp(eff_argv[i + 1], "--", 2) != 0) {
+                    i++;
+                }
+                continue;
+            }
+        }
+        char msg[192];
+        snprintf(msg, sizeof(msg), "Unknown flag '%s'.", flag);
+        frdc_emit_error_envelope(
+            pack, "", "usage/unknown-flag", 2, 1, msg,
+            flag, NULL, flag,
+            "Run 'frdc --help' to inspect valid flags and commands.",
+            frdc_monotonic_ms() - t0);
+        return 2;
+    }
+    return 0;
+}
+
 static int frdc_run_main(int argc, char **argv) {
     double t0 = frdc_monotonic_ms();
 
@@ -5429,49 +5610,41 @@ static int frdc_run_main(int argc, char **argv) {
             }
         }
         if (ver_ok) {
-            emit_version_envelope(NULL, format_text, frdc_monotonic_ms() - t0);
+            (void)ensure_pack_loaded(exe_dir, &pack, &pack_attempted, &pack_ok);
+            emit_version_envelope(pack_ok ? &pack : NULL, format_text, frdc_monotonic_ms() - t0);
             frdc_pack_free(&pack);
             free(filtered_argv);
             return 0;
         }
     }
 
-    /* 4. Fast-path --help (top-level or <op> --help, only when leading flags are valid) */
+    /* 4. Fast-path --help (top-level, <prefix>, or <op> --help; strict flag & choice validation) */
     if (saw_help && !saw_warranty_or_cond) {
-        int help_lead_ok = 1;
         int scan_end = (first_cmd_idx >= 0) ? first_cmd_idx : eff_argc;
-        for (int i = 1; i < scan_end; i++) {
-            const char *tok = eff_argv[i];
-            if (!tok || strncmp(tok, "--", 2) != 0) { help_lead_ok = 0; break; }
-            char flag[64];
-            const char *inline_val = split_flag_val(tok, flag, sizeof(flag));
-            if (strcmp(flag, "--help") == 0 || strcmp(flag, "--no-daemon") == 0 ||
-                strcmp(flag, "--unsafe-allow-heavy") == 0 || strcmp(flag, "--async") == 0 ||
-                strcmp(flag, "--async-fallback") == 0) {
-                continue;
-            }
-            if (is_known_global_value_flag(flag)) {
-                if (!inline_val) {
-                    if (i + 1 >= scan_end || !eff_argv[i + 1] || strncmp(eff_argv[i + 1], "--", 2) == 0) {
-                        help_lead_ok = 0;
-                        break;
-                    }
-                    i++;
-                }
-                continue;
-            }
-            help_lead_ok = 0;
-            break;
+        (void)ensure_pack_loaded(exe_dir, &pack, &pack_attempted, &pack_ok);
+        if (validate_help_flag_range(pack_ok ? &pack : NULL, NULL, 1, scan_end, eff_argv, t0) != 0) {
+            frdc_pack_free(&pack);
+            free(filtered_argv);
+            return 2;
         }
-        if (help_lead_ok && ensure_pack_loaded(exe_dir, &pack, &pack_attempted, &pack_ok)) {
+        if (pack_ok && !format_other) {
             if (first_cmd_idx >= 0) {
-                /* Match up to 3 contiguous non-flag tokens against registered op IDs */
                 const char *ctoks[3];
                 int ntoks = 0;
+                int after_cmd = first_cmd_idx;
                 for (int i = first_cmd_idx; i < eff_argc && ntoks < 3; i++) {
-                    if (strncmp(eff_argv[i], "--", 2) == 0) break;
+                    if (!eff_argv[i] || strncmp(eff_argv[i], "--", 2) == 0) break;
                     ctoks[ntoks++] = eff_argv[i];
+                    after_cmd = i + 1;
                 }
+                while (after_cmd < eff_argc && eff_argv[after_cmd] &&
+                       strncmp(eff_argv[after_cmd], "--", 2) != 0) {
+                    after_cmd++;
+                }
+
+                yyjson_val *matched_op = NULL;
+                char matched_id[256];
+                matched_id[0] = '\0';
                 for (int k = ntoks; k >= 1; k--) {
                     char cand[256];
                     cand[0] = '\0';
@@ -5479,12 +5652,29 @@ static int frdc_run_main(int argc, char **argv) {
                         size_t cl = strlen(cand);
                         snprintf(cand + cl, sizeof(cand) - cl, "%s%s", (j > 0) ? "." : "", ctoks[j]);
                     }
-                    if (pack_find_op(&pack, cand) != NULL) {
+                    yyjson_val *found = pack_find_op(&pack, cand);
+                    if (found != NULL) {
+                        matched_op = found;
+                        snprintf(matched_id, sizeof(matched_id), "%s", cand);
+                        break;
+                    }
+                }
+
+                if (validate_help_flag_range(&pack, matched_op, after_cmd, eff_argc, eff_argv, t0) != 0) {
+                    frdc_pack_free(&pack);
+                    free(filtered_argv);
+                    return 2;
+                }
+
+                if (matched_op != NULL) {
+                    if (format_text) {
+                        emit_op_help_text(matched_op);
+                    } else {
                         yyjson_mut_doc *doc = yyjson_mut_doc_new(NULL);
                         if (doc) {
-                            char ec[64], em[256], eh[256];
+                            char ec[64], em[512], eh[1024];
                             yyjson_mut_val *res = frdc_build_schema_json(
-                                doc, &pack, FRDC_PILLAR_ALL_MASK, NULL, cand, NULL, 15,
+                                doc, &pack, FRDC_PILLAR_ALL_MASK, NULL, matched_id, NULL, 15,
                                 ec, sizeof(ec), em, sizeof(em), eh, sizeof(eh));
                             if (res) {
                                 yyjson_mut_doc_set_root(doc, res);
@@ -5492,13 +5682,54 @@ static int frdc_run_main(int argc, char **argv) {
                             }
                             yyjson_mut_doc_free(doc);
                         }
-                        frdc_pack_free(&pack);
-                        free(filtered_argv);
-                        return 0;
                     }
+                    frdc_pack_free(&pack);
+                    free(filtered_argv);
+                    return 0;
                 }
+
+                char full_dot[256];
+                char full_space[256];
+                full_dot[0] = '\0';
+                full_space[0] = '\0';
+                for (int j = 0; j < ntoks; j++) {
+                    size_t dl = strlen(full_dot);
+                    size_t sl = strlen(full_space);
+                    snprintf(full_dot + dl, sizeof(full_dot) - dl, "%s%s", (j > 0) ? "." : "", ctoks[j]);
+                    snprintf(full_space + sl, sizeof(full_space) - sl, "%s%s", (j > 0) ? " " : "", ctoks[j]);
+                }
+                if (pack_has_prefix_ops(&pack, full_dot)) {
+                    if (format_text) {
+                        emit_prefix_help_text(&pack, full_dot);
+                    } else {
+                        emit_prefix_help_json(&pack, full_dot);
+                    }
+                    frdc_pack_free(&pack);
+                    free(filtered_argv);
+                    return 0;
+                }
+
+                if (!emit_suggested_op_error(
+                        &pack, "", "usage/unknown-command", "command", full_space,
+                        FRDC_PILLAR_ALL_MASK, NULL, t0)) {
+                    char msg[320];
+                    snprintf(msg, sizeof(msg), "Unknown command '%s'.", full_space);
+                    frdc_emit_error_envelope(
+                        &pack, "", "usage/unknown-command", 2, 0, msg,
+                        "command", NULL, full_space,
+                        "Run 'frdc schema' to inspect enabled pillars and operations.",
+                        frdc_monotonic_ms() - t0);
+                }
+                frdc_pack_free(&pack);
+                free(filtered_argv);
+                return 2;
             }
-            emit_help_json(&pack);
+
+            if (format_text) {
+                emit_top_help_text(&pack);
+            } else {
+                emit_help_json(&pack);
+            }
             frdc_pack_free(&pack);
             free(filtered_argv);
             return 0;
@@ -5573,6 +5804,53 @@ static int frdc_run_main(int argc, char **argv) {
                     frdc_pack_free(&pack);
                     free(filtered_argv);
                     return rc;
+                }
+            }
+        }
+    }
+
+    /* 5b. Fast-path alias-aware unknown-command self-healing via SQLite+FTS5 (#421) */
+    if (first_cmd_idx >= 0 && !saw_warranty_or_cond && !saw_version && !saw_help &&
+        !format_text && !format_other &&
+        ensure_pack_loaded(exe_dir, &pack, &pack_attempted, &pack_ok)) {
+        int lead_rc = check_leading_flags_fastpath(&pack, "", eff_argc, eff_argv, first_cmd_idx, 1, NULL, t0);
+        if (lead_rc == 0) {
+            const char *ctoks[3];
+            int ntoks = 0;
+            for (int i = first_cmd_idx; i < eff_argc && ntoks < 3; i++) {
+                if (!eff_argv[i] || strncmp(eff_argv[i], "--", 2) == 0) break;
+                ctoks[ntoks++] = eff_argv[i];
+            }
+            int found_any = 0;
+            for (int k = ntoks; k >= 1; k--) {
+                char cand[256];
+                cand[0] = '\0';
+                for (int j = 0; j < k; j++) {
+                    size_t cl = strlen(cand);
+                    snprintf(cand + cl, sizeof(cand) - cl, "%s%s", (j > 0) ? "." : "", ctoks[j]);
+                }
+                if (pack_find_op(&pack, cand) != NULL) {
+                    found_any = 1;
+                    break;
+                }
+            }
+            if (!found_any && ntoks > 0) {
+                char full_dot[256], full_space[256];
+                full_dot[0] = '\0';
+                full_space[0] = '\0';
+                for (int j = 0; j < ntoks; j++) {
+                    size_t dl = strlen(full_dot);
+                    size_t sl = strlen(full_space);
+                    snprintf(full_dot + dl, sizeof(full_dot) - dl, "%s%s", (j > 0) ? "." : "", ctoks[j]);
+                    snprintf(full_space + sl, sizeof(full_space) - sl, "%s%s", (j > 0) ? " " : "", ctoks[j]);
+                }
+                if (!pack_has_prefix_ops(&pack, full_dot) &&
+                    emit_suggested_op_error(
+                        &pack, "", "usage/unknown-command", "command", full_space,
+                        FRDC_PILLAR_ALL_MASK, NULL, t0)) {
+                    frdc_pack_free(&pack);
+                    free(filtered_argv);
+                    return 2;
                 }
             }
         }

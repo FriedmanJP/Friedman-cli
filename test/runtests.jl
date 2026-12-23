@@ -4,7 +4,7 @@
 # This file is part of Friedman-cli.
 # Licensed under GPL-3.0-only. See LICENSE for details.
 
-# ParallelTestRunner.jl test entry point for Friedman-cli v2.0.2.
+# ParallelTestRunner.jl test entry point for Friedman-cli v2.1.0.
 #
 # Usage:
 #   julia --project=. -e 'using Pkg; Pkg.test(; test_args=["--lint"])'
@@ -27,12 +27,13 @@ const ISOLATED_TESTS = Set{String}(["contracts/test_jobs_sweep_distributed"])
 # Static finite LPT duration priors (seconds) seeded for cold caches so no test
 # defaults to `Inf` in ParallelTestRunner.TestHistory and preempts heavy suites.
 const _DEFAULT_LPT_SECONDS = Dict{String,Float64}(
-    # Contracts (17)
+    # Contracts (19)
     "contracts/test_contracts_structural_v21" => 260.0,
     "contracts/test_contracts_multivariate_est_full" => 240.0,
     "contracts/test_contracts_structural_full" => 230.0,
     "contracts/test_contracts_regression_full" => 220.0,
     "contracts/test_contracts_timeseries_full" => 210.0,
+    "contracts/test_contracts_v220_data_imputation" => 210.0,
     "contracts/test_golden_values" => 195.0,
     "contracts/test_contracts_multivariate_id_post_full" => 190.0,
     "contracts/test_contracts_teststat_full" => 175.0,
@@ -40,6 +41,7 @@ const _DEFAULT_LPT_SECONDS = Dict{String,Float64}(
     "contracts/test_contracts_data_math_io_full" => 150.0,
     "contracts/test_jobs_sweep_distributed" => 140.0,
     "contracts/test_contracts_structural_dag" => 130.0,
+    "contracts/test_contracts_v220_structural_policy" => 130.0,
     "contracts/test_contracts_multivariate" => 90.0,
     "contracts/test_contracts_post_est_and_diag_edges" => 85.0,
     "contracts/test_contracts_regression_teststat" => 75.0,
@@ -52,7 +54,7 @@ const _DEFAULT_LPT_SECONDS = Dict{String,Float64}(
     "concurrency/test_engine_hardening" => 60.0,
     "concurrency/test_mcp_mux_v2" => 50.0,
     "concurrency/test_context_and_cache_stress" => 35.0,
-    # Unit (14)
+    # Unit (15)
     "unit/test_output_and_plotting" => 55.0,
     "unit/test_structural_dsl_builders_presets_contracts" => 50.0,
     "unit/test_dsl_sandbox" => 40.0,
@@ -67,6 +69,7 @@ const _DEFAULT_LPT_SECONDS = Dict{String,Float64}(
     "unit/test_embedded_docs_and_mcp_resources" => 18.0,
     "unit/test_engine_context_cache" => 15.0,
     "unit/test_aqua" => 12.0,
+    "unit/test_search_sqlite_and_okf" => 12.0,
     # Lint (5)
     "lint/test_upstream_parity_lint" => 12.0,
     "lint/test_spec_signature_lint" => 10.0,
@@ -252,10 +255,76 @@ println(
     _history_key,
 )
 
+function _sqlite_lib_name()::String
+    @static if Sys.iswindows()
+        return "libfrdc_sqlite.dll"
+    elseif Sys.isapple()
+        return "libfrdc_sqlite.dylib"
+    else
+        return "libfrdc_sqlite.so"
+    end
+end
+
+function _latest_wrapper_input_mtime(repo_root::AbstractString)::Float64
+    latest = 0.0
+    for rel in (
+        "packaging/thin_wrapper/search_sqlite.c",
+        "packaging/thin_wrapper/search_sqlite.h",
+        "packaging/thin_wrapper/frdc_thin.c",
+        "packaging/thin_wrapper/mcp_proxy.c",
+        "packaging/thin_wrapper/yyjson.c",
+        "packaging/thin_wrapper/yyjson.h",
+        "schema/search_catalog.toml",
+        "tools/catalog_harvest.jl",
+        "tools/gen_fastpath_pack.jl",
+        "tools/gen_search_db.jl",
+        "tools/build_thin_wrapper.jl",
+    )
+        p = joinpath(repo_root, rel)
+        isfile(p) && (latest = max(latest, mtime(p)))
+    end
+    src_dir = joinpath(repo_root, "src")
+    if isdir(src_dir)
+        for (dir, _, files) in walkdir(src_dir)
+            for f in files
+                endswith(f, ".jl") || continue
+                latest = max(latest, mtime(joinpath(dir, f)))
+            end
+        end
+    end
+    return latest
+end
+
+function _ensure_dev_search_artifacts!(repo_root::AbstractString)::Nothing
+    env_lib = strip(get(ENV, "FRDC_SQLITE_LIB", ""))
+    env_db = strip(get(ENV, "FRDC_SEARCH_DB", ""))
+    if !isempty(env_lib) && !isempty(env_db) && isfile(env_lib) && isfile(env_db)
+        return nothing
+    end
+    wrapper_dir = joinpath(repo_root, "build", "dev-wrapper")
+    lib_path = joinpath(wrapper_dir, "lib", _sqlite_lib_name())
+    db_path = joinpath(wrapper_dir, "share", "frdc", "frdc_search.sqlite")
+    needs_build = !isfile(lib_path) || !isfile(db_path)
+    if !needs_build
+        out_mtime = min(mtime(lib_path), mtime(db_path))
+        needs_build = out_mtime < _latest_wrapper_input_mtime(repo_root)
+    end
+    if needs_build
+        julia_bin = Base.julia_cmd().exec[1]
+        builder = joinpath(repo_root, "tools", "build_thin_wrapper.jl")
+        println("Building/refreshing dev SQLite library and search catalog via tools/build_thin_wrapper.jl...")
+        run(`$julia_bin --startup-file=no --project=$repo_root $builder --output-dir $wrapper_dir`)
+    end
+    return nothing
+end
+
 if _args.list === nothing && isempty(testsuite)
     println("No test files matched the selected tier(s)/filters; skipping worker launch.")
 else
     if _args.list === nothing && !isempty(testsuite)
+        if !_lint_only
+            _ensure_dev_search_artifacts!(dirname(TEST_ROOT))
+        end
         stored_durs, _ = ParallelTestRunner.TestHistory.load_test_history(Friedman, _history_key)
         seed_durs = Dict{String,Float64}(
             k => get(_DEFAULT_LPT_SECONDS, k, 10.0) for k in keys(testsuite) if !haskey(stored_durs, k) || !isfinite(stored_durs[k])

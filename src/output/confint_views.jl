@@ -33,6 +33,7 @@ function _is_excluded_from_default_coef_ci(obj)::Bool
         MEM.MultinomialMarginalEffects,
         MEM.OddsRatio,
         MEM.ThresholdModel,
+        MEM.MIPooledModel,
     } && return true
     return false
 end

@@ -18,7 +18,7 @@ const _GEN_DOC_PILLAR_END = "```@raw html\n<!-- END GENERATED: PILLAR_TABLE -->\
 const _GEN_PILLAR_SCOPE = Dict{Symbol,String}(
     :core => "JLD2 v2 handle inspect, keys, show, compare, manifest & repro",
     :math => "HAC/LRV covariance, robust SEs, Conley spatial, wild bootstrap",
-    :data => "13 example datasets, CSV/JSON I/O, FRED tcodes, 36 DGPs, 8 oracles",
+    :data => "23 example datasets, CSV/JSON I/O, FRED tcodes, 36 DGPs, 8 oracles",
     :timeseries => "ARMA/ARIMA/SARIMAX/ARDL/MIDAS, filters, spectral, GARCH/SV, nonlinear",
     :multivariate => "VAR/BVAR/TVP/MF-VAR, VECM, PVAR, SVAR (28 IDs), LP, factors, IRF/FEVD/HD",
     :regression => "OLS, IV/2SLS/LIML, quantile, RDD, logit/probit/count, panel FE/RE, DiD, GMM",
@@ -57,16 +57,18 @@ const _GEN_ENV_META = Dict{String,Tuple{String,String,String}}(
     "FRDC_OVERWATCH_MANAGED" => ("Internal", "broker-set", "Set to 1 by Overwatch on workers so frdc_driver.c defers thread/heap tuning"),
     "FRDC_PRECOMPILE_WORKLOAD" => ("Build", "1", "Set 0/false to skip Friedman pkgimage precompile workload during Pkg.precompile()"),
     "FRDC_PROFILE" => ("Overwatch", "auto", "Force hardware sizing profile: tiny, small, medium, or large"),
+    "FRDC_SEARCH_DB" => ("Runtime", "share/frdc/frdc_search.sqlite", "Override path to SQLite+FTS5 search catalog (frdc_search.sqlite)"),
+    "FRDC_SEARCH_LOG" => ("Runtime", "unset", "Opt-in local NDJSON file path logging search/suggest queries (off when unset)"),
     "FRDC_SOCKET" => ("Runtime", "OS runtime dir", "Override Unix socket or Windows Named Pipe endpoint for Overwatch/daemon IPC"),
+    "FRDC_SQLITE_LIB" => ("Runtime", "lib/libfrdc_sqlite.*", "Override path to shared libfrdc_sqlite library loaded by Julia bridge"),
     "FRDC_STATE_DIR" => ("Overwatch", "OS state dir", "Override directory for Overwatch async job NDJSON WAL and result JSONs"),
     "FRDC_THREADS" => ("Runtime", "auto (<=4/8)", "Override default Julia threads per worker (Overwatch and standalone driver)"),
-    "FRDC_VERSION" => ("Install", "latest release", "Pin release version downloaded by Windows install.ps1 (e.g. 2.0.2)"),
     "FRDC_WORKERS" => ("Overwatch", "auto (1..16)", "Fixed Overwatch worker count override (clamped to 1..16)"),
     "FRDC_WORKER_MEM_BUDGET_MB" => ("Overwatch", "auto-derived", "Per-worker RAM budget in MiB governing guardrails and distributed burst gate"),
     "FRDC_WORKER_PIPE" => ("Internal", "broker-set", "Internal IPC pipe/socket path passed from Overwatch to frdc __worker"),
 )
 
-const _GEN_VENDORED_FILES = Set{String}(["yyjson.c", "yyjson.h", "miniz_tinfl.h"])
+const _GEN_VENDORED_FILES = Set{String}(["yyjson.c", "yyjson.h", "miniz_tinfl.h", "sqlite3.c", "sqlite3.h"])
 
 function _gen_escape_cell(s::AbstractString)::String
     cleaned = replace(strip(String(s)), r"\s+" => " ")
@@ -132,7 +134,7 @@ end
     extract_env_vars(root::AbstractString=_GEN_ROOT) -> Vector{String}
 
 Deterministically extract all `FRDC_*` environment variables read or set across
-`src/`, `packaging/`, `bin/frdc`, `build_release.jl`, and `install.ps1`.
+`src/`, `packaging/`, `bin/frdc`, and `build_release.jl`.
 """
 function extract_env_vars(root::AbstractString = _GEN_ROOT)::Vector{String}
     rx = r"\"(FRDC_[A-Z0-9_]+)(?:=[^\"]*)?\"|\$env:(FRDC_[A-Z0-9_]+)|\$\{?(FRDC_[A-Z0-9_]+)\}?"
@@ -154,7 +156,7 @@ function extract_env_vars(root::AbstractString = _GEN_ROOT)::Vector{String}
             end
         end
     end
-    for extra in ("bin/frdc", "build_release.jl", "install.ps1")
+    for extra in ("bin/frdc", "build_release.jl")
         ep = joinpath(root, extra)
         isfile(ep) && push!(targets, ep)
     end

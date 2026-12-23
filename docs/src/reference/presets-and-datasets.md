@@ -1,6 +1,6 @@
 # [Presets, Datasets & Structural Catalog](@id frdc_ref_presets_datasets)
 
-Auto-generated from live `Friedman` v2.0.2 / `MacroEconometricModels.jl` v2.1.4 (`docs/generate_reference.jl`). Covers **33** structural presets (**9** families), **15** blocks, **16** solvers, **10** estimators, **13** datasets, **36** DGPs, and **8** truth oracles.
+Auto-generated from live `Friedman` v2.1.0 / `MacroEconometricModels.jl` v2.2.0 (`docs/generate_reference.jl`). Covers **33** structural presets (**9** families), **15** blocks, **16** solvers, **10** estimators, **23** datasets, **36** DGPs, and **8** truth oracles.
 
 ## Structural Model Presets (33 Models, 9 Families)
 
@@ -76,24 +76,34 @@ In Mode B `.jl` DSL, qualify the 7 shared blocks as `Presets.<name>(...)`, and c
 | `structural.estimate --parallel` (3) | `auto`, `threads`, `distributed` |
 | `structural.likelihood --method` (6) | `kalman-gradient`, `inversion`, `qkf`, `ckf`, `tpf`, `whittle` |
 
-## Bundled Example Datasets (13 Datasets)
+## Bundled Example Datasets (23 Datasets)
 
 Pass `--data :<name>` on any estimation/test op (leading colon required), or `frdc data.example --dataset <name>` (no colon).
 
 | Dataset | Kind | Description |
 | :--- | :--- | :--- |
+| `:bea_io` | `io` | US BEA 15-sector IO accounts (default 2022; supports --year 2017 or 2022) with BLS employment & EPA CO2. |
+| `:bea_io_2017` | `io` | US BEA 15-sector IO accounts for 2017 with BLS employment & EPA CO2 satellites. |
+| `:bea_io_2022` | `io` | US BEA 15-sector IO accounts for 2022 with BLS employment & EPA CO2 satellites. |
 | `:ddcg` | `panel` | Acemoglu et al. (2019) Democracy-GDP panel (184 countries x 51 years). |
 | `:denmark` | `timeseries` | Johansen & Juselius (1990) Danish money demand (55 obs x 5 vars). |
+| `:frb_daily` | `timeseries` | Federal Reserve Board H.10 FX & H.15 Treasury yields (1,743 daily obs, 2019-2025). |
 | `:fred_md` | `timeseries` | FRED-MD monthly macroeconomic database (114 vars x 804 months). |
 | `:fred_qd` | `timeseries` | FRED-QD quarterly macroeconomic database (226 vars x 268 quarters). |
 | `:gnp_hamilton` | `timeseries` | Hamilton (1989) US real GNP growth (135 quarterly obs). |
 | `:grunfeld` | `panel` | Grunfeld (1958) investment panel (10 firms x 20 years). |
+| `:head_start_rd` | `cross-section` | Ludwig & Miller (2007) Head Start RDD benchmark (639 counties x 10 vars). |
 | `:mp_shocks` | `timeseries` | McKay & Wolf (2023) US monetary panel with policy shocks (240 obs x 8 vars). |
 | `:mpdta` | `panel` | Callaway & Sant'Anna (2021) minimum-wage panel (500 counties x 5 years). |
 | `:mroz` | `cross-section` | Mroz (1987) female labor-supply cross-section (753 obs x 22 vars). |
 | `:nile` | `timeseries` | Annual flow of the river Nile at Aswan, 1871-1970 (100 obs). |
+| `:nls_wages` | `panel` | BLS NLS Young Women wage panel (320 women x 6 waves, 10 vars, 1980-1988). |
 | `:pwt` | `panel` | Penn World Table 10.01 OECD panel (38 countries x 74 years, 42 vars). |
 | `:stackloss` | `cross-section` | Brownlee (1965) stack-loss plant data (21 obs x 4 vars). |
+| `:us_counties` | `cross-section` | 2022 US county CBP/BEA/BLS spatial cross-section (238 counties x 9 vars). |
+| `:us_nsa` | `timeseries` | US Census NSA monthly retail & housing (408 obs; supports --frequency quarterly). |
+| `:us_nsa_q` | `timeseries` | US BEA NIPA Table 8.1.6 NSA quarterly real GDP (96 obs, 2002Q1-2025Q4). |
+| `:wiod_mrio` | `io` | WIOD 2013 global 5-region x 6-sector MRIO (2009, CC-BY-4.0) with CO2 & employment. |
 | `:wiot` | `io` | Miller & Blair (2009) two-sector IO table with employment & CO2 satellites. |
 
 ## Synthetic Data DGPs (`data.simulate --dgp`, 36 DGPs)

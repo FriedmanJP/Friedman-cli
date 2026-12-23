@@ -46,6 +46,17 @@
 #endif
 
 #include "frdc_thin.h"
+#include "search_sqlite.h"
+
+#ifndef FRDC_CLI_VERSION
+#  define FRDC_CLI_VERSION "2.1.0"
+#endif
+#ifndef FRDC_MEMS_VERSION
+#  define FRDC_MEMS_VERSION "2.2.0"
+#endif
+#ifndef FRDC_JULIA_VERSION
+#  define FRDC_JULIA_VERSION "1.13"
+#endif
 
 /* -------------------------------------------------------------------------
  * Multiplexed MCP reactor constants and core data structures
@@ -789,7 +800,7 @@ static void mcp_emit_tool_text(
     yyjson_mut_doc_free(doc);
 }
 
-static void mcp_emit_tool_error_envelope(
+static void mcp_emit_tool_error_envelope_ex(
     mcp_state_t *st,
     yyjson_val *id_val,
     const char *op,
@@ -800,7 +811,8 @@ static void mcp_emit_tool_error_envelope(
     const char *field,
     const char *expected,
     const char *got,
-    const char *fix_hint)
+    const char *fix_hint,
+    yyjson_val *suggested_patch_arr)
 {
     yyjson_mut_doc *edoc = yyjson_mut_doc_new(NULL);
     if (!edoc) return;
@@ -808,9 +820,9 @@ static void mcp_emit_tool_error_envelope(
     yyjson_mut_doc_set_root(edoc, eroot);
 
     const frdc_pack_t *pack = st ? st->pack : NULL;
-    const char *cli_v = (pack && pack->cli_version) ? pack->cli_version : "2.0.2";
-    const char *mems_v = (pack && pack->mems_version) ? pack->mems_version : "2.1.4";
-    const char *jl_v = (pack && pack->julia_version) ? pack->julia_version : "1.13";
+    const char *cli_v = (pack && pack->cli_version) ? pack->cli_version : FRDC_CLI_VERSION;
+    const char *mems_v = (pack && pack->mems_version) ? pack->mems_version : FRDC_MEMS_VERSION;
+    const char *jl_v = (pack && pack->julia_version) ? pack->julia_version : FRDC_JULIA_VERSION;
 
     yyjson_mut_obj_add_int(edoc, eroot, "schema_version", 2);
     yyjson_mut_obj_add_str(edoc, eroot, "mode", "single");
@@ -844,6 +856,11 @@ static void mcp_emit_tool_error_envelope(
     if (expected && expected[0] != '\0') yyjson_mut_obj_add_str(edoc, eo, "expected", expected);
     if (got && got[0] != '\0') yyjson_mut_obj_add_str(edoc, eo, "got", got);
     if (fix_hint && fix_hint[0] != '\0') yyjson_mut_obj_add_str(edoc, eo, "fix_hint", fix_hint);
+    if (suggested_patch_arr && yyjson_is_arr(suggested_patch_arr) &&
+        yyjson_arr_size(suggested_patch_arr) > 0U) {
+        yyjson_mut_val *pcopy = yyjson_val_mut_copy(edoc, suggested_patch_arr);
+        if (pcopy) yyjson_mut_obj_add_val(edoc, eo, "suggested_patch", pcopy);
+    }
     yyjson_mut_obj_add_val(edoc, eroot, "error", eo);
 
     size_t elen = 0U;
@@ -853,6 +870,64 @@ static void mcp_emit_tool_error_envelope(
         mcp_emit_tool_text(st, id_val, es, elen, true);
         free(es);
     }
+}
+
+static void mcp_emit_tool_error_envelope(
+    mcp_state_t *st,
+    yyjson_val *id_val,
+    const char *op,
+    const char *code,
+    int exit_code,
+    bool retryable,
+    const char *message,
+    const char *field,
+    const char *expected,
+    const char *got,
+    const char *fix_hint)
+{
+    mcp_emit_tool_error_envelope_ex(
+        st, id_val, op, code, exit_code, retryable,
+        message, field, expected, got, fix_hint, NULL);
+}
+
+static int mcp_file_exists(const char *path) {
+    if (!path || path[0] == '\0') return 0;
+#ifdef _WIN32
+    wchar_t wpath[FRDC_PATH_MAX];
+    if (MultiByteToWideChar(CP_UTF8, 0, path, -1, wpath, (int)FRDC_PATH_MAX) <= 0) return 0;
+    DWORD attrs = GetFileAttributesW(wpath);
+    return (attrs != INVALID_FILE_ATTRIBUTES && !(attrs & FILE_ATTRIBUTE_DIRECTORY));
+#else
+    struct stat st;
+    memset(&st, 0, sizeof(st));
+    return (stat(path, &st) == 0 && S_ISREG(st.st_mode));
+#endif
+}
+
+static int mcp_resolve_search_db_path(char *out, size_t cap) {
+    if (!out || cap < 16U) return -1;
+    out[0] = '\0';
+    const char *env_db = getenv("FRDC_SEARCH_DB");
+    if (env_db && env_db[0] != '\0') {
+        if (!mcp_file_exists(env_db)) return -1;
+        int n = snprintf(out, cap, "%s", env_db);
+        return (n > 0 && (size_t)n < cap) ? 0 : -1;
+    }
+    char exe_dir[FRDC_PATH_MAX];
+    exe_dir[0] = '\0';
+    if (frdc_get_exe_dir(exe_dir, sizeof(exe_dir)) != 0) return -1;
+#ifdef _WIN32
+    int n = snprintf(out, cap, "%s\\..\\share\\frdc\\frdc_search.sqlite", exe_dir);
+    if (n > 0 && (size_t)n < cap && mcp_file_exists(out)) return 0;
+    n = snprintf(out, cap, "%s\\share\\frdc\\frdc_search.sqlite", exe_dir);
+    if (n > 0 && (size_t)n < cap && mcp_file_exists(out)) return 0;
+#else
+    int n = snprintf(out, cap, "%s/../share/frdc/frdc_search.sqlite", exe_dir);
+    if (n > 0 && (size_t)n < cap && mcp_file_exists(out)) return 0;
+    n = snprintf(out, cap, "%s/share/frdc/frdc_search.sqlite", exe_dir);
+    if (n > 0 && (size_t)n < cap && mcp_file_exists(out)) return 0;
+#endif
+    return -1;
 }
 
 static int mcp_parse_discover_limit(yyjson_val *vl, int *out_limit, char *got_buf, size_t got_cap) {
@@ -958,7 +1033,7 @@ static void mcp_handle_local_discover(
             mcp_emit_tool_error_envelope(
                 st, id_val, tool_name, "usage/invalid-pillar", 2, true,
                 perr, "pillars",
-                "core, math, data, timeseries, multivariate, regression, teststat, structural, io, reporting, plotting",
+                "core, math, data, timeseries, multivariate, regression, teststat, structural, io, reporting, plotting, control",
                 pillars_arg,
                 "Pass 'all' or a comma-separated list of valid pillar names.");
             return;
@@ -973,8 +1048,8 @@ static void mcp_handle_local_discover(
     }
 
     char err_code[64];
-    char err_msg[256];
-    char err_hint[256];
+    char err_msg[512];
+    char err_hint[1024];
     err_code[0] = '\0';
     err_msg[0] = '\0';
     err_hint[0] = '\0';
@@ -987,11 +1062,44 @@ static void mcp_handle_local_discover(
 
     if (!payload) {
         yyjson_mut_doc_free(sdoc);
+        if (strcmp(err_code, "usage/unknown-op") == 0 && op && op[0] != '\0') {
+            char db_path[FRDC_PATH_MAX];
+            if (mcp_resolve_search_db_path(db_path, sizeof(db_path)) == 0) {
+                char *sug_json = NULL;
+                size_t sug_len = 0U;
+                int rc = frdc_search_suggest_op_json(
+                    db_path, op, (uint32_t)eff_mask, &sug_json, &sug_len);
+                if (rc == FRDC_SEARCH_OK && sug_json) {
+                    yyjson_doc *parsed = yyjson_read(sug_json, sug_len, 0);
+                    frdc_search_free(sug_json);
+                    if (parsed) {
+                        yyjson_val *root = yyjson_doc_get_root(parsed);
+                        yyjson_val *vhint = root ? yyjson_obj_get(root, "fix_hint") : NULL;
+                        yyjson_val *vpatch = root ? yyjson_obj_get(root, "suggested_patch") : NULL;
+                        const char *hint = (vhint && yyjson_is_str(vhint) && yyjson_get_str(vhint)[0] != '\0')
+                            ? yyjson_get_str(vhint)
+                            : err_hint;
+                        bool has_patch = (vpatch && yyjson_is_arr(vpatch) && yyjson_arr_size(vpatch) > 0U);
+                        mcp_emit_tool_error_envelope_ex(
+                            st, id_val, tool_name, "usage/unknown-op", 2, has_patch,
+                            err_msg[0] ? err_msg : "Unknown operation.",
+                            "op", NULL, op, hint, has_patch ? vpatch : NULL);
+                        yyjson_doc_free(parsed);
+                        return;
+                    }
+                } else {
+                    frdc_search_free(sug_json);
+                }
+            }
+        }
+        bool is_env_err = (strncmp(err_code, "env/", 4) == 0);
         mcp_emit_tool_error_envelope(
             st, id_val, tool_name,
             err_code[0] ? err_code : "usage/invalid-schema-query",
-            2,
-            strcmp(err_code, "usage/pillar-denied") != 0,
+            is_env_err ? 6 : 2,
+            !is_env_err &&
+                strcmp(err_code, "usage/pillar-denied") != 0 &&
+                strcmp(err_code, "usage/unknown-op") != 0,
             err_msg[0] ? err_msg : "Schema query failed.",
             op ? "op" : (pillar ? "pillar" : NULL),
             NULL,
@@ -1168,14 +1276,15 @@ static void mcp_handle_resources_read(
                 return;
             }
             char err_code[64];
-            char err_msg[256];
-            char err_hint[256];
+            char err_msg[512];
+            char err_hint[1024];
             err_code[0] = '\0';
             err_msg[0] = '\0';
             err_hint[0] = '\0';
 
+            uint16_t eff_mask = st->opts ? st->opts->pillar_mask : FRDC_PILLAR_ALL_MASK;
             yyjson_mut_val *payload = frdc_build_schema_json(
-                sdoc, st->pack, FRDC_PILLAR_ALL_MASK, NULL, op_id, NULL, 15,
+                sdoc, st->pack, eff_mask, NULL, op_id, NULL, 15,
                 err_code, sizeof(err_code),
                 err_msg, sizeof(err_msg),
                 err_hint, sizeof(err_hint));
@@ -1211,6 +1320,14 @@ static void mcp_handle_resources_read(
                 return;
             }
             yyjson_mut_doc_free(sdoc);
+            if (strcmp(err_code, "usage/pillar-denied") == 0) {
+                mcp_emit_error(
+                    st, id_val, -32602,
+                    err_msg[0] ? err_msg : "Operation belongs to a disabled pillar.",
+                    "usage/pillar-denied",
+                    err_hint[0] ? err_hint : NULL);
+                return;
+            }
         }
     }
 
@@ -2156,7 +2273,7 @@ static void mcp_dispatch_json_line(mcp_state_t *st, const char *line, size_t lin
             yyjson_mut_obj_add_str(rdoc, info, "name", "friedman-cli");
             yyjson_mut_obj_add_str(
                 rdoc, info, "version",
-                st->pack->cli_version ? st->pack->cli_version : "2.0.2");
+                st->pack->cli_version ? st->pack->cli_version : FRDC_CLI_VERSION);
             yyjson_mut_obj_add_val(rdoc, res, "serverInfo", info);
 
             if (st->pack->mcp_instructions && st->pack->mcp_instructions[0] != '\0') {

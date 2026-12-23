@@ -1,6 +1,6 @@
-# [Operation Index (403 Operations)](@id frdc_ref_ops_index)
+# [Operation Index (461 Operations)](@id frdc_ref_ops_index)
 
-Auto-generated from live `Friedman` v2.0.2 / `MacroEconometricModels.jl` v2.1.4 (403 ops across 11 domain pillars + `control`; MCP tools: 18 `all` / 6 `minimal`). Run `frdc schema --op <id>` for full Draft 2020-12 JSON Schema and `--kebab-case` flags. Cost: `F`=fast, `S`=standard, `H`=heavy. Flags: `H`=`accepts_handle`, `O`=`produces_handle`, `P`=`supports_plot`, `C`=`pure_compute`.
+Auto-generated from live `Friedman` v2.1.0 / `MacroEconometricModels.jl` v2.2.0 (461 ops across 11 domain pillars + `control`; MCP tools: 18 `all` / 6 `minimal`). Run `frdc schema --op <id>` for full Draft 2020-12 JSON Schema and `--kebab-case` flags. Cost: `F`=fast, `S`=standard, `H`=heavy. Flags: `H`=`accepts_handle`, `O`=`produces_handle`, `P`=`supports_plot`, `C`=`pure_compute`.
 
 ## core
 
@@ -35,30 +35,80 @@ Bit `0x0002` | 9 ops | `frdc schema --pillar math` | [MEMs math](https://api.fri
 
 ## data
 
-Bit `0x0004` | 16 ops | `frdc schema --pillar data` | [MEMs data](https://api.friedman.jp/MacroEconometricModels.jl/stable/api/data/)
+Bit `0x0004` | 66 ops | `frdc schema --pillar data` | [MEMs data](https://api.friedman.jp/MacroEconometricModels.jl/stable/api/data/)
 
 |Op ID|Cost|Flags|Summary|
 |:---|:---|:---|:---|
-|`data.balance`|F|HOPC|Impute missing values in a PanelData or TimeSeriesData container using DFM Kalman s...|
+|`data.add-interactions`|F|HOP|Append interaction product columns specified as JSON pairs (e.g. [["x1","x2"]] or [...|
+|`data.add-polynomials`|F|HOP|Append raw or orthogonal polynomial expansion columns (degrees 2..degree) for selec...|
+|`data.aggregate-freq`|F|HOP|Temporally aggregate a TimeSeriesData or PanelData container to a lower calendar fr...|
+|`data.align`|F|HOP|Align and merge multiple TimeSeriesData handles onto a common calendar or time grid|
+|`data.apply-transform`|F|HOP|Apply a saved DataTransform handle forward to a container or numeric matrix|
+|`data.balance`|F|HOPC|Balance a PanelData or TimeSeriesData container via DFM Kalman smoothing or panel a...|
+|`data.bin-quantiles`|F|HOP|Append quantile bin index or weighted midpoint column to a CrossSectionData or Pane...|
+|`data.clean-outliers`|F|HOP|Replace detected outliers with NaN, clipped bounds, global median, or local median|
+|`data.compose-transforms`|F|HO|Compose one or more compatible DataTransform handles into a single multi-stage Data...|
+|`data.cumulate`|F|HOP|Cumulate selected variables via sum, product, or log-return compounding|
+|`data.demean`|F|HOP|Demean selected variables reversibly and capture a DataTransform|
 |`data.describe`|F|HOC|Compute per-variable descriptive summary statistics (N, mean, std, quantiles, skewn...|
+|`data.detrend`|F|HOP|Remove a polynomial trend (with optional breaks) reversibly and capture a DataTrans...|
 |`data.diagnose`|F|HOC|Scan a data container for NaN, Inf, constant columns, and short-series issues|
+|`data.diagnose-missing`|F|HOP|Compute missingness pattern, leading/interior/trailing counts, and co-missing matrix|
+|`data.diff`|F|HOP|Compute k-period, higher-order, or log differences on TimeSeriesData or PanelData|
+|`data.disaggregate-freq`|F|HOP|Temporally disaggregate a low-frequency TimeSeriesData container (Denton, Chow-Lin,...|
+|`data.drop-missing`|F|HOP|Drop rows containing NaN or Inf values across all or selected variables (immutable...|
+|`data.drop-vars`|F|HOP|Return a copy removing the specified variable columns|
 |`data.dropna`|F|HOPC|Drop rows containing NaN or Inf values across all or selected variables|
-|`data.example`|F|OPC|Load one of the 13 bundled MacroEconometricModels example datasets or list all avai...|
+|`data.encode-dummies`|F|HOP|One-hot encode categorical/discrete columns in a CrossSectionData or PanelData cont...|
+|`data.example`|F|OPC|Load one of the 23 bundled MacroEconometricModels example datasets (20 files) or li...|
 |`data.export`|F|H|Export any handle's primary or selected table view to pure-Base RFC-4180 CSV, TSV,...|
+|`data.extract-balanced`|F|HOP|Extract the longest contiguous subperiod in which all selected variables are finite|
 |`data.fix`|F|HOPC|Clean missing/Inf observations via listwise deletion, linear interpolation, or mean...|
+|`data.growth`|F|HOP|Compute percentage, log, annualized, or YoY growth rates on TimeSeriesData or Panel...|
+|`data.impute`|F|HOP|Single-imputation across 27 methods (plus :auto), returning the imputed container o...|
+|`data.impute-multiple`|F|HO|Generate M multiply imputed datasets via Rubin-compatible methods (default single-t...|
+|`data.invert-transform`|F|HOP|Invert a saved DataTransform on a container, matrix, forecast (14 types), or IRF (5...|
+|`data.keep-vars`|F|HOP|Return a copy retaining only the specified variable columns|
 |`data.keeprows`|F|HOPC|Subset a data container to specified 1-based row indices or an inclusive start/end...|
+|`data.lag`|F|HOP|Construct one or more calendar- or unit-stepped lag columns on TimeSeriesData or Pa...|
+|`data.lead`|F|HOP|Construct one or more calendar- or unit-stepped lead columns on TimeSeriesData or P...|
 |`data.load`|F|HOP|Load delimited, JSON, or JLD2 data into a typed TimeSeriesData, PanelData, CrossSec...|
-|`data.panel.diff`|F|HOPC|Append a within-entity first-differenced variable column to a PanelData container|
+|`data.outliers`|F|HO|Detect outliers via IQR, MAD, or z-score rules and return an OutlierDiagnostic|
+|`data.pad-horizon`|F|HOP|Append horizon trailing NaN rows with extrapolated calendar dates and extended time...|
+|`data.panel.between`|F|HOPC|Compute entity-level between means as a CrossSectionData container|
+|`data.panel.collapse`|F|HOPC|Collapse a PanelData container by group, time, or cohort using summary statistics|
+|`data.panel.diff`|F|HOPC|Append a within-entity k-period differenced variable column to a PanelData container|
+|`data.panel.event-indicators`|F|HOPC|Append staggered-adoption event-study indicator columns over an inclusive window|
+|`data.panel.event-time`|F|HOPC|Append relative event-time column (time_id - cohort_id) to a cohort-tagged PanelDat...|
+|`data.panel.fod`|F|HOPC|Apply Arellano-Bover (1995) forward orthogonal deviations (FOD) within each panel e...|
 |`data.panel.lag`|F|HOPC|Append a within-entity k-period lagged variable column to a PanelData container|
 |`data.panel.lead`|F|HOPC|Append a within-entity k-period lead variable column to a PanelData container|
+|`data.panel.mundlak`|F|HOPC|Append entity-level Mundlak/Chamberlain within-group means to a PanelData container|
+|`data.panel.slice`|F|HOPC|Extract a single period cross-section (CrossSectionData) from a PanelData container|
 |`data.panel.summary`|F|HOC|Report entity count, balance status, period bounds, and cohort structure of a Panel...|
+|`data.panel.within`|F|HOPC|Apply one-way or two-way fixed-effects within demeaning to a PanelData container|
+|`data.pool-mi`|F|HO|Pool M fitted model handles via Rubin's rules and Barnard-Rubin degrees of freedom|
+|`data.ragged-edge`|F|HO|Inspect leading, interior, and trailing missingness bounds (RaggedEdgeSummary) of a...|
+|`data.ratio`|F|HOP|Compute elementwise ratio scale*(num/den) or scale*log(num/den)|
+|`data.rebase`|F|HOP|Rebase index series to base_value at a base period or window and capture a DataTran...|
+|`data.rename-vars`|F|HOP|Rename variables using a full replacement vector (--names) or old-to-new map (--map...|
+|`data.rolling-corr`|F|HOP|Compute rolling-window correlation between two variables on TimeSeriesData or Panel...|
+|`data.rolling-stats`|F|HOP|Compute rolling-window summary statistics (symbol stat choices only) on TimeSeriesD...|
+|`data.scale`|F|HOP|Scale selected variables reversibly (zscore, demean, minmax, iqr, mad) and capture...|
+|`data.set-labels`|F|HOP|Attach or clear observation labels on a CrossSectionData container|
+|`data.set-weights`|F|HOP|Attach or clear sampling weights on a CrossSectionData container|
 |`data.simulate`|F|OPC|Simulate synthetic datasets across all 36 MacroEconometricModels DGPs using determi...|
+|`data.subset`|F|HOP|Declaratively subset rows, date/period windows, panel entities, and/or variables wi...|
 |`data.transform`|F|HOPC|Apply or invert FRED transformation codes (1..7) on a TimeSeriesData or PanelData c...|
+|`data.transform-tcode`|F|HOP|Apply FRED transformation codes reversibly and capture a DataTransform|
+|`data.trim`|F|HOP|Trim observations outside quantile limits by setting values to NaN or dropping rows|
+|`data.trim-ragged-edge`|F|HOP|Trim leading and trailing missing rows according to all_missing or balanced_core mode|
 |`data.truth`|F|C|Evaluate closed-form analytical population truth oracles across all 8 MacroEconomet...|
+|`data.winsorize`|F|HOP|Winsorize selected variables at lower and upper quantile limits|
 
 ## timeseries
 
-Bit `0x0008` | 54 ops | `frdc schema --pillar timeseries` | [MEMs timeseries](https://api.friedman.jp/MacroEconometricModels.jl/stable/api/timeseries/)
+Bit `0x0008` | 56 ops | `frdc schema --pillar timeseries` | [MEMs timeseries](https://api.friedman.jp/MacroEconometricModels.jl/stable/api/timeseries/)
 
 |Op ID|Cost|Flags|Summary|
 |:---|:---|:---|:---|
@@ -72,6 +122,7 @@ Bit `0x0008` | 54 ops | `frdc schema --pillar timeseries` | [MEMs timeseries](ht
 |`estimate.timeseries.auto-arima`|S|OPC|Automatic ARIMA(p, d, q) order selection and estimation|
 |`estimate.timeseries.auto-sarima`|S|OPC|Automatic seasonal SARIMA order selection and estimation|
 |`estimate.timeseries.bekk`|S|OPC|Estimate a scalar or diagonal BEKK multivariate GARCH covariance model|
+|`estimate.timeseries.bsm`|S|HOPC|Estimate Harvey's (1989) Basic Structural Model (level + slope + seasonal + irregul...|
 |`estimate.timeseries.ccc`|S|OPC|Estimate a Bollerslev Constant Conditional Correlation (CCC) multivariate GARCH model|
 |`estimate.timeseries.cgarch`|S|OPC|Estimate an Engle-Lee permanent-transitory Component GARCH (CGARCH) model|
 |`estimate.timeseries.cointreg`|S|OPC|Estimate a cointegrating regression via FMOLS, CCR, or DOLS|
@@ -94,6 +145,7 @@ Bit `0x0008` | 54 ops | `frdc schema --pillar timeseries` | [MEMs timeseries](ht
 |`estimate.timeseries.pmg`|S|OPC|Estimate a panel ARDL error-correction model via PMG, MG, or DFE (Pesaran-Shin-Smith)|
 |`estimate.timeseries.sarima`|S|OPC|Estimate a seasonal SARIMA(p, d, q)(P, D, Q)_s model|
 |`estimate.timeseries.setar`|S|OPC|Estimate a Self-Exciting Threshold Autoregressive SETAR(p, d) model|
+|`estimate.timeseries.sim-smooth`|S|HC|Draw posterior state (and optional completed observation) paths via Durbin-Koopman...|
 |`estimate.timeseries.star`|S|OPC|Estimate a Smooth Transition Autoregressive STAR (LSTR1/LSTR2/ESTR) model|
 |`estimate.timeseries.statespace`|S|HOPC|Filter and smooth a linear-Gaussian state-space model from a handle or JSON matrix...|
 |`estimate.timeseries.sv`|S|OPC|Estimate a Bayesian Stochastic Volatility (SV) model via Gibbs sampling|
@@ -261,7 +313,7 @@ Bit `0x0020` | 45 ops | `frdc schema --pillar regression` | [MEMs regression](ht
 
 ## teststat
 
-Bit `0x0040` | 109 ops | `frdc schema --pillar teststat` | [MEMs teststat](https://api.friedman.jp/MacroEconometricModels.jl/stable/api/teststat/)
+Bit `0x0040` | 111 ops | `frdc schema --pillar teststat` | [MEMs teststat](https://api.friedman.jp/MacroEconometricModels.jl/stable/api/teststat/)
 
 |Op ID|Cost|Flags|Summary|
 |:---|:---|:---|:---|
@@ -335,6 +387,7 @@ Bit `0x0040` | 109 ops | `frdc schema --pillar teststat` | [MEMs teststat](https
 |`test.local-whittle`|F|OPC|Robinson (1995) semiparametric local Whittle long-memory test|
 |`test.lr`|F|HOC|Likelihood-ratio (LR) test for nested models|
 |`test.mardia`|F|HOC|Mardia multivariate skewness and kurtosis test|
+|`test.mcar`|F|HOC|Run Little's (1988) EM chi-squared test for Missing Completely at Random (MCAR)|
 |`test.mincer-zarnowitz`|F|OC|Mincer-Zarnowitz forecast unbiasedness test|
 |`test.modified-wald`|F|HOC|Modified Wald groupwise heteroskedasticity test|
 |`test.moon-perron`|F|OPC|Moon-Perron (2004) factor-defactored panel unit-root test|
@@ -368,6 +421,7 @@ Bit `0x0040` | 109 ops | `frdc schema --pillar teststat` | [MEMs teststat](https
 |`test.t`|F|OC|Student's one-sample, paired, or two-sample t-test|
 |`test.unit-root-summary`|F|C|Run a combined unit-root test battery and synthesize a stationarity conclusion|
 |`test.variance-ratio`|F|OPC|Lo-MacKinlay / Wright variance-ratio random-walk test|
+|`test.wald-mi`|F|HOC|Run Li-Raghunathan-Rubin (1991) pooled multivariate Wald D1 test on a MIPooledModel|
 |`test.weak-exogeneity`|F|HOC|Johansen LR test of weak exogeneity|
 |`test.weak-instruments`|F|HC|Stock-Yogo weak-instrument F diagnostic|
 |`test.westerlund`|F|OC|Westerlund (2007) ECM panel cointegration test|
@@ -377,7 +431,7 @@ Bit `0x0040` | 109 ops | `frdc schema --pillar teststat` | [MEMs teststat](https
 
 ## structural
 
-Bit `0x0080` | 34 ops | `frdc schema --pillar structural` | [MEMs structural](https://api.friedman.jp/MacroEconometricModels.jl/stable/api/structural/)
+Bit `0x0080` | 38 ops | `frdc schema --pillar structural` | [MEMs structural](https://api.friedman.jp/MacroEconometricModels.jl/stable/api/structural/)
 
 |Op ID|Cost|Flags|Summary|
 |:---|:---|:---|:---|
@@ -396,11 +450,15 @@ Bit `0x0080` | 34 ops | `frdc schema --pillar structural` | [MEMs structural](ht
 |`structural.likelihood`|S|HC|Evaluate structural DSGE log-likelihoods and exact Kalman gradients across linear,...|
 |`structural.observe`|S|OC|Build a declarative ObservationModel from @observe .jl DSL, JSON specification, or...|
 |`structural.occbin`|S|HOPC|Solve piecewise-linear occasionally binding constraint (OccBin) transitions or IRFs|
-|`structural.policy.causal-effects`|S|HOPC|Construct empirical PolicyCausalEffects from VAR/BVAR IRFs, sign-identified sets, o...|
-|`structural.policy.counterfactual-rule`|S|HOPC|Compute Lucas-robust McKay-Wolf rule counterfactuals, counterfactual forecasts, his...|
+|`structural.policy.causal-effects`|S|HOPC|Construct PolicyCausalEffects from 15+ empirical (VAR/BVAR/SVAR/LP/VECM/TVPVAR/SVAR...|
+|`structural.policy.counterfactual-rule`|S|HOPC|Compute McKay-Wolf (:news) or Sims-Zha (:surprise) rule counterfactuals, forecasts,...|
+|`structural.policy.lucas-wedge`|S|HOPC|Decompose a policy-rule counterfactual into Sims-Zha :surprise and McKay-Wolf :news...|
 |`structural.policy.model-average`|S|HOPC|Pool a bank of structural PolicyCausalEffects across models or audit DSGE vs popula...|
-|`structural.policy.news-matrix`|S|HOPC|Assemble a square McKay-Wolf policy news matrix (PolicyCausalEffects) from a struct...|
+|`structural.policy.modesty`|S|HOPC|Run the Leeper-Zha (2003) modesty diagnostic (ModestyDiagnostic) against forecast-e...|
+|`structural.policy.news-matrix`|S|HOPC|Assemble a square McKay-Wolf policy news matrix (PolicyCausalEffects) from DSGE, pe...|
 |`structural.policy.opp`|S|HOPC|Compute Barnichon-Mesters Optimal Policy Perturbations (unconstrained, ZLB-constrai...|
+|`structural.policy.optimal`|S|HOPC|Compute optimal policy paths (MEM.optimal_policy) or implied optimal targeting rule...|
+|`structural.policy.spanning`|S|HOPC|Compare empirical vs square full-model counterfactuals to quantify causal-menu span...|
 |`structural.posterior-summary`|S|HPC|Inspect Bayesian DSGE posterior summaries, MCMC diagnostics, prior-posterior tables...|
 |`structural.predictive`|S|HPC|Run prior predictive simulation, posterior predictive path fans, or Gelman-Meng-Ste...|
 |`structural.preset`|F|OC|Instantiate any of the 48 structural presets and blocks (33 full models + 15 compos...|

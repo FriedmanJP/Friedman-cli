@@ -1,0 +1,3568 @@
+# Declarative search catalog for Friedman-cli v2.1.0 (461 operations).
+# Consumed at build time by tools/catalog_harvest.jl and tools/gen_search_db.jl.
+# Verified at test time by assert_refs_catalog_parity(op_id, obj).
+
+[concepts."control/discovery"]
+title = "Discovery & Schema"
+phrases = ["discover ops", "search schema", "json schema", "list operations", "api schema", "help"]
+summary = "Progressive schema discovery, command inspection, and offline Agent Skill installation."
+ops = ["schema", "skill.install", "skill.print"]
+
+[concepts."control/dag"]
+title = "DAG Pipelines"
+phrases = ["dag pipeline", "multi step pipeline", "workflow json", "pipeline runner", "execute dag"]
+summary = "Declarative multi-step JSON DAG execution with zero-copy object arena."
+ops = ["run"]
+
+[concepts."control/sweep"]
+title = "Parameter Sweeps"
+phrases = ["parameter sweep", "grid search", "halton sweep", "sobol sweep", "multi point sweep"]
+summary = "Native multi-point parameter sweeps with compiled IR caching."
+ops = ["sweep"]
+
+[concepts."control/jobs"]
+title = "Async Jobs & Overwatch"
+phrases = ["async job", "background job", "job queue", "wait for job", "cancel job", "overwatch"]
+summary = "Detached async job submission, status polling, cancellation, and waiting."
+ops = ["job.submit", "job.result", "job.status", "job.cancel", "job.wait", "job.list"]
+
+[concepts."control/daemon"]
+title = "Daemon, Cache & MCP"
+phrases = ["mcp server", "resident daemon", "handle cache", "start daemon", "daemon status", "lru cache"]
+summary = "Resident Overwatch/daemon lifecycle, handle cache management, and MCP stdio server."
+ops = ["serve", "daemon.start", "daemon.status", "daemon.stop", "daemon.restart", "cache.stats", "cache.clear"]
+
+[concepts."core/handles"]
+title = "Handle Inspection & Reproducibility"
+phrases = ["inspect handle", "jld2 keys", "bundle keys", "reproduce model", "export script", "compare models", "provenance manifest"]
+summary = "O(1) JLD2 v2 handle inspection, bundle key listing, comparison, manifests, and reproducibility."
+ops = ["handle.info", "handle.keys", "handle.show", "handle.compare", "handle.reproduce", "handle.export-script", "handle.manifest", "handle.diff-manifests"]
+
+[concepts."math/covariance"]
+title = "HAC, Robust & Spatial Covariance"
+phrases = ["hac covariance", "newey west", "long run variance", "conley spatial", "spatial hac", "spatial standard errors", "wild cluster bootstrap", "robust vcov", "driscoll kraay"]
+summary = "Kernel HAC/LRV covariance, HC0-HC3, clustered, Conley spatial SEs, and wild cluster bootstrap."
+ops = ["math.vcov", "math.conley-se", "math.lrvar", "math.wild-cluster", "math.lrcov"]
+
+[concepts."math/utilities"]
+title = "Numerical & Weight Utilities"
+phrases = ["safe cholesky", "robust inverse", "midas weights", "news impact curve", "moore penrose", "condition number"]
+summary = "Condition-guarded matrix inversion, jittered Cholesky, MIDAS weights, and news impact curves."
+ops = ["math.midas-weights", "math.news-impact", "math.robust-inv", "math.safe-cholesky"]
+
+[concepts."data/io"]
+title = "Data Loading & Examples"
+phrases = ["load data", "import csv", "example dataset", "bundled dataset", "export csv", "write csv", "simulate data", "dgp", "truth oracle"]
+summary = "Load/export datasets, access 23 bundled benchmarks, simulate 36 DGPs, and evaluate 8 truth oracles."
+ops = ["data.load", "data.example", "data.export", "data.simulate", "data.truth"]
+
+[concepts."data/wrangling"]
+title = "Cleaning & Wrangling"
+phrases = ["subset rows", "filter rows", "drop missing", "dropna", "rename columns", "dummy variables", "one hot encode", "interactions", "polynomial features", "quantile bins", "observation labels", "observation weights", "describe data", "summary statistics"]
+summary = "Row/column selection, missing-row dropping, metadata labels/weights, dummies, interactions, and summaries."
+ops = ["data.describe", "data.diagnose", "data.drop-missing", "data.subset", "data.dropna", "data.fix", "data.drop-vars", "data.encode-dummies", "data.keep-vars", "data.rename-vars", "data.add-interactions", "data.keeprows", "data.add-polynomials", "data.bin-quantiles", "data.set-weights", "data.set-labels"]
+
+[concepts."data/panel-ops"]
+title = "Panel Data Transformations"
+phrases = ["panel balance", "panel collapse", "within transform", "between transform", "forward orthogonal deviations", "mundlak means", "event time", "event indicators", "panel lag", "panel lead", "panel diff", "panel slice", "panel summary", "arellano bover", "correlated random effects", "within demean", "entity means", "event study indicators"]
+summary = "Panel balancing, collapsing, within/between/FOD transforms, Mundlak means, and event-study indicators."
+ops = ["data.balance", "data.panel.collapse", "data.panel.summary", "data.panel.within", "data.panel.between", "data.panel.event-indicators", "data.panel.event-time", "data.panel.diff", "data.panel.fod", "data.panel.lag", "data.panel.mundlak", "data.panel.slice", "data.panel.lead"]
+
+[concepts."data/outliers"]
+title = "Outlier Detection & Winsorizing"
+phrases = ["detect outliers", "clean outliers", "winsorize", "trim outliers", "extreme values", "mad outliers", "iqr outliers", "outlier detection", "outlier cleaning", "replace outliers", "quantile capping", "trim extreme values"]
+summary = "Outlier flagging, replacement, winsorization, and trimming across data containers."
+ops = ["data.outliers", "data.winsorize", "data.clean-outliers", "data.trim"]
+
+[concepts."data/missing"]
+title = "Missing Data & Multiple Imputation"
+phrases = ["missing data", "missing pattern", "diagnose missing", "multiple imputation", "mice", "pmm", "rubin rules", "pool mi", "impute missing", "mcar", "little mcar", "missing completely at random", "chained equations", "matrix completion", "mc nnm", "wald mi", "d1 test", "barnard rubin", "single imputation"]
+summary = "Missingness diagnostics, single and multiple imputation (MICE/PMM/EM), Rubin pooling, and MCAR/Wald-MI tests."
+ops = ["data.impute-multiple", "data.diagnose-missing", "data.pool-mi", "data.impute", "test.mcar", "test.wald-mi"]
+
+[concepts."data/transforms"]
+title = "Scaling, Growth & Rolling Ops"
+phrases = ["fred tcode", "transform tcode", "standardize", "z score", "demean", "detrend", "rebase index", "growth rate", "percent change", "rolling mean", "rolling stats", "rolling correlation", "cumulate", "ratio", "invert transform", "compose transforms", "log difference", "first difference", "yoy growth", "annualized growth", "rolling volatility", "cumulative sum", "inverse transform", "back to levels", "polynomial detrend"]
+summary = "FRED-MD/QD tcodes, scaling, detrending, rebasing, lags/leads/diffs, growth rates, and rolling statistics."
+ops = ["data.growth", "data.rolling-stats", "data.transform-tcode", "data.scale", "data.transform", "data.diff", "data.apply-transform", "data.demean", "data.detrend", "data.invert-transform", "data.lag", "data.rebase", "data.rolling-corr", "data.cumulate", "data.lead", "data.compose-transforms", "data.ratio"]
+
+[concepts."data/frequency"]
+title = "Frequency Alignment & Ragged Edge"
+phrases = ["aggregate frequency", "disaggregate frequency", "denton cholette", "chow lin", "align data", "ragged edge", "mixed frequency align", "balanced panel extract", "pad horizon", "temporal disaggregation", "temporal aggregation", "litterman disaggregation", "fernandez disaggregation", "quarterly to monthly", "monthly to quarterly", "longest balanced subperiod", "ragged edge trim"]
+summary = "Temporal aggregation/disaggregation, multi-series calendar alignment, and ragged-edge management."
+ops = ["data.aggregate-freq", "data.disaggregate-freq", "data.align", "data.ragged-edge", "data.extract-balanced", "data.trim-ragged-edge", "data.pad-horizon"]
+
+[concepts."regression/linear"]
+title = "Linear Regression & OLS"
+phrases = ["linear regression", "ordinary least squares", "weighted least squares", "ols regression", "wls regression", "gls regression", "run regression", "estimate regression", "spatial hac"]
+summary = "OLS/WLS linear regression with classical, HC0-HC3, clustered, and Conley spatial standard errors."
+ops = ["estimate.regression.reg"]
+
+[concepts."regression/iv-systems"]
+title = "IV, 2SLS, 3SLS, SUR & GMM"
+phrases = ["instrumental variables", "two stage least squares", "three stage least squares", "seemingly unrelated regressions", "weak instruments", "endogeneity", "generalized method of moments", "simulated method of moments", "k class", "liml", "fuller"]
+summary = "2SLS/LIML/Fuller IV, 3SLS, SUR, GMM, SMM, and moment-selection estimators."
+ops = ["estimate.regression.iv", "estimate.regression.gmm", "estimate.regression.3sls", "estimate.regression.sur", "estimate.regression.smm", "select.gmm-mmsc", "select.gmm-moments", "estimate.regression.lanne-luoto-gmm"]
+
+[concepts."regression/panel"]
+title = "Panel Regression & Dynamic Panel"
+phrases = ["panel regression", "fixed effects", "random effects", "first difference panel", "between estimator", "correlated random effects", "mundlak", "arellano bond", "blundell bond", "system gmm", "difference gmm", "hausman taylor", "dynamic panel"]
+summary = "Linear and binary panel FE/RE/FD/CRE/Arellano-Bond/Blundell-Bond and panel IV estimators."
+ops = ["estimate.regression.panel-reg", "estimate.regression.panel-iv", "estimate.regression.panel-logit", "estimate.regression.panel-probit"]
+
+[concepts."regression/did-causal"]
+title = "Difference-in-Differences & Causal"
+phrases = ["difference in differences", "diff in diff", "staggered treatment", "staggered did", "callaway santanna", "sun abraham", "goodman bacon", "honest did", "event study", "parallel trends", "regression discontinuity", "propensity score", "negative weights"]
+summary = "Staggered DiD, event-study LP, LP-DiD, Bacon/HonestDiD diagnostics, RDD, and propensity scores."
+ops = ["estimate.regression.did", "estimate.regression.rdd", "estimate.regression.did-event-study", "estimate.regression.did-lp", "regression.honest-did", "estimate.regression.propensity-score", "regression.bacon"]
+
+[concepts."regression/discrete-count"]
+title = "Discrete Choice & Count Models"
+phrases = ["logistic regression", "binary logit", "binary probit", "ordered logit", "ordered probit", "multinomial logit", "poisson regression", "negative binomial", "marginal effects", "odds ratio", "incidence rate ratio", "rationally inattentive logit"]
+summary = "Binary, ordered, multinomial, count, and rationally inattentive discrete-choice models plus AME/OR/IRR."
+ops = ["estimate.regression.logit", "estimate.regression.probit", "regression.marginal-effects", "estimate.regression.poisson", "regression.odds-ratio", "estimate.regression.mlogit", "estimate.regression.negbin", "estimate.regression.ologit", "estimate.regression.oprobit", "regression.irr", "estimate.regression.ri-logit"]
+
+[concepts."regression/censored-robust"]
+title = "Censored, Quantile & Robust Regression"
+phrases = ["quantile regression", "median regression", "tobit", "censored regression", "truncated regression", "heckman selection", "sample selection", "robust regression", "huber", "tukey bisquare"]
+summary = "Quantile, Tobit, truncated normal, Heckman selection, and Huber/Tukey M/MM robust regressions."
+ops = ["estimate.regression.qreg", "estimate.regression.heckman", "estimate.regression.tobit", "estimate.regression.robust", "estimate.regression.truncreg"]
+
+[concepts."regression/penalized-select"]
+title = "Penalized Regression & Selection"
+phrases = ["lasso", "ridge regression", "elastic net", "regularized regression", "variable selection", "stepwise selection", "best subset", "gets", "autometrics"]
+summary = "L1/L2/elastic-net penalized regression and stepwise/best-subset/GETS variable selection."
+ops = ["estimate.regression.lasso", "estimate.regression.ridge", "estimate.regression.elastic-net", "select.variables"]
+
+[concepts."regression/nonparametric"]
+title = "Nonparametric & Kernel Methods"
+phrases = ["kernel density", "kde", "kernel regression", "nadaraya watson", "local linear", "lowess", "loess", "nonparametric smoothing"]
+summary = "Kernel density estimation, Nadaraya-Watson/local-polynomial regression, and LOWESS smoothing."
+ops = ["estimate.regression.kde", "estimate.regression.kernel-reg", "estimate.regression.lowess"]
+
+[concepts."regression/diagnostics"]
+title = "Regression Diagnostics"
+phrases = ["vif", "multicollinearity", "influence stats", "cooks distance", "leverage", "dffits", "ramsey reset", "functional form"]
+summary = "Multicollinearity (VIF), influence/leverage diagnostics, and regression specification checks."
+ops = ["regression.vif", "regression.influence"]
+
+[concepts."multivariate/var"]
+title = "VAR, BVAR, TVP-VAR & MF-VAR"
+phrases = ["vector autoregression", "bayesian var", "minnesota prior", "litterman prior", "time varying parameter var", "mixed frequency var", "primiceri", "panel var", "quantile var", "lag order", "select optimal lag length", "optimal lag length", "lag length for var"]
+summary = "Reduced-form VAR, Bayesian VAR, TVP-VAR, MF-VAR, Panel VAR, Quantile VAR, and lag selection."
+ops = ["estimate.multivariate.var", "select.lag-order", "estimate.multivariate.bvar", "estimate.multivariate.pvar", "estimate.multivariate.mfvar", "estimate.multivariate.tvpvar", "estimate.multivariate.qvar", "select.pvar-lags", "estimate.multivariate.pvar-feols", "estimate.multivariate.svarma"]
+
+[concepts."multivariate/vecm"]
+title = "VECM & Cointegration Modeling"
+phrases = ["vector error correction", "vecm", "error correction model", "cointegrating rank", "select vecm rank", "svec", "permanent transitory"]
+summary = "Johansen/Engle-Granger VECM estimation, rank selection, and structural VEC identification."
+ops = ["estimate.multivariate.vecm", "select.vecm-rank", "identify.svec"]
+
+[concepts."multivariate/svar-id"]
+title = "SVAR & Shock Identification"
+phrases = ["structural var", "svar identification", "cholesky", "blanchard quah", "long run restrictions", "sign restrictions", "zero sign restrictions", "arias", "narrative restrictions", "antolin diaz", "proxy svar", "external instrument", "max share", "uhlig", "robust bayes", "fastica", "independent component analysis", "nongaussian svar", "markov switching svar", "garch svar", "heteroskedastic svar", "rigobon"]
+summary = "A/B/AB SVAR and 28 structural identification methods across recursive, sign, narrative, proxy, ICA, ML, and heteroskedastic schemes."
+ops = ["estimate.multivariate.svar", "identify.cholesky", "identify.proxy", "identify.sign", "identify.arias", "identify.long-run", "identify.narrative", "identify.arias-bayesian", "identify.fastica", "identify.max-share", "identify.uhlig", "identify.nongaussian-ml", "identify.robust-bayes", "identify.external-volatility", "identify.garch", "identify.markov-switching", "estimate.multivariate.lms-svar", "estimate.multivariate.sv-svar", "identify.dcov", "identify.hsic", "identify.jade", "identify.lewis-tvv", "identify.smooth-transition", "identify.sobi", "identify.student-t", "identify.cvm", "identify.gmm-moments", "identify.mixture-normal", "identify.pml", "identify.skew-normal"]
+
+[concepts."multivariate/lp"]
+title = "Local Projections"
+phrases = ["local projections", "jorda", "lp iv", "smooth local projections", "state dependent lp", "doubly robust lp", "propensity lp", "structural lp", "impulse response by lp"]
+summary = "Jordà local projections including Cholesky, IV, GMM, smooth B-spline, state-dependent, and doubly-robust variants."
+ops = ["estimate.multivariate.lp", "estimate.multivariate.lp-iv", "estimate.multivariate.lp-cholesky", "estimate.multivariate.smooth-lp", "estimate.multivariate.state-lp", "estimate.multivariate.doubly-robust-lp", "estimate.multivariate.structural-lp", "estimate.multivariate.lp-gmm", "estimate.multivariate.lp-multi", "estimate.multivariate.propensity-lp"]
+
+[concepts."multivariate/factors"]
+title = "Factor Models, GDFM & FAVAR"
+phrases = ["principal components", "pca", "static factor model", "dynamic factor model", "dfm", "favar", "factor augmented var", "gdfm", "generalized dynamic factor", "fhlz", "quantile factor", "qfm", "qfavar", "number of factors", "bai ng", "ahn horenstein", "hallin liska"]
+summary = "Static PCA, dynamic factor, FAVAR, GDFM/FHLZ/I(1)/TV-GDFM, quantile factor models, and factor-count selection."
+ops = ["estimate.multivariate.dynamic-factors", "estimate.multivariate.factors", "estimate.multivariate.favar", "select.factors", "estimate.multivariate.gdfm", "select.dynamic-factors", "estimate.multivariate.qfm", "estimate.multivariate.structural-dfm", "select.gdfm-factors", "estimate.multivariate.gdfm-fhlz", "estimate.multivariate.qfavar", "estimate.multivariate.gdfm-i1", "estimate.multivariate.panel-qfm", "select.qfm-factors", "estimate.multivariate.tv-gdfm"]
+
+[concepts."multivariate/nowcast"]
+title = "Nowcasting & Real-Time Revisions"
+phrases = ["nowcasting", "nowcast model", "bridge equation", "nowcast news", "vintage revision", "banbura modugno", "ragged edge nowcast"]
+summary = "Mixed-frequency DFM, BVAR, and bridge-equation nowcasting plus release-news revision decompositions."
+ops = ["nowcast.run", "estimate.multivariate.nowcast-dfm", "estimate.multivariate.nowcast-bvar", "nowcast.news", "estimate.multivariate.nowcast-bridge"]
+
+[concepts."multivariate/post-est"]
+title = "IRF, FEVD, HD, Predict & Residuals"
+phrases = ["impulse response", "impulse response function", "variance decomposition", "fevd", "historical decomposition", "fitted values", "model residuals", "in sample prediction"]
+summary = "Post-estimation impulse responses, FEVDs, historical decompositions, predictions, and residual extraction."
+ops = ["fevd", "hd", "irf", "predict", "residuals"]
+
+[concepts."multivariate/forecast"]
+title = "Forecasting, Combination & GaR"
+phrases = ["forecast", "out of sample forecast", "conditional forecast", "waggoner zha", "forecast combination", "bates granger", "granger ramanathan", "growth at risk", "forecast evaluation", "rmse mae"]
+summary = "Unconditional, Waggoner-Zha conditional, Growth-at-Risk, combined, and evaluated multi-step forecasts."
+ops = ["forecast.run", "forecast.combine", "forecast.conditional", "forecast.evaluate", "forecast.gar"]
+
+[concepts."timeseries/arima"]
+title = "ARIMA, ARDL, MIDAS & Long Memory"
+phrases = ["arima", "arma", "sarima", "auto arima", "box jenkins", "autoregressive", "moving average", "ardl", "nardl", "cointegrating regression", "fmols", "dols", "ccr", "midas", "arfima", "fractional integration", "panel cointreg", "pmg", "mean group", "pooled mean group"]
+summary = "Univariate AR/MA/ARMA/ARIMA/SARIMA, ARFIMA, ARDL/NARDL, MIDAS, FMOLS/CCR/DOLS, and panel ARDL/PMG."
+ops = ["estimate.timeseries.arima", "estimate.timeseries.ardl", "estimate.timeseries.auto-arima", "estimate.timeseries.arma", "estimate.timeseries.midas", "estimate.timeseries.sarima", "select.arima-order", "estimate.timeseries.ar", "estimate.timeseries.auto-sarima", "estimate.timeseries.cointreg", "estimate.timeseries.ma", "estimate.timeseries.nardl", "estimate.timeseries.pmg", "estimate.timeseries.arfima", "estimate.timeseries.panel-cointreg"]
+
+[concepts."timeseries/statespace"]
+title = "State-Space, Kalman & TVP"
+phrases = ["kalman filter", "state space", "kalman smoother", "simulation smoother", "durbin koopman", "local level", "local linear trend", "basic structural model", "bsm", "tvp regression", "unobserved components", "harvey bsm", "structural time series", "simulation smoothing", "posterior state draws"]
+summary = "Linear-Gaussian state-space MLE, local level/trend, Harvey BSM, TVP regression, and Durbin-Koopman simulation smoothing."
+ops = ["estimate.timeseries.statespace", "estimate.timeseries.bsm", "estimate.timeseries.local-level", "estimate.timeseries.local-linear-trend", "estimate.timeseries.sim-smooth", "estimate.timeseries.tvp-reg"]
+
+[concepts."timeseries/volatility"]
+title = "Volatility, GARCH & Stochastic Vol"
+phrases = ["garch", "arch", "egarch", "gjr garch", "igarch", "aparch", "figarch", "fiegarch", "cgarch", "dcc", "ccc", "bekk", "garch midas", "stochastic volatility", "conditional heteroskedasticity", "multivariate garch"]
+summary = "Univariate, asymmetric, long-memory, mixed-frequency, and multivariate GARCH plus Bayesian stochastic volatility."
+ops = ["estimate.timeseries.garch", "estimate.timeseries.sv", "estimate.timeseries.arch", "estimate.timeseries.dcc", "estimate.timeseries.egarch", "estimate.timeseries.gjr-garch", "estimate.timeseries.aparch", "estimate.timeseries.bekk", "estimate.timeseries.ccc", "estimate.timeseries.figarch", "estimate.timeseries.garch-midas", "estimate.timeseries.igarch", "estimate.timeseries.cgarch", "estimate.timeseries.fiegarch"]
+
+[concepts."timeseries/nonlinear"]
+title = "Regime-Switching & Nonlinear TS"
+phrases = ["markov switching", "regime switching", "ms ar", "setar", "threshold autoregression", "star model", "lstr", "estr", "threshold regression", "hansen threshold"]
+summary = "Hamilton Markov-switching, SETAR, STAR (LSTR/ESTR), and Hansen threshold time-series models."
+ops = ["estimate.timeseries.ms", "estimate.timeseries.ms-ar", "estimate.timeseries.setar", "estimate.timeseries.star", "estimate.timeseries.threshold"]
+
+[concepts."timeseries/filters"]
+title = "Trend-Cycle Filters & Seasonal Adj"
+phrases = ["output gap", "trend cycle", "hp filter", "hodrick prescott", "hamilton filter", "boosted hp", "baxter king", "bandpass filter", "christiano fitzgerald", "beveridge nelson", "seasonal adjustment", "x13", "x11", "seats", "detrend series"]
+summary = "HP, boosted HP, Hamilton, Beveridge-Nelson, Baxter-King, FFT bandpass, and X-13ARIMA-SEATS seasonal adjustment."
+ops = ["filter.hp", "filter.x13", "filter.hamilton", "filter.baxter-king", "filter.boosted-hp", "filter.bandpass", "filter.beveridge-nelson"]
+
+[concepts."timeseries/spectral"]
+title = "Spectral, ACF/PACF & Coherence"
+phrases = ["spectral density", "power spectrum", "periodogram", "coherence", "cross spectrum", "band power", "transfer function", "autocorrelation function", "partial autocorrelation", "cross correlation"]
+summary = "ACF/PACF/CCF, Welch spectral density, periodogram, cross-spectrum, coherence, band power, and filter transfer functions."
+ops = ["spectral.density", "spectral.acf", "spectral.pacf", "spectral.periodogram", "spectral.ccf", "spectral.coherence", "spectral.cross", "spectral.transfer", "spectral.band-power"]
+
+[concepts."teststat/unitroot"]
+title = "Unit-Root & Stationarity Tests"
+phrases = ["unit root", "stationarity test", "dickey fuller", "adf test", "phillips perron", "kpss", "dfgls", "ng perron", "ers", "zivot andrews", "fourier adf", "fourier kpss", "hegy", "seasonal unit root", "lm unit root", "lee strazicich", "bubble test", "sadf", "gsadf", "variance ratio", "random walk"]
+summary = "Univariate unit-root, stationarity, break-robust, seasonal, long-memory, variance-ratio, and rational-bubble tests."
+ops = ["test.adf", "test.kpss", "test.pp", "test.unit-root-summary", "test.za", "test.dfgls", "test.gsadf", "test.variance-ratio", "test.ers", "test.lm-unitroot", "test.ng-perron", "test.sadf", "test.stationarity-summary", "test.adf-2break", "test.gph", "test.hegy", "test.fourier-adf", "test.fourier-kpss", "test.local-whittle"]
+
+[concepts."teststat/cointegration"]
+title = "Cointegration & VECM Tests"
+phrases = ["cointegration test", "johansen test", "engle granger", "phillips ouliaris", "ardl bounds test", "gregory hansen", "hansen instability", "park added", "weak exogeneity", "alpha restriction", "beta restriction"]
+summary = "Johansen, Engle-Granger, Phillips-Ouliaris, ARDL bounds, Gregory-Hansen, instability, and VECM restriction tests."
+ops = ["test.johansen", "test.engle-granger", "test.bounds", "test.gregory-hansen", "test.phillips-ouliaris", "test.hansen-instability", "test.park-added", "test.weak-exogeneity", "test.alpha-restriction", "test.beta-restriction"]
+
+[concepts."teststat/breaks"]
+title = "Structural Break & Linearity Tests"
+phrases = ["structural break", "changepoint", "bai perron", "quandt andrews", "sup wald", "chow test", "cusum", "cusumsq", "parameter stability", "nyblom", "factor break", "star linearity", "hansen linearity", "symmetry test"]
+summary = "Bai-Perron, Andrews, Chow, CUSUM/CUSUMSQ, Nyblom, factor-break, and threshold/STAR linearity tests."
+ops = ["test.bai-perron", "test.andrews", "test.chow", "test.cusum", "test.cusumsq", "test.hansen-linearity", "test.nyblom", "test.factor-break", "test.star-linearity", "test.symmetry"]
+
+[concepts."teststat/panel"]
+title = "Panel Unit-Root & Cointegration"
+phrases = ["panel unit root", "panel cointegration", "im pesaran shin", "pesaran cips", "levin lin chu", "breitung", "hadri", "panic", "moon perron", "pedroni", "kao", "westerlund", "fisher johansen", "pesaran cd", "cross sectional dependence", "dumitrescu hurlin", "wooldridge panel ar", "arellano bond ar", "modified wald", "fixed effects f test", "breusch pagan lm"]
+summary = "First- and second-generation panel unit-root, cointegration, CSD, causality, and specification tests."
+ops = ["test.ips", "test.pesaran-cips", "test.llc", "test.panel-unit-root-summary", "test.pedroni", "test.pesaran-cd", "test.westerlund", "test.arellano-bond-ar", "test.dh-causality", "test.hadri", "test.kao", "test.panic", "test.wooldridge-ar", "test.breitung", "test.breusch-pagan-lm", "test.fisher-johansen", "test.fisher-panel", "test.fixed-effects", "test.modified-wald", "test.moon-perron"]
+
+[concepts."teststat/diagnostics"]
+title = "Serial Corr, Heterosk & Normality"
+phrases = ["serial correlation", "autocorrelation test", "breusch godfrey", "ljung box", "box pierce", "durbin watson", "heteroskedasticity", "heteroscedasticity", "white test", "breusch pagan", "glejser", "harvey test", "arch lm", "sign bias", "normality test", "jarque bera", "doornik hansen", "mardia", "henze zirkler", "bds test", "bartlett white noise", "overdispersion"]
+summary = "Residual serial-correlation, heteroskedasticity, asymmetry, normality, independence, and count dispersion tests."
+ops = ["test.breusch-godfrey", "test.white", "test.breusch-pagan", "test.jarque-bera", "test.ljung-box", "test.arch-lm", "test.durbin-watson", "test.normality-summary", "test.reset", "test.doornik-hansen", "test.bds", "test.box-pierce", "test.glejser", "test.harvey", "test.ljung-box-squared", "test.mardia", "test.dispersion", "test.henze-zirkler", "test.sign-bias", "test.bartlett-white-noise"]
+
+[concepts."teststat/spec-forecast"]
+title = "Causality, Forecast & Model Tests"
+phrases = ["granger causality", "diebold mariano", "clark west", "mincer zarnowitz", "forecast encompassing", "hausman test", "hausman iia", "brant test", "hansen j", "sargan test", "overidentification", "anderson rubin", "weak instruments", "likelihood ratio", "lagrange multiplier", "t test", "anova", "correlation test", "equality test", "fundamentalness", "sufficient information", "shock gaussianity", "shock independence", "non gaussian svar test", "qfm spanning", "loading constancy"]
+summary = "Granger causality, forecast accuracy, Hausman/IV/GMM/SVAR hypothesis tests, ANOVA, and classical distribution tests."
+ops = ["test.diebold-mariano", "test.granger", "test.hansen-j", "test.hausman", "test.lr", "test.sargan", "test.weak-instruments", "test.anderson-rubin", "test.clark-west", "test.lm", "test.t", "test.anova", "test.cor", "test.granger-all", "test.mincer-zarnowitz", "test.overidentification", "test.pretrend", "test.encompassing", "test.hausman-iia", "test.negative-weights", "test.brant", "test.equality", "test.fundamentalness", "test.sufficient-information", "test.gaussian-vs-nongaussian", "test.shock-gaussianity", "test.shock-independence", "test.svar-hypothesis", "test.qfm-loading-constancy", "test.qfm-spanning"]
+
+[concepts."structural/models"]
+title = "Structural Presets, DSL & Compile"
+phrases = ["structural preset", "dsge preset", "smets wouters", "aiyagari", "hank", "krusell smith", "huggett", "rbc", "new keynesian", "bansal yaron", "mankiw reis", "woodford", "blanchard olg", "lifecycle olg", "dmp shimer", "sam blocks", "build economy", "dsl model", "compile economy", "update params", "observation model", "priors"]
+summary = "48 structural presets and blocks (33 models, 15 blocks), zero-eval @model/@agent/@information DSL, priors, and compilation."
+ops = ["structural.preset", "structural.build", "structural.compile", "structural.observe", "structural.priors", "structural.information", "structural.update-params"]
+
+[concepts."structural/solve"]
+title = "DSGE/HA Solvers & Transitions"
+phrases = ["solve dsge", "perturbation", "projection", "occbin", "zero lower bound", "steady state", "stochastic steady state", "determinacy", "blanchard kahn", "ssj jacobian", "sequence space jacobian", "transition path", "perfect foresight", "mit shock", "sticky information", "rational inattention"]
+summary = "Deterministic/stochastic steady states, 16 DSGE/HA/HJB/SSJ/RI solvers, OccBin, determinacy, and transitions."
+ops = ["structural.solve", "structural.occbin", "structural.steady-state", "structural.determinacy", "structural.transition", "structural.ssj-jacobian", "structural.stochastic-steady-state", "structural.sticky-truncate"]
+
+[concepts."structural/estimate"]
+title = "Structural Estimation & Inference"
+phrases = ["bayesian dsge", "dsge estimation", "smc2", "hmc", "nuts", "rwmh", "dsge var", "structural likelihood", "kalman smoother dsge", "posterior summary", "posterior predictive", "identification diagnostics", "iskrev", "abcd", "autocovariance dsge", "simulate dsge"]
+summary = "Bayesian/frequentist structural estimation, likelihoods, Kalman smoothers, identification, ABCD, and predictive checks."
+ops = ["structural.estimate", "structural.likelihood", "structural.simulate", "structural.smoother", "structural.identification", "structural.posterior-summary", "structural.abcd", "structural.predictive", "structural.autocovariance"]
+
+[concepts."structural/ha-finance"]
+title = "HA Diagnostics, Sovereign & Pricing"
+phrases = ["sovereign default", "debt laffer", "default event study", "bond spread moments", "asset pricing moments", "hansen jaga", "inequality irf", "hand to mouth", "winberry", "euler residual", "ha diagnostics"]
+summary = "Heterogeneous-agent inequality/grid diagnostics, Epstein-Zin asset pricing, and sovereign default moments."
+ops = ["structural.sovereign-moments", "structural.ha-diagnostics", "structural.asset-pricing", "structural.debt-laffer", "structural.default-event-study"]
+
+[concepts."structural/policy"]
+title = "Policy Counterfactuals & OPP"
+phrases = ["optimal policy", "optimal rule", "optimal policy projections", "barnichon mesters", "mckay wolf", "counterfactual rule", "lucas wedge", "modesty test", "leeper zha", "spanning diagnostic", "policy news matrix", "causal effects", "model average policy", "zero lower bound", "targeting rule", "optimal targeting rule", "constrained opp", "zlb floor", "anticipation wedge", "news vs surprise", "sims zha", "cognitive discounting", "behavioral counterfactual", "policy loss", "causal menu"]
+summary = "McKay-Wolf rule counterfactuals, Barnichon-Mesters OPP, optimal policy/rules, modesty, Lucas-wedge, and spanning diagnostics."
+ops = ["structural.policy.optimal", "structural.policy.counterfactual-rule", "structural.policy.opp", "structural.policy.causal-effects", "structural.policy.lucas-wedge", "structural.policy.modesty", "structural.policy.news-matrix", "structural.policy.spanning", "structural.policy.model-average"]
+
+[concepts."io/networks"]
+title = "Input-Output & Production Networks"
+phrases = ["input output", "leontief inverse", "leontief model", "ghosh model", "technical coefficients", "io multipliers", "ras balancing", "linkages", "key sectors", "structural decomposition", "hypothetical extraction", "price model", "environmental footprint", "export decomposition", "vertical specialization", "baqaee farhi", "domar weights", "hulten theorem", "misallocation", "production network"]
+summary = "Leontief/Ghosh models, multipliers, RAS, linkages, SDA, footprints, KWW/VS trade, and Baqaee-Farhi networks."
+ops = ["io.leontief", "io.multipliers", "io.ghosh", "io.linkages", "io.balance", "io.bf.hulten", "io.build", "io.footprint", "io.key-sectors", "io.sda", "io.bf.domar", "io.bf.equilibrium", "io.export-decomp", "io.hypothetical-extraction", "io.impact", "io.price-model", "io.vertical-spec", "io.aggregate", "io.bf.misallocation", "io.bf.network", "io.bf.wedge-decomp", "io.direct-coefficients", "io.network-stats", "io.bf.shock"]
+
+[concepts."reporting/tables"]
+title = "Publication Tables & Citations"
+phrases = ["export latex", "latex table", "latex publication", "publication regression table", "html report", "text report", "model summary", "format table", "bibliography", "bibtex", "citations", "references"]
+summary = "Polymorphic text, LaTeX, and HTML reports plus AEA/BibTeX/LaTeX/HTML bibliographic citations."
+ops = ["report", "report.refs"]
+
+[concepts."plotting/figures"]
+title = "Headless Plotting & Figures"
+phrases = ["plot figure", "export svg", "export png", "export pdf", "interactive html plot", "describe plot", "batch plot", "visualization", "chart"]
+summary = "Headless SVG, PNG, PDF, and interactive HTML econometric visualization."
+ops = ["plot"]
+
+[ops."cache.clear"]
+concept = "control/daemon"
+authority = 0.6
+
+aliases = ["cache clear", "clear cache"]
+[ops."cache.stats"]
+concept = "control/daemon"
+authority = 0.65
+
+aliases = ["cache stats", "lru cache stats"]
+[ops."daemon.restart"]
+concept = "control/daemon"
+authority = 0.75
+
+aliases = ["restart daemon"]
+[ops."daemon.start"]
+concept = "control/daemon"
+authority = 0.9
+
+aliases = ["start daemon", "overwatch start"]
+[ops."daemon.status"]
+concept = "control/daemon"
+authority = 0.85
+
+aliases = ["daemon status", "overwatch status"]
+[ops."daemon.stop"]
+concept = "control/daemon"
+authority = 0.8
+
+aliases = ["stop daemon", "overwatch stop"]
+[ops."data.add-interactions"]
+concept = "data/wrangling"
+authority = 0.7
+
+aliases = ["interaction terms", "add interactions", "pairwise interactions", "cross products"]
+[ops."data.add-polynomials"]
+concept = "data/wrangling"
+authority = 0.65
+
+aliases = ["polynomial features", "polynomial terms", "orthogonal polynomials", "add polynomials"]
+[ops."data.aggregate-freq"]
+concept = "data/frequency"
+authority = 0.9
+virtual_ids = ["data.aggregate"]
+
+aliases = ["aggregate frequency", "temporal aggregation", "downsample", "monthly to quarterly", "quarterly to annual", "low frequency aggregation"]
+[ops."data.align"]
+concept = "data/frequency"
+authority = 0.85
+
+aliases = ["align data", "align series", "merge time series", "calendar join", "mixed frequency align"]
+[ops."data.apply-transform"]
+concept = "data/transforms"
+authority = 0.75
+
+aliases = ["apply transform", "forward transform", "reuse transform"]
+[ops."data.balance"]
+concept = "data/panel-ops"
+authority = 0.9
+virtual_ids = ["data.panel.balance"]
+ref_keys = ["banbura_modugno2014"]
+
+aliases = ["balance panel", "panel balance"]
+[ops."data.bin-quantiles"]
+concept = "data/wrangling"
+authority = 0.65
+
+aliases = ["quantile bins", "bin quantiles", "quantile binning", "deciles", "quintiles"]
+[ops."data.clean-outliers"]
+concept = "data/outliers"
+authority = 0.85
+
+aliases = ["clean outliers", "replace outliers", "outlier cleaning", "outlier remediation", "clip outliers"]
+[ops."data.compose-transforms"]
+concept = "data/transforms"
+authority = 0.65
+
+aliases = ["compose transforms", "chain transforms", "pipeline transform"]
+[ops."data.cumulate"]
+concept = "data/transforms"
+authority = 0.7
+
+aliases = ["cumulate", "cumsum", "cumulative sum", "cumulative product", "log return compounding"]
+[ops."data.demean"]
+concept = "data/transforms"
+authority = 0.75
+
+aliases = ["demean", "demean data", "center variables", "subtract mean"]
+[ops."data.describe"]
+concept = "data/wrangling"
+authority = 0.9
+
+aliases = ["describe data", "summary statistics"]
+[ops."data.detrend"]
+concept = "data/transforms"
+authority = 0.75
+
+aliases = ["detrend", "detrend data", "polynomial detrend", "remove linear trend", "piecewise detrend"]
+[ops."data.diagnose"]
+concept = "data/wrangling"
+authority = 0.85
+
+aliases = ["diagnose data", "data diagnostics"]
+[ops."data.diagnose-missing"]
+concept = "data/missing"
+authority = 0.95
+aliases = ["missing pattern", "diagnose missing", "missingness pattern", "missingness diagnostics", "co missing"]
+virtual_ids = ["data.missing-pattern"]
+ref_keys = ["little1988", "rubin1987"]
+
+[ops."data.diff"]
+concept = "data/transforms"
+authority = 0.8
+
+aliases = ["diff data", "first difference", "log difference", "differencing", "seasonal difference"]
+[ops."data.disaggregate-freq"]
+concept = "data/frequency"
+authority = 0.9
+aliases = ["denton cholette", "chow lin", "temporal disaggregation", "denton", "cholette", "chow lin 1971", "litterman disaggregation", "fernandez disaggregation", "fernandez 1981", "disaggregate frequency", "upsample", "quarterly to monthly", "annual to quarterly", "benchmarking series"]
+virtual_ids = ["data.disaggregate"]
+
+[ops."data.drop-missing"]
+concept = "data/wrangling"
+authority = 0.85
+
+aliases = ["drop missing", "drop missing rows", "complete cases", "listwise deletion"]
+[ops."data.drop-vars"]
+concept = "data/wrangling"
+authority = 0.75
+
+aliases = ["drop columns", "drop variables", "remove columns", "exclude columns", "drop vars"]
+[ops."data.dropna"]
+concept = "data/wrangling"
+authority = 0.8
+
+aliases = ["dropna", "drop na", "remove missing rows"]
+[ops."data.encode-dummies"]
+concept = "data/wrangling"
+authority = 0.75
+
+aliases = ["dummy variables", "one hot encode", "one hot encoding", "categorical dummies", "indicator variables"]
+[ops."data.example"]
+concept = "data/io"
+authority = 0.95
+
+aliases = ["example dataset", "bundled dataset", "built in dataset"]
+[ops."data.export"]
+concept = "data/io"
+authority = 0.9
+
+aliases = ["export csv", "write csv", "save csv"]
+[ops."data.extract-balanced"]
+concept = "data/frequency"
+authority = 0.8
+
+aliases = ["extract balanced", "longest balanced subperiod", "contiguous balanced sample"]
+[ops."data.fix"]
+concept = "data/wrangling"
+authority = 0.8
+
+aliases = ["fix data", "repair data", "sanitize data"]
+[ops."data.growth"]
+concept = "data/transforms"
+authority = 0.9
+aliases = ["growth rate", "percent change", "yoy growth", "annualized growth", "quarter over quarter", "log growth"]
+virtual_ids = ["data.growth-rate"]
+
+[ops."data.impute"]
+concept = "data/missing"
+authority = 0.9
+ref_keys = ["banbura_modugno2014", "stock_watson2002", "van_buuren_groothuis_oudshoorn2011", "athey_etal2021"]
+
+aliases = ["impute", "impute missing", "single imputation", "fill missing", "missing values imputation", "kalman imputation", "em pca imputation", "matrix completion", "mc nnm", "nuclear norm", "nuclear norm imputation", "athey 2021", "locf", "nocb", "pchip", "akima", "hot deck", "knn imputation", "em mvn", "cubic spline imputation", "panel em pca"]
+[ops."data.impute-multiple"]
+concept = "data/missing"
+authority = 1.0
+aliases = ["multiple imputation", "mice", "pmm", "predictive mean matching", "chained equations", "van buuren", "rubin 1987", "durbin koopman imputation", "mc nnm boot"]
+virtual_ids = ["data.multiple-impute"]
+ref_keys = ["rubin1987", "van_buuren_groothuis_oudshoorn2011", "durbin_koopman2002"]
+
+[ops."data.invert-transform"]
+concept = "data/transforms"
+authority = 0.75
+
+aliases = ["invert transform", "inverse transform", "reverse transform", "back to levels", "untransform forecast", "untransform irf"]
+[ops."data.keep-vars"]
+concept = "data/wrangling"
+authority = 0.75
+
+aliases = ["keep columns", "keep variables", "select columns", "keep vars"]
+[ops."data.keeprows"]
+concept = "data/wrangling"
+authority = 0.7
+
+aliases = ["keep rows", "filter indices"]
+[ops."data.lag"]
+concept = "data/transforms"
+authority = 0.75
+
+aliases = ["lag data", "create lags", "lagged variables", "lag series"]
+[ops."data.lead"]
+concept = "data/transforms"
+authority = 0.7
+
+aliases = ["lead data", "create leads", "lead variables", "forward shift"]
+[ops."data.load"]
+concept = "data/io"
+authority = 1.0
+virtual_ids = ["data.import"]
+
+aliases = ["load data", "import csv", "read csv"]
+[ops."data.outliers"]
+concept = "data/outliers"
+authority = 0.9
+virtual_ids = ["data.outliers-detect"]
+ref_keys = ["mccracken_ng2016", "stock_watson2002"]
+
+aliases = ["detect outliers", "outlier detection", "outlier diagnostic", "iqr outliers", "mad outliers", "zscore outliers"]
+[ops."data.pad-horizon"]
+concept = "data/frequency"
+authority = 0.6
+
+aliases = ["pad horizon", "extend dates", "append nan rows", "forecast horizon padding"]
+[ops."data.panel.between"]
+concept = "data/panel-ops"
+authority = 0.75
+
+aliases = ["between transform", "between transformation", "entity means", "group means"]
+[ops."data.panel.collapse"]
+concept = "data/panel-ops"
+authority = 0.85
+virtual_ids = ["data.panel.collapse-panel"]
+
+aliases = ["panel collapse", "collapse panel", "group aggregation"]
+[ops."data.panel.diff"]
+concept = "data/panel-ops"
+authority = 0.7
+
+aliases = ["panel diff", "panel first difference"]
+[ops."data.panel.event-indicators"]
+concept = "data/panel-ops"
+authority = 0.75
+
+aliases = ["event indicators", "event study dummies", "event study indicators", "leads and lags indicators"]
+[ops."data.panel.event-time"]
+concept = "data/panel-ops"
+authority = 0.75
+
+aliases = ["event time", "relative event time", "time to treatment"]
+[ops."data.panel.fod"]
+concept = "data/panel-ops"
+authority = 0.7
+
+aliases = ["forward orthogonal deviations", "fod", "arellano bover", "arellano bover 1995", "helmert transform"]
+[ops."data.panel.lag"]
+concept = "data/panel-ops"
+authority = 0.7
+
+aliases = ["panel lag"]
+[ops."data.panel.lead"]
+concept = "data/panel-ops"
+authority = 0.65
+
+aliases = ["panel lead"]
+[ops."data.panel.mundlak"]
+concept = "data/panel-ops"
+authority = 0.7
+
+aliases = ["mundlak", "mundlak means", "mundlak 1978", "chamberlain means", "correlated random effects means"]
+[ops."data.panel.slice"]
+concept = "data/panel-ops"
+authority = 0.7
+
+aliases = ["panel slice", "cross section at period", "period slice"]
+[ops."data.panel.summary"]
+concept = "data/panel-ops"
+authority = 0.85
+
+aliases = ["panel summary", "panel balance summary"]
+[ops."data.panel.within"]
+concept = "data/panel-ops"
+authority = 0.8
+
+aliases = ["within transform", "within transformation", "within demean", "two way demean", "fixed effects demean"]
+[ops."data.pool-mi"]
+concept = "data/missing"
+authority = 0.95
+aliases = ["rubin rules", "pool mi", "pool multiple imputation", "barnard rubin", "barnard rubin 1999", "mi pooling", "fraction of missing information"]
+ref_keys = ["rubin1987", "barnard_rubin1999"]
+
+[ops."data.ragged-edge"]
+concept = "data/frequency"
+authority = 0.85
+aliases = ["ragged edge", "jagged edge", "inspect ragged edge", "trailing missing", "leading missing"]
+ref_keys = ["banbura_modugno2014", "mccracken_ng2016"]
+
+[ops."data.ratio"]
+concept = "data/transforms"
+authority = 0.65
+
+aliases = ["compute ratio", "variable ratio", "log ratio", "ratio series"]
+[ops."data.rebase"]
+concept = "data/transforms"
+authority = 0.75
+
+aliases = ["rebase", "rebase index", "index normalization", "base year 100"]
+[ops."data.rename-vars"]
+concept = "data/wrangling"
+authority = 0.75
+
+aliases = ["rename columns", "rename variables", "rename vars"]
+[ops."data.rolling-corr"]
+concept = "data/transforms"
+authority = 0.75
+
+aliases = ["rolling correlation", "rolling corr", "moving correlation", "time varying correlation"]
+[ops."data.rolling-stats"]
+concept = "data/transforms"
+authority = 0.9
+aliases = ["rolling stat", "rolling mean", "rolling volatility", "rolling std", "rolling median", "rolling quantile", "moving average stat"]
+virtual_ids = ["data.rolling-stat"]
+
+[ops."data.scale"]
+concept = "data/transforms"
+authority = 0.85
+
+aliases = ["scale data", "standardize", "standardize data", "z score", "minmax scaling", "robust scaling", "iqr scaling", "mad scaling"]
+[ops."data.set-labels"]
+concept = "data/wrangling"
+authority = 0.6
+
+aliases = ["observation labels", "obs labels", "set labels", "row labels"]
+[ops."data.set-weights"]
+concept = "data/wrangling"
+authority = 0.65
+
+aliases = ["observation weights", "sampling weights", "survey weights", "set weights"]
+[ops."data.simulate"]
+concept = "data/io"
+authority = 0.9
+
+aliases = ["simulate data", "dgp", "data generating process", "monte carlo dgp"]
+[ops."data.subset"]
+concept = "data/wrangling"
+authority = 0.85
+
+aliases = ["subset rows", "subset data", "filter rows", "slice rows", "date window"]
+[ops."data.transform"]
+concept = "data/transforms"
+authority = 0.85
+
+aliases = ["transform data", "formula transform"]
+[ops."data.transform-tcode"]
+concept = "data/transforms"
+authority = 0.9
+virtual_ids = ["data.tcode"]
+ref_keys = ["mccracken_ng2016", "mccracken_ng2020"]
+
+aliases = ["fred tcode", "tcode", "fred md tcode", "fred qd tcode", "stationarity transform", "mccracken ng", "reversible tcode"]
+[ops."data.trim"]
+concept = "data/outliers"
+authority = 0.8
+
+aliases = ["trim outliers", "trimming", "trim extreme values", "truncate tails"]
+[ops."data.trim-ragged-edge"]
+concept = "data/frequency"
+authority = 0.75
+
+aliases = ["trim ragged edge", "balanced core", "trim trailing missing"]
+[ops."data.truth"]
+concept = "data/io"
+authority = 0.75
+
+aliases = ["truth oracle", "true irf", "ground truth"]
+[ops."data.winsorize"]
+concept = "data/outliers"
+authority = 0.9
+
+aliases = ["winsorize", "winsorization", "winsorized", "quantile capping", "clip tails"]
+[ops."estimate.multivariate.bvar"]
+concept = "multivariate/var"
+authority = 0.95
+aliases = ["bvar", "bayesian var", "minnesota prior", "litterman prior"]
+ref_keys = ["litterman1986", "kadiyala_karlsson1997", "giannone_lenza_primiceri2015"]
+
+[ops."estimate.multivariate.doubly-robust-lp"]
+concept = "multivariate/lp"
+authority = 0.7
+
+aliases = ["doubly robust lp", "dr lp"]
+[ops."estimate.multivariate.dynamic-factors"]
+concept = "multivariate/factors"
+authority = 1.0
+aliases = ["dfm", "dynamic factor", "dynamic factor model"]
+virtual_ids = ["estimate.multivariate.dfm"]
+ref_keys = ["stock_watson2002"]
+
+[ops."estimate.multivariate.factors"]
+concept = "multivariate/factors"
+authority = 0.95
+aliases = ["pca", "principal component", "principal components", "static factor model"]
+virtual_ids = ["estimate.multivariate.pca"]
+ref_keys = ["bai_ng2002", "stock_watson2002"]
+
+[ops."estimate.multivariate.favar"]
+concept = "multivariate/factors"
+authority = 0.9
+aliases = ["favar", "factor augmented var"]
+ref_keys = ["bernanke_boivin_eliasz2005", "stock_watson2002"]
+
+[ops."estimate.multivariate.gdfm"]
+concept = "multivariate/factors"
+authority = 0.75
+aliases = ["gdfm", "generalized dynamic factor"]
+ref_keys = ["forni_hallin_lippi_reichlin2000", "forni_hallin_lippi_reichlin2005"]
+
+[ops."estimate.multivariate.gdfm-fhlz"]
+concept = "multivariate/factors"
+authority = 0.6
+ref_keys = ["forni_hallin_lippi_zaffaroni2015", "forni_hallin_lippi_zaffaroni2017"]
+
+aliases = ["gdfm fhlz", "fhlz"]
+[ops."estimate.multivariate.gdfm-i1"]
+concept = "multivariate/factors"
+authority = 0.55
+ref_keys = ["barigozzi_lippi_luciani2021"]
+
+aliases = ["gdfm i1", "cointegrated gdfm"]
+[ops."estimate.multivariate.lms-svar"]
+concept = "multivariate/svar-id"
+authority = 0.55
+ref_keys = ["lanne_meitz_saikkonen2017"]
+
+aliases = ["lms svar", "lanne meitz saikkonen"]
+[ops."estimate.multivariate.lp"]
+concept = "multivariate/lp"
+authority = 1.0
+aliases = ["lp", "local projection", "local projections", "jorda"]
+ref_keys = ["jorda2005"]
+
+[ops."estimate.multivariate.lp-cholesky"]
+concept = "multivariate/lp"
+authority = 0.8
+ref_keys = ["jorda2005"]
+
+[ops."estimate.multivariate.lp-gmm"]
+concept = "multivariate/lp"
+authority = 0.65
+
+aliases = ["lp gmm"]
+[ops."estimate.multivariate.lp-iv"]
+concept = "multivariate/lp"
+authority = 0.85
+aliases = ["lpiv", "lp iv", "local projections iv"]
+virtual_ids = ["estimate.multivariate.lpiv"]
+ref_keys = ["stock_watson2018"]
+
+[ops."estimate.multivariate.lp-multi"]
+concept = "multivariate/lp"
+authority = 0.65
+
+aliases = ["lp multi", "multi shock lp"]
+[ops."estimate.multivariate.mfvar"]
+concept = "multivariate/var"
+authority = 0.75
+aliases = ["mfvar", "mixed frequency var"]
+
+[ops."estimate.multivariate.nowcast-bridge"]
+concept = "multivariate/nowcast"
+authority = 0.8
+aliases = ["bridge equation", "nowcast bridge"]
+virtual_ids = ["nowcast.bridge"]
+ref_keys = ["banbura2023"]
+
+[ops."estimate.multivariate.nowcast-bvar"]
+concept = "multivariate/nowcast"
+authority = 0.85
+aliases = ["nowcast bvar"]
+virtual_ids = ["nowcast.bvar"]
+ref_keys = ["cimadomo2022"]
+
+[ops."estimate.multivariate.nowcast-dfm"]
+concept = "multivariate/nowcast"
+authority = 0.95
+aliases = ["nowcast dfm", "banbura modugno"]
+virtual_ids = ["nowcast.dfm"]
+ref_keys = ["banbura_modugno2014", "delle_chiaie2022"]
+
+[ops."estimate.multivariate.panel-qfm"]
+concept = "multivariate/factors"
+authority = 0.55
+ref_keys = ["ando_bai2020", "chen_dolado_gonzalo2021"]
+
+aliases = ["panel qfm", "interactive fixed effects quantile"]
+[ops."estimate.multivariate.propensity-lp"]
+concept = "multivariate/lp"
+authority = 0.65
+ref_keys = ["angrist_jorda_kuersteiner2018"]
+
+aliases = ["propensity lp", "angrist jorda kuersteiner"]
+[ops."estimate.multivariate.pvar"]
+concept = "multivariate/var"
+authority = 0.85
+aliases = ["pvar", "panel var", "panel vector autoregression", "dynamic panel var"]
+ref_keys = ["holtz_eakin1988", "arellano_bond1991", "blundell_bond1998"]
+
+[ops."estimate.multivariate.pvar-feols"]
+concept = "multivariate/var"
+authority = 0.55
+ref_keys = ["holtz_eakin1988", "arellano_bond1991", "blundell_bond1998"]
+
+aliases = ["pvar feols", "panel var feols"]
+[ops."estimate.multivariate.qfavar"]
+concept = "multivariate/factors"
+authority = 0.6
+aliases = ["qfavar", "quantile favar"]
+ref_keys = ["korobilis_schroder2025", "chavleishvili_manganelli2024", "chen_dolado_gonzalo2021", "bernanke_boivin_eliasz2005"]
+
+[ops."estimate.multivariate.qfm"]
+concept = "multivariate/factors"
+authority = 0.65
+aliases = ["qfm", "quantile factor"]
+ref_keys = ["chen_dolado_gonzalo2021", "he_kong_yu_zhang2022", "koenker_bassett1978"]
+
+[ops."estimate.multivariate.qvar"]
+concept = "multivariate/var"
+authority = 0.6
+aliases = ["qvar", "quantile var"]
+ref_keys = ["chavleishvili_manganelli2024"]
+
+[ops."estimate.multivariate.smooth-lp"]
+concept = "multivariate/lp"
+authority = 0.75
+ref_keys = ["barnichon_brownlees2019"]
+
+aliases = ["smooth lp", "smooth local projections", "barnichon brownlees"]
+[ops."estimate.multivariate.state-lp"]
+concept = "multivariate/lp"
+authority = 0.75
+ref_keys = ["auerbach_gorodnichenko2012"]
+
+aliases = ["state dependent lp", "state lp", "auerbach gorodnichenko"]
+[ops."estimate.multivariate.structural-dfm"]
+concept = "multivariate/factors"
+authority = 0.65
+ref_keys = ["forni_giannone_lippi_reichlin2009", "forni_hallin_lippi_reichlin2005"]
+
+aliases = ["structural dfm", "sdfm"]
+[ops."estimate.multivariate.structural-lp"]
+concept = "multivariate/lp"
+authority = 0.7
+ref_keys = ["plagborg_moller_wolf2021", "jorda2005"]
+
+aliases = ["structural lp", "plagborg moller wolf"]
+[ops."estimate.multivariate.sv-svar"]
+concept = "multivariate/svar-id"
+authority = 0.55
+
+aliases = ["sv svar", "stochastic volatility svar"]
+[ops."estimate.multivariate.svar"]
+concept = "multivariate/svar-id"
+authority = 1.0
+aliases = ["svar", "structural var", "structural vector autoregression"]
+ref_keys = ["amisano_giannini1997", "lutkepohl2005", "sims1986"]
+
+[ops."estimate.multivariate.svarma"]
+concept = "multivariate/var"
+authority = 0.5
+ref_keys = ["gourieroux_monfort_renne2020", "lippi_reichlin1994"]
+
+aliases = ["svarma", "ssvarma", "nonfundamental varma"]
+[ops."estimate.multivariate.tv-gdfm"]
+concept = "multivariate/factors"
+authority = 0.5
+ref_keys = ["barigozzi_hallin_soccorsi_vonsachs2021", "eichler_motta_vonsachs2011"]
+
+aliases = ["tv gdfm", "time varying gdfm"]
+[ops."estimate.multivariate.tvpvar"]
+concept = "multivariate/var"
+authority = 0.75
+aliases = ["tvpvar", "tvp var", "primiceri"]
+
+[ops."estimate.multivariate.var"]
+concept = "multivariate/var"
+authority = 1.0
+aliases = ["var", "vector autoregression", "vector autoregressive"]
+ref_keys = ["sims1980", "lutkepohl2005"]
+
+[ops."estimate.multivariate.vecm"]
+concept = "multivariate/vecm"
+authority = 1.0
+aliases = ["vecm", "vector error correction", "error correction", "error correction model"]
+ref_keys = ["johansen1991", "engle_granger1987", "lutkepohl2005", "king_plosser_stock_watson1991"]
+
+[ops."estimate.regression.3sls"]
+concept = "regression/iv-systems"
+authority = 0.8
+aliases = ["3sls", "three stage least squares", "system iv"]
+ref_keys = ["zellner_theil1962", "mcelroy1977", "henningsen_hamann2007", "grunfeld1958"]
+
+[ops."estimate.regression.did"]
+concept = "regression/did-causal"
+authority = 1.0
+aliases = ["did", "diff in diff", "difference in differences", "difference in difference", "callaway santanna", "callaway sant anna", "staggered did", "staggered treatment", { alias = "twfe", implied = { method = "twfe" } }]
+virtual_ids = [{ id = "estimate.regression.twfe", implied = { method = "twfe" } }, "regression.did"]
+ref_keys = ["callaway_santanna2021", "goodman_bacon2021"]
+
+[ops."estimate.regression.did-event-study"]
+concept = "regression/did-causal"
+authority = 0.85
+aliases = ["event study", "dynamic did"]
+ref_keys = ["jorda2005", "dube_girardi_jorda_taylor2023"]
+
+[ops."estimate.regression.did-lp"]
+concept = "regression/did-causal"
+authority = 0.75
+aliases = ["lpdid", "lp did"]
+ref_keys = ["dube_girardi_jorda_taylor2023", "jorda2005"]
+
+[ops."estimate.regression.elastic-net"]
+concept = "regression/penalized-select"
+authority = 0.8
+aliases = ["elastic net", "enet"]
+ref_keys = ["zou_hastie2005", "friedman2010"]
+
+[ops."estimate.regression.gmm"]
+concept = "regression/iv-systems"
+authority = 0.95
+aliases = ["gmm", "generalized method of moments"]
+ref_keys = ["hansen1982"]
+
+[ops."estimate.regression.heckman"]
+concept = "regression/censored-robust"
+authority = 0.85
+aliases = ["heckman", "heckman selection"]
+ref_keys = ["heckman1979", "greene2018", "mroz1987", "wooldridge2010"]
+
+[ops."estimate.regression.iv"]
+concept = "regression/iv-systems"
+authority = 1.0
+aliases = [{ alias = "2sls", implied = { method = "2sls" } }, { alias = "tsls", implied = { method = "tsls" } }, { alias = "liml", implied = { method = "liml" } }, { alias = "fuller", implied = { method = "fuller" } }, "two stage least squares", "instrumental variables", "iv", "iv regression"]
+virtual_ids = [{ id = "estimate.regression.2sls", implied = { method = "2sls" } }, { id = "estimate.regression.tsls", implied = { method = "tsls" } }, { id = "estimate.regression.liml", implied = { method = "liml" } }, { id = "estimate.regression.fuller", implied = { method = "fuller" } }, "regression.iv"]
+ref_keys = ["wooldridge2010", "white1980", "staiger_stock1997"]
+
+[ops."estimate.regression.kde"]
+concept = "regression/nonparametric"
+authority = 0.85
+aliases = ["kde", "kernel density"]
+ref_keys = ["silverman1986", "sheather_jones1991"]
+
+[ops."estimate.regression.kernel-reg"]
+concept = "regression/nonparametric"
+authority = 0.8
+ref_keys = ["nadaraya1964", "watson1964", "fan_gijbels1996"]
+
+aliases = ["kernel regression", "nadaraya watson", "local linear regression"]
+[ops."estimate.regression.lanne-luoto-gmm"]
+concept = "regression/iv-systems"
+authority = 0.45
+ref_keys = ["lanne_luoto2021", "andrews1999_msc", "hall_inoue_jana_shin2007", "newey_west1987"]
+
+aliases = ["lanne luoto gmm"]
+[ops."estimate.regression.lasso"]
+concept = "regression/penalized-select"
+authority = 0.9
+aliases = ["lasso", "l1 regression"]
+ref_keys = ["tibshirani1996", "friedman2010"]
+
+[ops."estimate.regression.logit"]
+concept = "regression/discrete-count"
+authority = 0.95
+aliases = ["logit", "logistic regression", "binary logit"]
+virtual_ids = ["regression.logit"]
+ref_keys = ["wooldridge2010", "cameron_trivedi2005", "mcfadden1974"]
+
+[ops."estimate.regression.lowess"]
+concept = "regression/nonparametric"
+authority = 0.8
+aliases = ["lowess", "loess"]
+ref_keys = ["cleveland1979"]
+
+[ops."estimate.regression.mlogit"]
+concept = "regression/discrete-count"
+authority = 0.75
+aliases = ["mlogit", "multinomial logit"]
+ref_keys = ["mcfadden1974", "hausman_mcfadden1984", "wooldridge2010"]
+
+[ops."estimate.regression.negbin"]
+concept = "regression/discrete-count"
+authority = 0.75
+aliases = ["negbin", "negative binomial"]
+ref_keys = ["cameron_trivedi1986", "lawless1987", "cameron_trivedi2013"]
+
+[ops."estimate.regression.ologit"]
+concept = "regression/discrete-count"
+authority = 0.75
+aliases = ["ologit", "ordered logit"]
+ref_keys = ["mccullagh1980", "brant1990", "wooldridge2010", "chesher_irish1987", "gourieroux_etal1987"]
+
+[ops."estimate.regression.oprobit"]
+concept = "regression/discrete-count"
+authority = 0.7
+aliases = ["oprobit", "ordered probit"]
+ref_keys = ["mccullagh1980", "wooldridge2010", "chesher_irish1987", "gourieroux_etal1987"]
+
+[ops."estimate.regression.panel-iv"]
+concept = "regression/panel"
+authority = 0.85
+aliases = ["arellano bond", "blundell bond", "system gmm", "difference gmm", "dynamic panel iv", { alias = "hausman taylor", implied = { model = "hausman_taylor" } }]
+virtual_ids = ["estimate.panel.iv"]
+ref_keys = ["baltagi2021", "wooldridge2010"]
+
+[ops."estimate.regression.panel-logit"]
+concept = "regression/panel"
+authority = 0.7
+virtual_ids = ["estimate.panel.logit"]
+ref_keys = ["chamberlain1980", "wooldridge2010"]
+
+aliases = ["panel logit", "conditional logit"]
+[ops."estimate.regression.panel-probit"]
+concept = "regression/panel"
+authority = 0.7
+virtual_ids = ["estimate.panel.probit"]
+ref_keys = ["wooldridge2010"]
+
+aliases = ["panel probit"]
+[ops."estimate.regression.panel-reg"]
+concept = "regression/panel"
+authority = 1.0
+aliases = [{ alias = "fe", implied = { model = "fe" }, note = "fixed effects panel regression" }, { alias = "re", implied = { model = "re" }, note = "random effects panel regression" }, { alias = "fd", implied = { model = "fd" }, note = "first-difference panel regression" }, { alias = "between", implied = { model = "between" }, note = "between panel estimator" }, { alias = "cre", implied = { model = "cre" }, note = "correlated random effects (Mundlak)" }, "fixed effects", "random effects", "panel regression", "twoway", "hdfe"]
+virtual_ids = [{ id = "estimate.panel.fe", implied = { model = "fe" }, note = "use estimate.regression.panel-reg --model fe" }, { id = "estimate.panel.re", implied = { model = "re" }, note = "use estimate.regression.panel-reg --model re" }, { id = "estimate.panel.fd", implied = { model = "fd" }, note = "use estimate.regression.panel-reg --model fd" }, { id = "estimate.panel.between", implied = { model = "between" }, note = "use estimate.regression.panel-reg --model between" }, { id = "estimate.panel.cre", implied = { model = "cre" }, note = "use estimate.regression.panel-reg --model cre" }, { id = "estimate.panel.ab", implied = { model = "ab" }, note = "use estimate.regression.panel-reg --model ab" }, { id = "estimate.panel.bb", implied = { model = "bb" }, note = "use estimate.regression.panel-reg --model bb" }, "regression.panel"]
+ref_keys = ["baltagi2021", "wooldridge2010"]
+
+[ops."estimate.regression.poisson"]
+concept = "regression/discrete-count"
+authority = 0.8
+aliases = ["poisson", "poisson regression", "count regression"]
+ref_keys = ["gourieroux_monfort_trognon1984", "cameron_trivedi2013", "wooldridge2010"]
+
+[ops."estimate.regression.probit"]
+concept = "regression/discrete-count"
+authority = 0.9
+aliases = ["probit", "binary probit"]
+virtual_ids = ["regression.probit"]
+ref_keys = ["wooldridge2010", "cameron_trivedi2005"]
+
+[ops."estimate.regression.propensity-score"]
+concept = "regression/did-causal"
+authority = 0.7
+
+aliases = ["propensity score", "pscore", "ipw", "inverse probability weighting"]
+[ops."estimate.regression.qreg"]
+concept = "regression/censored-robust"
+authority = 0.95
+aliases = ["qreg", "quantile regression", "median regression", "lad"]
+ref_keys = ["koenker_bassett1978", "portnoy_koenker1997", "he_pan_tan_zhou2023"]
+
+[ops."estimate.regression.rdd"]
+concept = "regression/did-causal"
+authority = 0.9
+aliases = ["rdd", "regression discontinuity", "regression discontinuity design"]
+
+[ops."estimate.regression.reg"]
+concept = "regression/linear"
+authority = 1.0
+aliases = ["ols", "ordinary least squares", "linear regression", "regression", { alias = "wls", note = "pass --weights <col> for weighted least squares", required_flags_hint = "--weights <col>" }, "weighted least squares", "gls"]
+virtual_ids = ["estimate.regression.ols", { id = "estimate.regression.wls", note = "use estimate.regression.reg with --weights <col>", required_flags_hint = "--weights <col>" }, "estimate.regression.gls", "regression.ols"]
+ref_keys = ["wooldridge2010", "white1980"]
+
+[ops."estimate.regression.ri-logit"]
+concept = "regression/discrete-count"
+authority = 0.55
+ref_keys = ["matejka_mckay2015", "caplin_dean_leahy2019"]
+
+aliases = ["ri logit", "rationally inattentive logit", "matejka mckay"]
+[ops."estimate.regression.ridge"]
+concept = "regression/penalized-select"
+authority = 0.85
+aliases = ["ridge", "ridge regression", "l2 regression"]
+ref_keys = ["hoerl_kennard1970", "friedman2010"]
+
+[ops."estimate.regression.robust"]
+concept = "regression/censored-robust"
+authority = 0.8
+aliases = ["huber", "tukey bisquare", "robust regression"]
+ref_keys = ["huber1964", "yohai1987", "salibian_yohai2006", "huber_ronchetti2009", "brownlee1965"]
+
+[ops."estimate.regression.smm"]
+concept = "regression/iv-systems"
+authority = 0.75
+aliases = ["smm", "simulated method of moments"]
+ref_keys = ["ruge_murcia2012", "lee_ingram1991", "hansen1982"]
+
+[ops."estimate.regression.sur"]
+concept = "regression/iv-systems"
+authority = 0.8
+aliases = ["sur", "seemingly unrelated regressions", "zellner"]
+ref_keys = ["zellner1962", "kruskal1968", "mcelroy1977", "oberhofer_kmenta1974", "henningsen_hamann2007", "grunfeld1958"]
+
+[ops."estimate.regression.tobit"]
+concept = "regression/censored-robust"
+authority = 0.85
+aliases = ["tobit", "censored regression"]
+ref_keys = ["tobin1958", "olsen1978", "mcdonald_moffitt1980", "wooldridge2010"]
+
+[ops."estimate.regression.truncreg"]
+concept = "regression/censored-robust"
+authority = 0.7
+aliases = ["truncreg", "truncated regression"]
+ref_keys = ["hausman_wise1977", "wooldridge2010"]
+
+[ops."estimate.timeseries.aparch"]
+concept = "timeseries/volatility"
+authority = 0.65
+aliases = ["aparch"]
+ref_keys = ["ding_granger_engle1993", "glosten_jagannathan_runkle1993"]
+
+[ops."estimate.timeseries.ar"]
+concept = "timeseries/arima"
+authority = 0.8
+aliases = ["ar"]
+ref_keys = ["box_jenkins1970"]
+
+[ops."estimate.timeseries.arch"]
+concept = "timeseries/volatility"
+authority = 0.8
+aliases = ["arch"]
+ref_keys = ["engle1982"]
+
+[ops."estimate.timeseries.ardl"]
+concept = "timeseries/arima"
+authority = 0.9
+aliases = ["ardl"]
+ref_keys = ["pesaran_shin1999", "pesaran_shin_smith2001", "kripfganz_schneider2023"]
+
+[ops."estimate.timeseries.arfima"]
+concept = "timeseries/arima"
+authority = 0.7
+aliases = ["arfima", "long memory"]
+ref_keys = ["sowell1992", "hosking1981", "jensen_nielsen2014"]
+
+[ops."estimate.timeseries.arima"]
+concept = "timeseries/arima"
+authority = 1.0
+aliases = ["arima", "box jenkins"]
+ref_keys = ["box_jenkins1970"]
+
+[ops."estimate.timeseries.arma"]
+concept = "timeseries/arima"
+authority = 0.85
+aliases = ["arma"]
+ref_keys = ["box_jenkins1970"]
+
+[ops."estimate.timeseries.auto-arima"]
+concept = "timeseries/arima"
+authority = 0.9
+aliases = ["auto arima"]
+ref_keys = ["hyndman_khandakar2008"]
+
+[ops."estimate.timeseries.auto-sarima"]
+concept = "timeseries/arima"
+authority = 0.8
+
+aliases = ["auto sarima", "seasonal auto arima"]
+[ops."estimate.timeseries.bekk"]
+concept = "timeseries/volatility"
+authority = 0.65
+aliases = ["bekk"]
+ref_keys = ["bollerslev1990", "engle2002dcc", "aielli2013", "engle_kroner1995"]
+
+[ops."estimate.timeseries.bsm"]
+concept = "timeseries/statespace"
+authority = 0.9
+aliases = ["bsm", "basic structural model", "harvey bsm", "harvey 1989", "structural time series", "unobserved components seasonal", "trigonometric seasonal"]
+virtual_ids = ["estimate.timeseries.basic-structural"]
+ref_keys = ["durbin_koopman2012", "harvey1989"]
+
+[ops."estimate.timeseries.ccc"]
+concept = "timeseries/volatility"
+authority = 0.65
+aliases = ["ccc", "ccc garch"]
+ref_keys = ["bollerslev1990", "engle2002dcc", "aielli2013", "engle_kroner1995"]
+
+[ops."estimate.timeseries.cgarch"]
+concept = "timeseries/volatility"
+authority = 0.6
+aliases = ["cgarch"]
+ref_keys = ["engle_lee1999", "bollerslev1986"]
+
+[ops."estimate.timeseries.cointreg"]
+concept = "timeseries/arima"
+authority = 0.8
+aliases = ["fmols", "dols", "cointreg", "cointegrating regression"]
+ref_keys = ["phillips_hansen1990", "park1992", "saikkonen1991", "stock_watson1993"]
+
+[ops."estimate.timeseries.dcc"]
+concept = "timeseries/volatility"
+authority = 0.8
+aliases = ["dcc", "dcc garch"]
+ref_keys = ["bollerslev1990", "engle2002dcc", "aielli2013", "engle_kroner1995"]
+
+[ops."estimate.timeseries.egarch"]
+concept = "timeseries/volatility"
+authority = 0.8
+aliases = ["egarch"]
+ref_keys = ["nelson1991"]
+
+[ops."estimate.timeseries.fiegarch"]
+concept = "timeseries/volatility"
+authority = 0.55
+ref_keys = ["bollerslev_mikkelsen1996", "nelson1991"]
+
+aliases = ["fiegarch"]
+[ops."estimate.timeseries.figarch"]
+concept = "timeseries/volatility"
+authority = 0.65
+aliases = ["figarch"]
+ref_keys = ["baillie_bollerslev_mikkelsen1996", "bollerslev1986"]
+
+[ops."estimate.timeseries.garch"]
+concept = "timeseries/volatility"
+authority = 1.0
+aliases = ["garch", "bollerslev"]
+ref_keys = ["bollerslev1986"]
+
+[ops."estimate.timeseries.garch-midas"]
+concept = "timeseries/volatility"
+authority = 0.65
+ref_keys = ["engle_ghysels_sohn2013", "ghysels2007", "bollerslev1986"]
+
+aliases = ["garch midas"]
+[ops."estimate.timeseries.gjr-garch"]
+concept = "timeseries/volatility"
+authority = 0.8
+aliases = ["gjr garch"]
+ref_keys = ["glosten_jagannathan_runkle1993"]
+
+[ops."estimate.timeseries.igarch"]
+concept = "timeseries/volatility"
+authority = 0.65
+aliases = ["igarch"]
+ref_keys = ["engle_bollerslev1986", "bollerslev1986"]
+
+[ops."estimate.timeseries.local-level"]
+concept = "timeseries/statespace"
+authority = 0.85
+ref_keys = ["durbin_koopman2012", "harvey1989"]
+
+aliases = ["local level", "random walk plus noise"]
+[ops."estimate.timeseries.local-linear-trend"]
+concept = "timeseries/statespace"
+authority = 0.85
+ref_keys = ["durbin_koopman2012", "harvey1989"]
+
+aliases = ["local linear trend", "llt"]
+[ops."estimate.timeseries.ma"]
+concept = "timeseries/arima"
+authority = 0.75
+aliases = ["ma"]
+ref_keys = ["box_jenkins1970"]
+
+[ops."estimate.timeseries.midas"]
+concept = "timeseries/arima"
+authority = 0.85
+aliases = ["midas"]
+ref_keys = ["ghysels2007", "andreou2010", "foroni2015"]
+
+[ops."estimate.timeseries.ms"]
+concept = "timeseries/nonlinear"
+authority = 0.95
+aliases = ["ms", "markov switching", "regime switching"]
+ref_keys = ["hamilton1989", "kim1994", "hamilton1994"]
+
+[ops."estimate.timeseries.ms-ar"]
+concept = "timeseries/nonlinear"
+authority = 0.9
+aliases = ["msar", "ms ar"]
+ref_keys = ["hamilton1989", "kim1994", "hamilton1994"]
+
+[ops."estimate.timeseries.nardl"]
+concept = "timeseries/arima"
+authority = 0.75
+aliases = ["nardl", "nonlinear ardl"]
+ref_keys = ["shin_yu_greenwood_nimmo2014", "pesaran_shin_smith2001"]
+
+[ops."estimate.timeseries.panel-cointreg"]
+concept = "timeseries/arima"
+authority = 0.65
+ref_keys = ["pedroni2000", "pedroni2001", "kao_chiang2000", "mark_sul2003"]
+
+[ops."estimate.timeseries.pmg"]
+concept = "timeseries/arima"
+authority = 0.75
+aliases = ["pmg", "pooled mean group"]
+ref_keys = ["pesaran_shin_smith1999", "pesaran_smith1995", "blackburne_frank2007"]
+
+[ops."estimate.timeseries.sarima"]
+concept = "timeseries/arima"
+authority = 0.85
+aliases = ["sarima"]
+ref_keys = ["box_jenkins1970", "hyndman_khandakar2008"]
+
+[ops."estimate.timeseries.setar"]
+concept = "timeseries/nonlinear"
+authority = 0.8
+aliases = ["setar", "threshold ar"]
+ref_keys = ["tong1990", "hansen1996", "hansen2000"]
+
+[ops."estimate.timeseries.sim-smooth"]
+concept = "timeseries/statespace"
+authority = 0.85
+aliases = ["simulation smoother", "kalman simulation smoother", "durbin koopman", "durbin koopman 2002", "posterior state draws", "carter kohn", "ffbs"]
+virtual_ids = ["estimate.timeseries.simulation-smoother", "estimate.timeseries.kalman-smoother"]
+ref_keys = ["durbin_koopman2012", "harvey1989"]
+
+[ops."estimate.timeseries.star"]
+concept = "timeseries/nonlinear"
+authority = 0.8
+aliases = ["star", "lstr", "estr"]
+ref_keys = ["luukkonen1988", "terasvirta1994"]
+
+[ops."estimate.timeseries.statespace"]
+concept = "timeseries/statespace"
+authority = 1.0
+aliases = ["kalman filter", "kalman", "state space", "statespace"]
+virtual_ids = ["estimate.regression.statespace", "estimate.timeseries.kalman"]
+ref_keys = ["durbin_koopman2012", "harvey1989"]
+
+[ops."estimate.timeseries.sv"]
+concept = "timeseries/volatility"
+authority = 0.85
+aliases = ["sv", "stochastic volatility"]
+ref_keys = ["taylor1986", "kim_shephard_chib1998", "omori2007"]
+
+[ops."estimate.timeseries.threshold"]
+concept = "timeseries/nonlinear"
+authority = 0.8
+ref_keys = ["tong1990", "hansen1996", "hansen2000"]
+
+aliases = ["threshold regression", "hansen threshold"]
+[ops."estimate.timeseries.tvp-reg"]
+concept = "timeseries/statespace"
+authority = 0.75
+ref_keys = ["durbin_koopman2012", "harvey1989"]
+
+aliases = ["tvp regression", "time varying regression"]
+[ops."fevd"]
+concept = "multivariate/post-est"
+authority = 1.0
+aliases = ["fevd", "variance decomposition", "forecast error variance decomposition"]
+ref_keys = ["lutkepohl2005"]
+
+[ops."filter.bandpass"]
+concept = "timeseries/filters"
+authority = 0.8
+aliases = ["cf", "christiano fitzgerald", "bandpass filter"]
+virtual_ids = ["filter.cf"]
+
+[ops."filter.baxter-king"]
+concept = "timeseries/filters"
+authority = 0.85
+aliases = ["bk", "baxter king", "bk filter"]
+virtual_ids = ["filter.bk"]
+ref_keys = ["baxter_king1999"]
+
+[ops."filter.beveridge-nelson"]
+concept = "timeseries/filters"
+authority = 0.8
+aliases = ["beveridge nelson", "bn filter"]
+ref_keys = ["beveridge_nelson1981", "morley_nelson_zivot2003"]
+
+[ops."filter.boosted-hp"]
+concept = "timeseries/filters"
+authority = 0.85
+aliases = ["boosted hp", "bhp"]
+ref_keys = ["phillips_shi2021", "mei_phillips_shi2024"]
+
+[ops."filter.hamilton"]
+concept = "timeseries/filters"
+authority = 0.9
+aliases = ["hamilton filter"]
+ref_keys = ["hamilton2018filter"]
+
+[ops."filter.hp"]
+concept = "timeseries/filters"
+authority = 1.0
+aliases = ["hp", "hp filter", "hodrick prescott", "output gap"]
+virtual_ids = ["estimate.timeseries.hp"]
+ref_keys = ["hodrick_prescott1997"]
+
+[ops."filter.x13"]
+concept = "timeseries/filters"
+authority = 0.95
+aliases = ["x13", "x11", "seats", "seasonal adjustment", "x13 arima"]
+virtual_ids = ["filter.x13-arima", "estimate.timeseries.x13", "estimate.timeseries.x13-arima"]
+ref_keys = ["dagum_bianconcini2016", "findley1998", "gomez_maravall1996"]
+
+[ops."forecast.combine"]
+concept = "multivariate/forecast"
+authority = 0.95
+aliases = [{ alias = "bates granger", implied = { method = "bates_granger" } }, { alias = "granger ramanathan", implied = { method = "granger_ramanathan" } }, "forecast combination"]
+virtual_ids = [{ id = "forecast.bates-granger", implied = { method = "bates_granger" } }]
+ref_keys = ["bates_granger1969", "granger_ramanathan1984"]
+
+[ops."forecast.conditional"]
+concept = "multivariate/forecast"
+authority = 0.9
+aliases = ["conditional forecast", "waggoner zha"]
+ref_keys = ["waggoner_zha1999", "antolin_diaz_petrella_rubio_ramirez2021"]
+
+[ops."forecast.evaluate"]
+concept = "multivariate/forecast"
+authority = 0.85
+ref_keys = ["theil1966", "hyndman_koehler2006"]
+
+aliases = ["forecast evaluation", "rmse mae", "theil u"]
+[ops."forecast.gar"]
+concept = "multivariate/forecast"
+authority = 0.8
+aliases = ["gar", "growth at risk"]
+ref_keys = ["adrian_boyarchenko_giannone2019", "chernozhukov_fernandez_val_galichon2010", "chen_dolado_gonzalo2021"]
+
+[ops."forecast.run"]
+concept = "multivariate/forecast"
+authority = 1.0
+aliases = ["forecast", "forecasts", "prediction"]
+
+[ops."handle.compare"]
+concept = "core/handles"
+authority = 0.85
+
+aliases = ["compare models", "compare fit metrics", "model comparison"]
+[ops."handle.diff-manifests"]
+concept = "core/handles"
+authority = 0.65
+
+aliases = ["diff manifests", "compare manifests"]
+[ops."handle.export-script"]
+concept = "core/handles"
+authority = 0.75
+
+aliases = ["export script", "export julia script"]
+[ops."handle.info"]
+concept = "core/handles"
+authority = 1.0
+
+aliases = ["handle info", "inspect handle"]
+[ops."handle.keys"]
+concept = "core/handles"
+authority = 0.95
+
+aliases = ["bundle keys", "jld2 keys", "list keys", "inspect bundle keys"]
+[ops."handle.manifest"]
+concept = "core/handles"
+authority = 0.75
+
+aliases = ["provenance manifest", "handle manifest"]
+[ops."handle.reproduce"]
+concept = "core/handles"
+authority = 0.8
+
+aliases = ["reproduce model", "replay recipe"]
+[ops."handle.show"]
+concept = "core/handles"
+authority = 0.95
+
+aliases = ["handle show", "inspect table", "preview handle"]
+[ops."hd"]
+concept = "multivariate/post-est"
+authority = 1.0
+aliases = ["hd", "historical decomposition"]
+ref_keys = ["kilian_lutkepohl2017"]
+
+[ops."identify.arias"]
+concept = "multivariate/svar-id"
+authority = 0.85
+aliases = ["arias", "zero sign restrictions"]
+ref_keys = ["arias_rubio_ramirez_waggoner2018"]
+
+[ops."identify.arias-bayesian"]
+concept = "multivariate/svar-id"
+authority = 0.75
+ref_keys = ["arias_rubio_ramirez_waggoner2018"]
+
+aliases = ["arias bayesian", "bayesian zero sign"]
+[ops."identify.cholesky"]
+concept = "multivariate/svar-id"
+authority = 0.9
+aliases = ["cholesky", "cholesky svar"]
+ref_keys = ["sims1980", "lutkepohl2005"]
+
+[ops."identify.cvm"]
+concept = "multivariate/svar-id"
+authority = 0.5
+aliases = ["cvm"]
+ref_keys = ["lewis2025", "herwartz_plodt2016"]
+
+[ops."identify.dcov"]
+concept = "multivariate/svar-id"
+authority = 0.55
+aliases = ["dcov"]
+ref_keys = ["lewis2025", "szekely_rizzo_bakirov2007", "matteson_tsay2017"]
+
+[ops."identify.external-volatility"]
+concept = "multivariate/svar-id"
+authority = 0.6
+ref_keys = ["rigobon2003", "lewis2025"]
+
+aliases = ["external volatility", "rigobon", "identification through heteroskedasticity"]
+[ops."identify.fastica"]
+concept = "multivariate/svar-id"
+authority = 0.75
+aliases = ["fastica", "ica svar"]
+ref_keys = ["lewis2025", "hyvarinen1999"]
+
+[ops."identify.garch"]
+concept = "multivariate/svar-id"
+authority = 0.6
+ref_keys = ["rigobon2003", "normandin_phaneuf2004", "lewis2025"]
+
+aliases = ["garch svar", "normandin phaneuf"]
+[ops."identify.gmm-moments"]
+concept = "multivariate/svar-id"
+authority = 0.5
+ref_keys = ["keweloh2021", "lanne_luoto2021", "lewis2025"]
+
+aliases = ["gmm svar", "keweloh"]
+[ops."identify.hsic"]
+concept = "multivariate/svar-id"
+authority = 0.55
+aliases = ["hsic"]
+ref_keys = ["lewis2025", "gretton2005"]
+
+[ops."identify.jade"]
+concept = "multivariate/svar-id"
+authority = 0.55
+aliases = ["jade"]
+ref_keys = ["lewis2025", "cardoso_souloumiac1993"]
+
+[ops."identify.lewis-tvv"]
+concept = "multivariate/svar-id"
+authority = 0.55
+ref_keys = ["lewis2021", "lewis2025"]
+
+aliases = ["lewis tvv", "time varying volatility svar"]
+[ops."identify.long-run"]
+concept = "multivariate/svar-id"
+authority = 0.85
+aliases = ["blanchard quah", "long run svar"]
+ref_keys = ["blanchard_quah1989"]
+
+[ops."identify.markov-switching"]
+concept = "multivariate/svar-id"
+authority = 0.6
+ref_keys = ["rigobon2003", "lanne_lutkepohl2008", "lewis2025"]
+
+aliases = ["markov switching svar", "lanne lutkepohl"]
+[ops."identify.max-share"]
+concept = "multivariate/svar-id"
+authority = 0.75
+ref_keys = ["francis_owyang_roush_dicecio2014", "barsky_sims2011", "angeletos_collard_dellas2020", "uhlig2004gnp"]
+
+aliases = ["max share", "barsky sims", "business cycle anatomy"]
+[ops."identify.mixture-normal"]
+concept = "multivariate/svar-id"
+authority = 0.5
+ref_keys = ["lanne_meitz_saikkonen2017", "lewis2025", "lanne_lutkepohl2010"]
+
+aliases = ["mixture normal svar"]
+[ops."identify.narrative"]
+concept = "multivariate/svar-id"
+authority = 0.85
+aliases = ["narrative sign restrictions", "antolin diaz"]
+ref_keys = ["arias_rubio_ramirez_waggoner2018"]
+
+[ops."identify.nongaussian-ml"]
+concept = "multivariate/svar-id"
+authority = 0.65
+ref_keys = ["lanne_meitz_saikkonen2017", "lewis2025"]
+
+aliases = ["nongaussian ml", "non gaussian ml"]
+[ops."identify.pml"]
+concept = "multivariate/svar-id"
+authority = 0.5
+ref_keys = ["lanne_meitz_saikkonen2017", "lewis2025", "gourieroux_monfort_renne2017"]
+
+aliases = ["pseudo ml svar", "pml svar"]
+[ops."identify.proxy"]
+concept = "multivariate/svar-id"
+authority = 0.9
+aliases = ["proxy svar", "external instrument svar", "mertens ravn"]
+virtual_ids = ["estimate.multivariate.proxy-svar"]
+ref_keys = ["mertens_ravn2013", "stock_watson2018", "jentsch_lunsford2019", "montiel_olea_stock_watson2021"]
+
+[ops."identify.robust-bayes"]
+concept = "multivariate/svar-id"
+authority = 0.65
+ref_keys = ["giacomini_kitagawa2021", "gafarov_meier_montiel_olea2018", "baumeister_hamilton2015"]
+
+aliases = ["robust bayes", "giacomini kitagawa"]
+[ops."identify.sign"]
+concept = "multivariate/svar-id"
+authority = 0.9
+aliases = ["sign restrictions"]
+ref_keys = ["rubio_ramirez2010", "baumeister_hamilton2015", "fry_pagan2011", "inoue_kilian2013", "inoue_kilian2022", "montiel_olea_plagborg_moller2019"]
+
+[ops."identify.skew-normal"]
+concept = "multivariate/svar-id"
+authority = 0.5
+ref_keys = ["lanne_meitz_saikkonen2017", "lewis2025", "azzalini1985"]
+
+aliases = ["skew normal svar"]
+[ops."identify.smooth-transition"]
+concept = "multivariate/svar-id"
+authority = 0.55
+ref_keys = ["lutkepohl_netsunajev2017", "lewis2025"]
+
+aliases = ["smooth transition svar", "lutkepohl netsunajev"]
+[ops."identify.sobi"]
+concept = "multivariate/svar-id"
+authority = 0.55
+aliases = ["sobi"]
+ref_keys = ["lewis2025", "belouchrani1997"]
+
+[ops."identify.student-t"]
+concept = "multivariate/svar-id"
+authority = 0.55
+ref_keys = ["lanne_meitz_saikkonen2017", "lewis2025"]
+
+aliases = ["student t svar"]
+[ops."identify.svec"]
+concept = "multivariate/vecm"
+authority = 0.75
+ref_keys = ["king_plosser_stock_watson1991", "gonzalo_ng2001", "lutkepohl2005", "warne1993"]
+
+aliases = ["svec", "structural vecm", "permanent transitory"]
+[ops."identify.uhlig"]
+concept = "multivariate/svar-id"
+authority = 0.7
+ref_keys = ["mountford_uhlig2009", "uhlig2005"]
+
+aliases = ["uhlig", "mountford uhlig", "penalty function svar"]
+[ops."io.aggregate"]
+concept = "io/networks"
+authority = 0.7
+
+aliases = ["aggregate io sectors", "sector aggregation"]
+[ops."io.balance"]
+concept = "io/networks"
+authority = 0.8
+ref_keys = ["junius_oosterhaven2003", "lenzen_wood_gallego2007", "temurshoev_miller_bouwmeester2013", "bacharach1970", "miller_blair_2009"]
+
+aliases = ["ras", "ras balancing", "gras", "biproportional", "balance input output", "balance io table"]
+[ops."io.bf.domar"]
+concept = "io/networks"
+authority = 0.75
+
+aliases = ["domar", "domar weights", "domar weight"]
+[ops."io.bf.equilibrium"]
+concept = "io/networks"
+authority = 0.75
+ref_keys = ["baqaee_farhi_2019", "baqaee_farhi_2020", "atalay_2017"]
+
+aliases = ["baqaee farhi equilibrium", "production network equilibrium"]
+[ops."io.bf.hulten"]
+concept = "io/networks"
+authority = 0.8
+aliases = ["hulten", "baqaee farhi", "hulten theorem", "hulten domar"]
+
+[ops."io.bf.misallocation"]
+concept = "io/networks"
+authority = 0.7
+ref_keys = ["baqaee_farhi_2020", "baqaee_farhi_2019"]
+
+aliases = ["misallocation", "allocative efficiency", "baqaee farhi misallocation"]
+[ops."io.bf.network"]
+concept = "io/networks"
+authority = 0.7
+ref_keys = ["baqaee_farhi_2019", "baqaee_farhi_2020", "atalay_2017", "miller_blair_2009"]
+
+aliases = ["production network", "build production network"]
+[ops."io.bf.shock"]
+concept = "io/networks"
+authority = 0.65
+ref_keys = ["baqaee_farhi_2019"]
+
+aliases = ["network shock curve", "nonlinear shock curve"]
+[ops."io.bf.wedge-decomp"]
+concept = "io/networks"
+authority = 0.7
+ref_keys = ["baqaee_farhi_2020", "baqaee_farhi_2019"]
+
+aliases = ["wedge decomposition", "baqaee farhi wedge"]
+[ops."io.build"]
+concept = "io/networks"
+authority = 0.8
+ref_keys = ["leontief1936", "ghosh1958", "miller_blair_2009"]
+
+[ops."io.direct-coefficients"]
+concept = "io/networks"
+authority = 0.7
+
+aliases = ["technical coefficients", "direct coefficients"]
+[ops."io.export-decomp"]
+concept = "io/networks"
+authority = 0.75
+ref_keys = ["koopman_wang_wei2014", "hummels_ishii_yi2001", "miller_blair_2009"]
+
+aliases = ["export decomposition", "koopman wang wei", "kww", "trade in value added", "tiva"]
+[ops."io.footprint"]
+concept = "io/networks"
+authority = 0.8
+ref_keys = ["leontief1936", "miller_blair_2009"]
+
+aliases = ["environmental footprint", "carbon footprint", "leontief footprint"]
+[ops."io.ghosh"]
+concept = "io/networks"
+authority = 0.9
+aliases = ["ghosh", "ghosh inverse", "ghosh model"]
+ref_keys = ["ghosh1958", "miller_blair_2009"]
+
+[ops."io.hypothetical-extraction"]
+concept = "io/networks"
+authority = 0.75
+ref_keys = ["dietzenbacher_lahr2013", "miller_blair_2009"]
+
+aliases = ["hypothetical extraction"]
+[ops."io.impact"]
+concept = "io/networks"
+authority = 0.75
+ref_keys = ["miller_blair_2009"]
+
+aliases = ["io impact", "final demand impact"]
+[ops."io.key-sectors"]
+concept = "io/networks"
+authority = 0.8
+
+aliases = ["key sectors"]
+[ops."io.leontief"]
+concept = "io/networks"
+authority = 1.0
+aliases = ["input output", "leontief", "leontief inverse", "io"]
+ref_keys = ["leontief1936", "miller_blair_2009"]
+
+[ops."io.linkages"]
+concept = "io/networks"
+authority = 0.85
+ref_keys = ["rasmussen1956", "hirschman1958", "miller_blair_2009"]
+
+aliases = ["backward linkages", "forward linkages", "rasmussen hirschman"]
+[ops."io.multipliers"]
+concept = "io/networks"
+authority = 0.95
+aliases = ["io multipliers"]
+ref_keys = ["miller_blair_2009"]
+
+[ops."io.network-stats"]
+concept = "io/networks"
+authority = 0.7
+ref_keys = ["dietzenbacher_romero_bosma2005", "gabaix2011", "miller_blair_2009"]
+
+aliases = ["io network stats", "average propagation length", "apl"]
+[ops."io.price-model"]
+concept = "io/networks"
+authority = 0.75
+ref_keys = ["miller_blair_2009", "oosterhaven1988"]
+
+aliases = ["io price model", "cost push price model"]
+[ops."io.sda"]
+concept = "io/networks"
+authority = 0.8
+ref_keys = ["dietzenbacher_los1998", "miller_blair_2009"]
+
+aliases = ["sda", "structural decomposition", "structural decomposition analysis", "dietzenbacher los"]
+[ops."io.vertical-spec"]
+concept = "io/networks"
+authority = 0.75
+ref_keys = ["hummels_ishii_yi2001", "koopman_wang_wei2014", "miller_blair_2009"]
+
+aliases = ["vertical specialization", "hummels ishii yi"]
+[ops."irf"]
+concept = "multivariate/post-est"
+authority = 1.0
+aliases = ["irf", "impulse response", "impulse response function"]
+ref_keys = ["lutkepohl2005", "kilian1998"]
+
+[ops."job.cancel"]
+concept = "control/jobs"
+authority = 0.85
+
+aliases = ["cancel job"]
+[ops."job.list"]
+concept = "control/jobs"
+authority = 0.8
+
+aliases = ["list jobs", "job queue"]
+[ops."job.result"]
+concept = "control/jobs"
+authority = 0.9
+
+aliases = ["job result"]
+[ops."job.status"]
+concept = "control/jobs"
+authority = 0.9
+
+aliases = ["job status"]
+[ops."job.submit"]
+concept = "control/jobs"
+authority = 0.95
+
+aliases = ["submit job", "async job", "background job"]
+[ops."job.wait"]
+concept = "control/jobs"
+authority = 0.85
+
+aliases = ["wait for job"]
+[ops."math.conley-se"]
+concept = "math/covariance"
+authority = 0.9
+aliases = ["conley", "conley se", "spatial se"]
+virtual_ids = ["math.conley"]
+
+[ops."math.lrcov"]
+concept = "math/covariance"
+authority = 0.8
+
+aliases = ["lrcov", "long run covariance"]
+[ops."math.lrvar"]
+concept = "math/covariance"
+authority = 0.85
+ref_keys = ["andrews1991", "newey_west1994", "andrews_monahan1992", "den_haan_levin1997"]
+
+aliases = ["lrvar", "long run variance", "andrews hac"]
+[ops."math.midas-weights"]
+concept = "math/utilities"
+authority = 0.65
+
+aliases = ["midas weights", "beta lag", "almon"]
+[ops."math.news-impact"]
+concept = "math/utilities"
+authority = 0.65
+
+aliases = ["news impact curve"]
+[ops."math.robust-inv"]
+concept = "math/utilities"
+authority = 0.6
+
+aliases = ["robust inv", "moore penrose", "pseudoinverse"]
+[ops."math.safe-cholesky"]
+concept = "math/utilities"
+authority = 0.6
+
+aliases = ["safe cholesky", "jittered cholesky"]
+[ops."math.vcov"]
+concept = "math/covariance"
+authority = 0.95
+aliases = ["nw", "hac", "newey west", "varhac"]
+virtual_ids = ["math.hac", "math.newey-west"]
+
+[ops."math.wild-cluster"]
+concept = "math/covariance"
+authority = 0.85
+aliases = ["wild cluster bootstrap"]
+
+[ops."nowcast.news"]
+concept = "multivariate/nowcast"
+authority = 0.85
+ref_keys = ["banbura_modugno2014"]
+
+aliases = ["nowcast news", "vintage revision", "news decomposition"]
+[ops."nowcast.run"]
+concept = "multivariate/nowcast"
+authority = 1.0
+ref_keys = ["banbura_modugno2014"]
+
+aliases = ["nowcast", "nowcasting"]
+[ops."plot"]
+concept = "plotting/figures"
+authority = 1.0
+
+aliases = ["plot figure", "export svg", "export png", "export pdf", "save plot", "render chart", "batch plot", "interactive html plot"]
+[ops."predict"]
+concept = "multivariate/post-est"
+authority = 0.9
+
+aliases = ["fitted values", "in sample prediction"]
+[ops."regression.bacon"]
+concept = "regression/did-causal"
+authority = 0.7
+aliases = ["bacon decomposition", "goodman bacon"]
+ref_keys = ["goodman_bacon2021"]
+
+[ops."regression.honest-did"]
+concept = "regression/did-causal"
+authority = 0.75
+aliases = ["honest did", "rambachan roth"]
+ref_keys = ["rambachan_roth2023", "armstrong_kolesar2018"]
+
+[ops."regression.influence"]
+concept = "regression/diagnostics"
+authority = 0.8
+ref_keys = ["belsley_kuh_welsch1980", "cook1977"]
+
+aliases = ["influence stats", "cooks distance", "dffits", "leverage"]
+[ops."regression.irr"]
+concept = "regression/discrete-count"
+authority = 0.65
+aliases = ["irr", "incidence rate ratio"]
+
+[ops."regression.marginal-effects"]
+concept = "regression/discrete-count"
+authority = 0.85
+aliases = ["ame", "marginal effects"]
+virtual_ids = ["estimate.regression.marginal-effects"]
+ref_keys = ["cameron_trivedi2005"]
+
+[ops."regression.odds-ratio"]
+concept = "regression/discrete-count"
+authority = 0.8
+aliases = ["odds ratio"]
+virtual_ids = ["estimate.regression.odds-ratio"]
+
+[ops."regression.vif"]
+concept = "regression/diagnostics"
+authority = 0.85
+aliases = ["vif", "variance inflation factor"]
+
+[ops."report"]
+concept = "reporting/tables"
+authority = 1.0
+aliases = [{ alias = "export latex", implied = { backend = "latex" } }, { alias = "latex table", implied = { backend = "latex" } }, { alias = "latex publication", implied = { backend = "latex" } }, "publication regression table"]
+virtual_ids = [{ id = "report.latex", implied = { backend = "latex" } }, { id = "report.html", implied = { backend = "html" } }]
+
+[ops."report.refs"]
+concept = "reporting/tables"
+authority = 0.95
+aliases = [{ alias = "bibtex", implied = { format = "bibtex" } }, "citations", "bibliography", "bibliographic citation", "model citations", "aea citation", "cite model"]
+virtual_ids = [{ id = "report.bibtex", implied = { format = "bibtex" } }]
+
+[ops."residuals"]
+concept = "multivariate/post-est"
+authority = 0.85
+
+aliases = ["model residuals", "extract residuals"]
+[ops."run"]
+concept = "control/dag"
+authority = 1.0
+
+aliases = ["dag pipeline", "pipeline runner", "execute dag", "workflow json"]
+[ops."schema"]
+concept = "control/discovery"
+authority = 1.0
+
+aliases = ["discover ops", "search schema", "json schema", "list operations"]
+[ops."select.arima-order"]
+concept = "timeseries/arima"
+authority = 0.85
+ref_keys = ["hyndman_khandakar2008"]
+
+aliases = ["arima order", "select arima order"]
+[ops."select.dynamic-factors"]
+concept = "multivariate/factors"
+authority = 0.75
+
+aliases = ["select dynamic factors", "number of dynamic factors"]
+[ops."select.factors"]
+concept = "multivariate/factors"
+authority = 0.85
+
+aliases = ["bai ng", "ahn horenstein", "onatski", "number of factors", "number of static factors", "static factors", "select factors"]
+[ops."select.gdfm-factors"]
+concept = "multivariate/factors"
+authority = 0.65
+
+aliases = ["hallin liska", "select gdfm factors", "gdfm rank"]
+[ops."select.gmm-mmsc"]
+concept = "regression/iv-systems"
+authority = 0.55
+
+aliases = ["gmm mmsc", "moment selection"]
+[ops."select.gmm-moments"]
+concept = "regression/iv-systems"
+authority = 0.5
+ref_keys = ["andrews1999_msc", "hall_inoue_jana_shin2007", "lanne_luoto2021"]
+
+aliases = ["gmm moments", "lanne luoto moments"]
+[ops."select.lag-order"]
+concept = "multivariate/var"
+authority = 1.0
+aliases = ["lag length", "lag order", "optimal lag length", "select lag length", "select optimal lag length for var"]
+
+[ops."select.pvar-lags"]
+concept = "multivariate/var"
+authority = 0.6
+
+aliases = ["pvar lags", "andrews lu", "mmsc pvar"]
+[ops."select.qfm-factors"]
+concept = "multivariate/factors"
+authority = 0.55
+
+aliases = ["select qfm factors", "quantile factor count"]
+[ops."select.variables"]
+concept = "regression/penalized-select"
+authority = 0.8
+ref_keys = ["hoover_perez1999", "hendry_krolzig2005", "pretis2018"]
+
+aliases = ["variable selection", "stepwise selection", "best subset", "gets", "autometrics"]
+[ops."select.vecm-rank"]
+concept = "multivariate/vecm"
+authority = 0.85
+
+aliases = ["cointegrating rank", "vecm rank", "select vecm rank"]
+[ops."serve"]
+concept = "control/daemon"
+authority = 0.95
+
+aliases = ["mcp server", "serve mcp", "stdio mcp"]
+[ops."skill.install"]
+concept = "control/discovery"
+authority = 0.75
+
+aliases = ["install skill", "agent skill"]
+[ops."skill.print"]
+concept = "control/discovery"
+authority = 0.75
+
+aliases = ["print skill"]
+[ops."spectral.acf"]
+concept = "timeseries/spectral"
+authority = 0.9
+aliases = ["acf", "autocorrelation function"]
+
+[ops."spectral.band-power"]
+concept = "timeseries/spectral"
+authority = 0.6
+
+aliases = ["band power"]
+[ops."spectral.ccf"]
+concept = "timeseries/spectral"
+authority = 0.75
+aliases = ["ccf", "cross correlation"]
+
+[ops."spectral.coherence"]
+concept = "timeseries/spectral"
+authority = 0.75
+
+aliases = ["coherence", "squared coherence"]
+[ops."spectral.cross"]
+concept = "timeseries/spectral"
+authority = 0.75
+
+aliases = ["cross spectrum", "cross spectral density"]
+[ops."spectral.density"]
+concept = "timeseries/spectral"
+authority = 0.95
+
+aliases = ["spectral density", "power spectrum", "welch spectrum"]
+[ops."spectral.pacf"]
+concept = "timeseries/spectral"
+authority = 0.85
+aliases = ["pacf", "partial autocorrelation"]
+
+[ops."spectral.periodogram"]
+concept = "timeseries/spectral"
+authority = 0.8
+
+aliases = ["periodogram"]
+[ops."spectral.transfer"]
+concept = "timeseries/spectral"
+authority = 0.65
+
+aliases = ["transfer function", "gain function"]
+[ops."structural.abcd"]
+concept = "structural/estimate"
+authority = 0.75
+ref_keys = ["fernandez_villaverde_rubio_ramirez_sargent_watson2007"]
+
+aliases = ["abcd", "fernandez villaverde", "minimal state space", "invertibility"]
+[ops."structural.asset-pricing"]
+concept = "structural/ha-finance"
+authority = 0.8
+ref_keys = ["epstein_zin1989", "bansal_yaron2004", "rudebusch_swanson2012", "basu_bundick2017"]
+
+aliases = ["asset pricing", "epstein zin", "equity premium", "risk free rate", "hansen jagannathan"]
+[ops."structural.autocovariance"]
+concept = "structural/estimate"
+authority = 0.65
+
+aliases = ["dsge autocovariance", "theoretical moments"]
+[ops."structural.build"]
+concept = "structural/models"
+authority = 0.95
+
+aliases = ["build economy", "dsl model", "compile dsl"]
+[ops."structural.compile"]
+concept = "structural/models"
+authority = 0.8
+
+aliases = ["compile economy"]
+[ops."structural.debt-laffer"]
+concept = "structural/ha-finance"
+authority = 0.75
+ref_keys = ["arellano2008", "chatterjee_eyigungor2012"]
+
+aliases = ["debt laffer", "debt laffer curve"]
+[ops."structural.default-event-study"]
+concept = "structural/ha-finance"
+authority = 0.7
+ref_keys = ["arellano2008", "aguiar_gopinath2006", "chatterjee_eyigungor2012"]
+
+aliases = ["default event study", "sovereign default event"]
+[ops."structural.determinacy"]
+concept = "structural/solve"
+authority = 0.85
+
+aliases = ["determinacy", "blanchard kahn check", "indeterminacy"]
+[ops."structural.estimate"]
+concept = "structural/estimate"
+authority = 1.0
+aliases = ["smc", "smc2", "hmc", "nuts", "rwmh", "dsge estimate"]
+ref_keys = ["herbst_schorfheide2015", "herbst_schorfheide2014", "an_schorfheide2007"]
+
+[ops."structural.ha-diagnostics"]
+concept = "structural/ha-finance"
+authority = 0.85
+
+aliases = ["ha diagnostics", "euler residual", "hand to mouth", "winberry", "wealth distribution", "mpc"]
+[ops."structural.identification"]
+concept = "structural/estimate"
+authority = 0.8
+
+aliases = ["iskrev", "dsge identification", "local identification"]
+[ops."structural.information"]
+concept = "structural/models"
+authority = 0.75
+
+aliases = ["information structure", "dispersed information", "sticky information", "rational inattention"]
+[ops."structural.likelihood"]
+concept = "structural/estimate"
+authority = 0.85
+
+aliases = ["dsge likelihood", "kalman likelihood", "whittle likelihood"]
+[ops."structural.observe"]
+concept = "structural/models"
+authority = 0.8
+
+aliases = ["observation model", "measurement equations"]
+[ops."structural.occbin"]
+concept = "structural/solve"
+authority = 0.9
+aliases = ["occbin", "zlb", "zero lower bound"]
+ref_keys = ["guerrieri_iacoviello2015"]
+
+[ops."structural.policy.causal-effects"]
+concept = "structural/policy"
+authority = 0.9
+ref_keys = ["mckay_wolf2023", "barnichon_mesters2023", "caravello_mckay_wolf2025"]
+
+aliases = ["policy causal effects", "causal effects matrix", "rate wedge jacobian", "policy multipliers"]
+[ops."structural.policy.counterfactual-rule"]
+concept = "structural/policy"
+authority = 0.95
+aliases = ["mckay wolf", "counterfactual rule", "sims zha", "policy rule counterfactual", "behavioral counterfactual", "cognitive discounting", "stacked rule", "rate peg", "ngdp targeting", "policy zlb floor"]
+ref_keys = ["mckay_wolf2023", "caravello_mckay_wolf2025"]
+
+[ops."structural.policy.lucas-wedge"]
+concept = "structural/policy"
+authority = 0.85
+aliases = ["lucas wedge", "lucas critique wedge", "lucas wedge decomposition", "news vs surprise", "anticipation wedge", "sims zha surprise"]
+virtual_ids = ["structural.policy.lucas-wedge-decomp"]
+ref_keys = ["mckay_wolf2023", "caravello_mckay_wolf2025"]
+
+[ops."structural.policy.model-average"]
+concept = "structural/policy"
+authority = 0.7
+ref_keys = ["ravenna2007", "sims2012_news", "fernandez_villaverde_rubio_ramirez_sargent_watson2007"]
+
+aliases = ["model average policy", "model bank average", "compare dsge svar irf", "dsge svar audit"]
+[ops."structural.policy.modesty"]
+concept = "structural/policy"
+authority = 0.85
+aliases = ["modesty test", "leeper zha", "modesty diagnostic", "leeper zha 2003", "policy modesty", "mahalanobis shock test"]
+virtual_ids = ["structural.policy.modesty-test"]
+ref_keys = ["mckay_wolf2023", "caravello_mckay_wolf2025"]
+
+[ops."structural.policy.news-matrix"]
+concept = "structural/policy"
+authority = 0.85
+ref_keys = ["mckay_wolf2023", "barnichon_mesters2023", "caravello_mckay_wolf2025"]
+
+aliases = ["policy news matrix", "news matrix", "anticipated policy shock matrix", "square news matrix"]
+[ops."structural.policy.opp"]
+concept = "structural/policy"
+authority = 0.95
+aliases = ["opp", "optimal policy projections", "barnichon mesters", "barnichon mesters 2023", "constrained opp", "zlb opp", "sufficient statistics policy", "policy loss"]
+ref_keys = ["barnichon_mesters2023"]
+
+[ops."structural.policy.optimal"]
+concept = "structural/policy"
+authority = 1.0
+aliases = ["optimal policy", { alias = "optimal rule", implied = { action = "rule" } }, "optimal policy path", "targeting rule", "optimal targeting rule", "ramsey optimal policy", "zlb optimal policy"]
+virtual_ids = [{ id = "structural.policy.optimal-rule", implied = { action = "rule" }, note = "use structural.policy.optimal --action rule" }, { id = "structural.policy.optimal-policy", implied = { action = "policy" }, note = "use structural.policy.optimal --action policy" }]
+ref_keys = ["mckay_wolf2023", "caravello_mckay_wolf2025"]
+
+[ops."structural.policy.spanning"]
+concept = "structural/policy"
+authority = 0.8
+aliases = ["spanning diagnostic", "spanning test", "causal menu spanning", "empirical vs structural counterfactual"]
+virtual_ids = ["structural.policy.spanning-test"]
+ref_keys = ["caravello_mckay_wolf2025", "mckay_wolf2023"]
+
+[ops."structural.posterior-summary"]
+concept = "structural/estimate"
+authority = 0.8
+
+aliases = ["posterior summary", "geweke", "effective sample size", "mcmc diagnostics"]
+[ops."structural.predictive"]
+concept = "structural/estimate"
+authority = 0.75
+
+aliases = ["posterior predictive", "prior predictive"]
+[ops."structural.preset"]
+concept = "structural/models"
+authority = 1.0
+aliases = ["dsge", "smets wouters", "aiyagari", "hank", "krusell smith", "huggett", "rbc", "new keynesian", "nk", "bansal yaron", "mankiw reis", "woodford", "blanchard olg", "olg", "dmp", "sam", "cet", "kmv", "afrouzi yang"]
+
+[ops."structural.priors"]
+concept = "structural/models"
+authority = 0.8
+
+aliases = ["dsge priors", "bayesian priors"]
+[ops."structural.simulate"]
+concept = "structural/estimate"
+authority = 0.85
+
+aliases = ["simulate dsge", "dsge simulation"]
+[ops."structural.smoother"]
+concept = "structural/estimate"
+authority = 0.85
+
+aliases = ["kalman smoother dsge", "dsge smoother", "state smoother"]
+[ops."structural.solve"]
+concept = "structural/solve"
+authority = 1.0
+aliases = ["dsge solve", "ssj", "hjb", "kfe", "perturbation", "projection", "solve dsge", "gensys", "klein", "blanchard kahn", "collocation", "vfi", "pfi", "perfect foresight"]
+ref_keys = ["sims2002", "blanchard_kahn1980"]
+
+[ops."structural.sovereign-moments"]
+concept = "structural/ha-finance"
+authority = 0.95
+aliases = ["sovereign default", "arellano"]
+ref_keys = ["arellano2008", "chatterjee_eyigungor2012", "hatchondo_martinez_sapriza2010"]
+
+[ops."structural.ssj-jacobian"]
+concept = "structural/solve"
+authority = 0.8
+
+aliases = ["ssj jacobian", "sequence space jacobian", "auclert"]
+[ops."structural.steady-state"]
+concept = "structural/solve"
+authority = 0.9
+virtual_ids = ["structural.steady_state"]
+
+aliases = ["steady state", "deterministic steady state"]
+[ops."structural.sticky-truncate"]
+concept = "structural/solve"
+authority = 0.55
+
+aliases = ["sticky truncation", "sticky info truncate"]
+[ops."structural.stochastic-steady-state"]
+concept = "structural/solve"
+authority = 0.7
+ref_keys = ["epstein_zin1989", "caldara_etal2012", "andreasen_etal2018", "basu_bundick2017"]
+
+aliases = ["stochastic steady state", "risky steady state", "sss"]
+[ops."structural.transition"]
+concept = "structural/solve"
+authority = 0.85
+
+aliases = ["transition path", "mit shock", "transitional dynamics"]
+[ops."structural.update-params"]
+concept = "structural/models"
+authority = 0.75
+
+aliases = ["update params", "update parameters"]
+[ops."sweep"]
+concept = "control/sweep"
+authority = 1.0
+
+aliases = ["parameter sweep", "grid search", "homotopy continuation", "homotopy sweep", "halton sweep", "sobol sweep"]
+[ops."test.adf"]
+concept = "teststat/unitroot"
+authority = 1.0
+aliases = ["adf", "dickey fuller", "augmented dickey fuller", "unit root", "df"]
+virtual_ids = ["test.df", "test.unit-root"]
+ref_keys = ["dickey_fuller1979"]
+
+[ops."test.adf-2break"]
+concept = "teststat/unitroot"
+authority = 0.65
+
+aliases = ["two break adf", "adf 2break"]
+[ops."test.alpha-restriction"]
+concept = "teststat/cointegration"
+authority = 0.55
+ref_keys = ["johansen1991", "johansen1995", "johansen_juselius1990"]
+
+aliases = ["alpha restriction"]
+[ops."test.anderson-rubin"]
+concept = "teststat/spec-forecast"
+authority = 0.8
+
+aliases = ["anderson rubin", "weak iv robust test"]
+[ops."test.andrews"]
+concept = "teststat/breaks"
+authority = 0.85
+aliases = ["quandt andrews", "sup wald"]
+ref_keys = ["andrews1993", "andrews_ploberger1994", "hansen1997"]
+
+[ops."test.anova"]
+concept = "teststat/spec-forecast"
+authority = 0.75
+
+aliases = ["anova", "welch anova", "one way anova"]
+[ops."test.arch-lm"]
+concept = "teststat/diagnostics"
+authority = 0.85
+aliases = ["arch lm"]
+
+[ops."test.arellano-bond-ar"]
+concept = "teststat/panel"
+authority = 0.75
+
+aliases = ["arellano bond ar", "ar1 ar2 panel test", "dynamic panel autocorrelation"]
+[ops."test.bai-perron"]
+concept = "teststat/breaks"
+authority = 1.0
+aliases = ["bai perron", "structural break", "changepoint"]
+ref_keys = ["bai_perron1998", "bai_perron2003"]
+
+[ops."test.bartlett-white-noise"]
+concept = "teststat/diagnostics"
+authority = 0.6
+
+aliases = ["bartlett white noise", "cumulative periodogram"]
+[ops."test.bds"]
+concept = "teststat/diagnostics"
+authority = 0.7
+aliases = ["bds"]
+ref_keys = ["bds1996", "brock_hsieh_lebaron1991"]
+
+[ops."test.beta-restriction"]
+concept = "teststat/cointegration"
+authority = 0.55
+ref_keys = ["johansen1991", "johansen1995", "johansen_juselius1990"]
+
+aliases = ["beta restriction"]
+[ops."test.bounds"]
+concept = "teststat/cointegration"
+authority = 0.85
+ref_keys = ["pesaran_shin_smith2001", "narayan2005"]
+
+aliases = ["bounds test", "ardl bounds", "pesaran shin smith"]
+[ops."test.box-pierce"]
+concept = "teststat/diagnostics"
+authority = 0.7
+
+aliases = ["box pierce"]
+[ops."test.brant"]
+concept = "teststat/spec-forecast"
+authority = 0.65
+
+aliases = ["brant test", "parallel lines test", "proportional odds test"]
+[ops."test.breitung"]
+concept = "teststat/panel"
+authority = 0.7
+ref_keys = ["breitung2000"]
+
+aliases = ["breitung"]
+[ops."test.breusch-godfrey"]
+concept = "teststat/diagnostics"
+authority = 1.0
+aliases = ["breusch godfrey", "serial correlation", "autocorrelation"]
+virtual_ids = ["test.serial-correlation", "test.autocorrelation"]
+ref_keys = ["breusch1978", "godfrey1978"]
+
+[ops."test.breusch-pagan"]
+concept = "teststat/diagnostics"
+authority = 0.95
+aliases = ["breusch pagan", "koenker"]
+ref_keys = ["breusch_pagan1979", "koenker1981"]
+
+[ops."test.breusch-pagan-lm"]
+concept = "teststat/panel"
+authority = 0.7
+
+aliases = ["breusch pagan lm", "random effects lm test"]
+[ops."test.chow"]
+concept = "teststat/breaks"
+authority = 0.85
+ref_keys = ["chow1960"]
+
+aliases = ["chow test", "known breakpoint"]
+[ops."test.clark-west"]
+concept = "teststat/spec-forecast"
+authority = 0.8
+ref_keys = ["clark_west2007"]
+
+aliases = ["clark west", "nested forecast test"]
+[ops."test.cor"]
+concept = "teststat/spec-forecast"
+authority = 0.75
+ref_keys = ["kendall1938", "spearman1904", "knight1966"]
+
+aliases = ["correlation test", "pearson correlation", "spearman rank", "kendall tau"]
+[ops."test.cusum"]
+concept = "teststat/breaks"
+authority = 0.8
+ref_keys = ["brown_durbin_evans1975"]
+
+aliases = ["cusum", "brown durbin evans"]
+[ops."test.cusumsq"]
+concept = "teststat/breaks"
+authority = 0.75
+ref_keys = ["brown_durbin_evans1975", "edgerton_wells1994"]
+
+aliases = ["cusumsq", "cusum of squares"]
+[ops."test.dfgls"]
+concept = "teststat/unitroot"
+authority = 0.8
+aliases = ["dfgls", "ers dfgls"]
+
+[ops."test.dh-causality"]
+concept = "teststat/panel"
+authority = 0.75
+ref_keys = ["dumitrescu_hurlin2012", "granger1969"]
+
+aliases = ["dumitrescu hurlin", "panel granger causality", "panel non causality"]
+[ops."test.diebold-mariano"]
+concept = "teststat/spec-forecast"
+authority = 1.0
+aliases = ["dm", "diebold mariano"]
+virtual_ids = ["test.dm", "test.dm-test"]
+ref_keys = ["diebold_mariano1995", "harvey_leybourne_newbold1997"]
+
+[ops."test.dispersion"]
+concept = "teststat/diagnostics"
+authority = 0.65
+ref_keys = ["cameron_trivedi1990", "cameron_trivedi2013"]
+
+aliases = ["overdispersion", "dispersion test", "cameron trivedi dispersion"]
+[ops."test.doornik-hansen"]
+concept = "teststat/diagnostics"
+authority = 0.75
+
+aliases = ["doornik hansen"]
+[ops."test.durbin-watson"]
+concept = "teststat/diagnostics"
+authority = 0.85
+aliases = ["durbin watson"]
+
+[ops."test.encompassing"]
+concept = "teststat/spec-forecast"
+authority = 0.7
+ref_keys = ["harvey_leybourne_newbold1998"]
+
+aliases = ["forecast encompassing", "chong hendry"]
+[ops."test.engle-granger"]
+concept = "teststat/cointegration"
+authority = 0.9
+aliases = ["engle granger"]
+ref_keys = ["engle_granger1987", "mackinnon2010"]
+
+[ops."test.equality"]
+concept = "teststat/spec-forecast"
+authority = 0.65
+ref_keys = ["mann_whitney1947", "kruskal_wallis1952", "wilcoxon1945", "bartlett1937", "brown_forsythe1974", "vanderwaerden1952"]
+
+aliases = ["equality test", "mann whitney", "kruskal wallis", "wilcoxon", "levene", "brown forsythe", "van der waerden"]
+[ops."test.ers"]
+concept = "teststat/unitroot"
+authority = 0.7
+aliases = ["ers"]
+ref_keys = ["ers1996"]
+
+[ops."test.factor-break"]
+concept = "teststat/breaks"
+authority = 0.6
+ref_keys = ["breitung_eickmeier2011", "chen_dolado_gonzalo2014", "han_inoue2015"]
+
+aliases = ["factor break", "breitung eickmeier", "han inoue"]
+[ops."test.fisher-johansen"]
+concept = "teststat/panel"
+authority = 0.7
+ref_keys = ["maddala_wu1999", "choi2001", "johansen1991"]
+
+aliases = ["fisher johansen"]
+[ops."test.fisher-panel"]
+concept = "teststat/panel"
+authority = 0.7
+ref_keys = ["maddala_wu1999", "choi2001"]
+
+aliases = ["fisher panel", "maddala wu", "choi panel"]
+[ops."test.fixed-effects"]
+concept = "teststat/panel"
+authority = 0.7
+
+aliases = ["fixed effects f test", "poolability test", "entity effects test"]
+[ops."test.fourier-adf"]
+concept = "teststat/unitroot"
+authority = 0.6
+
+aliases = ["fourier adf"]
+[ops."test.fourier-kpss"]
+concept = "teststat/unitroot"
+authority = 0.6
+
+aliases = ["fourier kpss"]
+[ops."test.fundamentalness"]
+concept = "teststat/spec-forecast"
+authority = 0.6
+ref_keys = ["chen_choi_escanciano2017"]
+
+aliases = ["fundamentalness", "invertibility test"]
+[ops."test.gaussian-vs-nongaussian"]
+concept = "teststat/spec-forecast"
+authority = 0.55
+
+aliases = ["gaussian vs nongaussian"]
+[ops."test.glejser"]
+concept = "teststat/diagnostics"
+authority = 0.7
+ref_keys = ["glejser1969"]
+
+aliases = ["glejser", "glejser test"]
+[ops."test.gph"]
+concept = "teststat/unitroot"
+authority = 0.65
+aliases = ["gph"]
+ref_keys = ["geweke_porter_hudak1983"]
+
+[ops."test.granger"]
+concept = "teststat/spec-forecast"
+authority = 1.0
+aliases = ["granger", "granger causality"]
+ref_keys = ["granger1969", "lutkepohl2005"]
+
+[ops."test.granger-all"]
+concept = "teststat/spec-forecast"
+authority = 0.75
+
+aliases = ["granger all", "all pairwise granger"]
+[ops."test.gregory-hansen"]
+concept = "teststat/cointegration"
+authority = 0.75
+
+aliases = ["gregory hansen", "regime shift cointegration"]
+[ops."test.gsadf"]
+concept = "teststat/unitroot"
+authority = 0.75
+aliases = ["gsadf", "bubble test"]
+ref_keys = ["psy2011", "psy2015", "phillips_shi2020"]
+
+[ops."test.hadri"]
+concept = "teststat/panel"
+authority = 0.75
+ref_keys = ["hadri2000"]
+
+aliases = ["hadri", "panel stationarity"]
+[ops."test.hansen-instability"]
+concept = "teststat/cointegration"
+authority = 0.65
+ref_keys = ["hansen1992_instability"]
+
+aliases = ["hansen instability"]
+[ops."test.hansen-j"]
+concept = "teststat/spec-forecast"
+authority = 0.9
+virtual_ids = ["test.overid"]
+
+aliases = ["hansen j", "j test", "overidentifying restrictions", "gmm overidentification"]
+[ops."test.hansen-linearity"]
+concept = "teststat/breaks"
+authority = 0.65
+ref_keys = ["hansen1996"]
+
+aliases = ["hansen linearity", "sup lm threshold"]
+[ops."test.harvey"]
+concept = "teststat/diagnostics"
+authority = 0.7
+ref_keys = ["harvey1976"]
+
+aliases = ["harvey test", "harvey heteroskedasticity"]
+[ops."test.hausman"]
+concept = "teststat/spec-forecast"
+authority = 0.9
+
+aliases = ["hausman", "hausman test", "fixed or random effects", "fe vs re", "hausman specification", "pmg vs mg"]
+[ops."test.hausman-iia"]
+concept = "teststat/spec-forecast"
+authority = 0.7
+
+aliases = ["hausman iia", "hausman mcfadden", "independence of irrelevant alternatives"]
+[ops."test.hegy"]
+concept = "teststat/unitroot"
+authority = 0.65
+aliases = ["hegy"]
+ref_keys = ["hegy1990", "beaulieu_miron1993"]
+
+[ops."test.henze-zirkler"]
+concept = "teststat/diagnostics"
+authority = 0.65
+
+aliases = ["henze zirkler"]
+[ops."test.ips"]
+concept = "teststat/panel"
+authority = 0.9
+aliases = ["ips", "im pesaran shin"]
+ref_keys = ["im_pesaran_shin2003"]
+
+[ops."test.jarque-bera"]
+concept = "teststat/diagnostics"
+authority = 0.9
+
+aliases = ["jarque bera", "jb test", "normality test"]
+[ops."test.johansen"]
+concept = "teststat/cointegration"
+authority = 1.0
+aliases = ["johansen", "cointegration", "cointegration test"]
+virtual_ids = ["test.cointegration"]
+ref_keys = ["johansen1991"]
+
+[ops."test.kao"]
+concept = "teststat/panel"
+authority = 0.75
+ref_keys = ["kao1999"]
+
+aliases = ["kao", "kao test"]
+[ops."test.kpss"]
+concept = "teststat/unitroot"
+authority = 0.95
+aliases = ["kpss", "stationarity", "stationarity test"]
+virtual_ids = ["test.stationarity"]
+ref_keys = ["kpss1992"]
+
+[ops."test.ljung-box"]
+concept = "teststat/diagnostics"
+authority = 0.9
+aliases = ["ljung box", "portmanteau"]
+
+[ops."test.ljung-box-squared"]
+concept = "teststat/diagnostics"
+authority = 0.7
+
+aliases = ["ljung box squared", "mcleod li", "squared residuals test"]
+[ops."test.llc"]
+concept = "teststat/panel"
+authority = 0.85
+aliases = ["llc", "levin lin chu"]
+ref_keys = ["levin_lin_chu2002"]
+
+[ops."test.lm"]
+concept = "teststat/spec-forecast"
+authority = 0.8
+ref_keys = ["rao1948", "silvey1959"]
+
+aliases = ["lagrange multiplier", "rao score", "score test", "lm test"]
+[ops."test.lm-unitroot"]
+concept = "teststat/unitroot"
+authority = 0.7
+
+aliases = ["lm unit root", "lee strazicich"]
+[ops."test.local-whittle"]
+concept = "teststat/unitroot"
+authority = 0.6
+ref_keys = ["robinson1995"]
+
+aliases = ["local whittle", "robinson 1995"]
+[ops."test.lr"]
+concept = "teststat/spec-forecast"
+authority = 0.85
+ref_keys = ["wilks1938", "neyman_pearson1933"]
+
+aliases = ["likelihood ratio", "likelihood ratio test", "lr test"]
+[ops."test.mardia"]
+concept = "teststat/diagnostics"
+authority = 0.7
+
+aliases = ["mardia", "mardia skewness", "mardia kurtosis"]
+[ops."test.mcar"]
+concept = "data/missing"
+authority = 0.9
+aliases = ["mcar", "little mcar", "test mcar little", "little 1988", "missing completely at random"]
+virtual_ids = ["test.mcar-little", "test.little-mcar"]
+ref_keys = ["little1988"]
+
+[ops."test.mincer-zarnowitz"]
+concept = "teststat/spec-forecast"
+authority = 0.75
+ref_keys = ["mincer_zarnowitz1969"]
+
+aliases = ["mincer zarnowitz", "forecast unbiasedness"]
+[ops."test.modified-wald"]
+concept = "teststat/panel"
+authority = 0.7
+
+aliases = ["modified wald", "groupwise heteroskedasticity"]
+[ops."test.moon-perron"]
+concept = "teststat/panel"
+authority = 0.65
+ref_keys = ["moon_perron2004"]
+
+aliases = ["moon perron"]
+[ops."test.negative-weights"]
+concept = "teststat/spec-forecast"
+authority = 0.7
+ref_keys = ["dechaisemartin_dhaultfoeuille2020"]
+
+aliases = ["negative weights", "de chaisemartin", "twfe negative weights"]
+[ops."test.ng-perron"]
+concept = "teststat/unitroot"
+authority = 0.7
+ref_keys = ["ng_perron2001"]
+
+aliases = ["ng perron"]
+[ops."test.normality-summary"]
+concept = "teststat/diagnostics"
+authority = 0.85
+ref_keys = ["jarque_bera1980", "mardia1970", "doornik_hansen2008", "henze_zirkler1990"]
+
+aliases = ["normality summary", "normality battery", "multivariate normality tests"]
+[ops."test.nyblom"]
+concept = "teststat/breaks"
+authority = 0.65
+
+aliases = ["nyblom", "parameter stability"]
+[ops."test.overidentification"]
+concept = "teststat/spec-forecast"
+authority = 0.75
+ref_keys = ["rubio_ramirez2010", "arias_rubio_ramirez_waggoner2018"]
+
+aliases = ["svar overidentification"]
+[ops."test.panel-unit-root-summary"]
+concept = "teststat/panel"
+authority = 0.85
+
+aliases = ["panel unit root summary", "panel unit root battery"]
+[ops."test.panic"]
+concept = "teststat/panel"
+authority = 0.75
+aliases = ["panic"]
+ref_keys = ["bai_ng2004", "bai_ng2010"]
+
+[ops."test.park-added"]
+concept = "teststat/cointegration"
+authority = 0.6
+ref_keys = ["park1990_added", "park1992"]
+
+aliases = ["park added", "added variables cointegration"]
+[ops."test.pedroni"]
+concept = "teststat/panel"
+authority = 0.85
+ref_keys = ["pedroni1999", "pedroni2004"]
+
+aliases = ["pedroni", "panel cointegration"]
+[ops."test.pesaran-cd"]
+concept = "teststat/panel"
+authority = 0.85
+
+aliases = ["pesaran cd", "cross sectional dependence", "cross section dependence", "panel cross sectional dependence", "pesaran 2004"]
+[ops."test.pesaran-cips"]
+concept = "teststat/panel"
+authority = 0.9
+aliases = ["cips", "pesaran cips"]
+ref_keys = ["pesaran2007"]
+
+[ops."test.phillips-ouliaris"]
+concept = "teststat/cointegration"
+authority = 0.75
+ref_keys = ["phillips_ouliaris1990", "mackinnon2010"]
+
+aliases = ["phillips ouliaris"]
+[ops."test.pp"]
+concept = "teststat/unitroot"
+authority = 0.9
+aliases = ["pp", "phillips perron"]
+ref_keys = ["phillips_perron1988"]
+
+[ops."test.pretrend"]
+concept = "teststat/spec-forecast"
+authority = 0.75
+ref_keys = ["callaway_santanna2021"]
+
+aliases = ["pretrend", "parallel trends", "parallel trends test", "pre treatment test"]
+[ops."test.qfm-loading-constancy"]
+concept = "teststat/spec-forecast"
+authority = 0.5
+ref_keys = ["chen_dolado_gonzalo2021"]
+
+aliases = ["loading constancy", "qfm loading constancy"]
+[ops."test.qfm-spanning"]
+concept = "teststat/spec-forecast"
+authority = 0.5
+ref_keys = ["chen_dolado_gonzalo2021"]
+
+aliases = ["qfm spanning"]
+[ops."test.reset"]
+concept = "teststat/diagnostics"
+authority = 0.85
+aliases = ["ramsey reset", "reset test"]
+ref_keys = ["ramsey1969"]
+
+[ops."test.sadf"]
+concept = "teststat/unitroot"
+authority = 0.7
+aliases = ["sadf"]
+ref_keys = ["psy2011", "psy2015", "phillips_shi2020"]
+
+[ops."test.sargan"]
+concept = "teststat/spec-forecast"
+authority = 0.85
+
+aliases = ["sargan", "sargan test", "sargan hansen", "iv overidentification"]
+[ops."test.shock-gaussianity"]
+concept = "teststat/spec-forecast"
+authority = 0.55
+
+aliases = ["shock gaussianity"]
+[ops."test.shock-independence"]
+concept = "teststat/spec-forecast"
+authority = 0.55
+
+aliases = ["shock independence"]
+[ops."test.sign-bias"]
+concept = "teststat/diagnostics"
+authority = 0.65
+
+aliases = ["sign bias", "engle ng", "asymmetric volatility test"]
+[ops."test.star-linearity"]
+concept = "teststat/breaks"
+authority = 0.6
+
+aliases = ["star linearity", "terasvirta linearity", "luukkonen"]
+[ops."test.stationarity-summary"]
+concept = "teststat/unitroot"
+authority = 0.7
+
+aliases = ["stationarity summary"]
+[ops."test.sufficient-information"]
+concept = "teststat/spec-forecast"
+authority = 0.6
+ref_keys = ["forni_gambetti2014"]
+
+aliases = ["sufficient information", "forni gambetti"]
+[ops."test.svar-hypothesis"]
+concept = "teststat/spec-forecast"
+authority = 0.55
+ref_keys = ["lanne_meitz_saikkonen2017"]
+
+aliases = ["svar hypothesis"]
+[ops."test.symmetry"]
+concept = "teststat/breaks"
+authority = 0.6
+ref_keys = ["shin_yu_greenwood_nimmo2014"]
+
+[ops."test.t"]
+concept = "teststat/spec-forecast"
+authority = 0.8
+
+aliases = ["t test", "student t test", "welch t test", "paired t test"]
+[ops."test.unit-root-summary"]
+concept = "teststat/unitroot"
+authority = 0.85
+
+aliases = ["unit root summary", "unit root battery"]
+[ops."test.variance-ratio"]
+concept = "teststat/unitroot"
+authority = 0.75
+ref_keys = ["lo_mackinlay1988", "chow_denning1993", "wright2000", "kim2006"]
+
+aliases = ["variance ratio", "lo mackinlay", "random walk test"]
+[ops."test.wald-mi"]
+concept = "data/missing"
+authority = 0.8
+aliases = ["wald mi", "rubin wald", "d1 test", "li raghunathan rubin", "pooled wald test", "multiple imputation wald"]
+virtual_ids = ["test.mi-wald"]
+ref_keys = ["li_raghunathan_rubin1991", "barnard_rubin1999"]
+
+[ops."test.weak-exogeneity"]
+concept = "teststat/cointegration"
+authority = 0.6
+ref_keys = ["johansen1991", "johansen1995", "johansen_juselius1990"]
+
+aliases = ["weak exogeneity"]
+[ops."test.weak-instruments"]
+concept = "teststat/spec-forecast"
+authority = 0.85
+
+aliases = ["weak instruments", "weak iv", "stock yogo", "first stage f", "staiger stock"]
+[ops."test.westerlund"]
+concept = "teststat/panel"
+authority = 0.85
+ref_keys = ["westerlund2007", "persyn_westerlund2008"]
+
+aliases = ["westerlund", "ecm panel cointegration"]
+[ops."test.white"]
+concept = "teststat/diagnostics"
+authority = 1.0
+aliases = ["white", "white test", "heteroskedasticity", "heteroscedasticity"]
+virtual_ids = ["test.heteroskedasticity"]
+ref_keys = ["white1980"]
+
+[ops."test.wooldridge-ar"]
+concept = "teststat/panel"
+authority = 0.75
+
+aliases = ["wooldridge panel ar", "wooldridge serial correlation", "panel autocorrelation test"]
+[ops."test.za"]
+concept = "teststat/unitroot"
+authority = 0.85
+aliases = ["za", "zivot andrews"]
+ref_keys = ["zivot_andrews1992"]
+
+[[workflow_edges]]
+from = "data.diagnose"
+to = "data.diagnose-missing"
+relation = "next_step"
+weight = 0.8
+
+[[workflow_edges]]
+from = "data.diagnose-missing"
+to = "test.mcar"
+relation = "pre_test"
+weight = 0.9
+
+[[workflow_edges]]
+from = "test.mcar"
+to = "data.impute-multiple"
+relation = "next_step"
+weight = 0.95
+
+[[workflow_edges]]
+from = "data.impute-multiple"
+to = "data.pool-mi"
+relation = "next_step"
+weight = 1.0
+
+[[workflow_edges]]
+from = "data.pool-mi"
+to = "test.wald-mi"
+relation = "diagnostic"
+weight = 0.9
+
+[[workflow_edges]]
+from = "data.outliers"
+to = "data.winsorize"
+relation = "next_step"
+weight = 0.85
+
+[[workflow_edges]]
+from = "data.outliers"
+to = "data.clean-outliers"
+relation = "next_step"
+weight = 0.85
+
+[[workflow_edges]]
+from = "data.example"
+to = "data.describe"
+relation = "next_step"
+weight = 0.8
+
+[[workflow_edges]]
+from = "data.load"
+to = "data.diagnose"
+relation = "next_step"
+weight = 0.85
+
+[[workflow_edges]]
+from = "data.ragged-edge"
+to = "data.trim-ragged-edge"
+relation = "next_step"
+weight = 0.85
+
+[[workflow_edges]]
+from = "data.ragged-edge"
+to = "estimate.multivariate.nowcast-dfm"
+relation = "next_step"
+weight = 0.9
+
+[[workflow_edges]]
+from = "estimate.regression.reg"
+to = "test.white"
+relation = "diagnostic"
+weight = 0.95
+
+[[workflow_edges]]
+from = "estimate.regression.reg"
+to = "test.breusch-pagan"
+relation = "diagnostic"
+weight = 0.9
+
+[[workflow_edges]]
+from = "estimate.regression.reg"
+to = "test.breusch-godfrey"
+relation = "diagnostic"
+weight = 0.9
+
+[[workflow_edges]]
+from = "estimate.regression.reg"
+to = "test.reset"
+relation = "diagnostic"
+weight = 0.85
+
+[[workflow_edges]]
+from = "estimate.regression.reg"
+to = "regression.vif"
+relation = "diagnostic"
+weight = 0.85
+
+[[workflow_edges]]
+from = "estimate.regression.reg"
+to = "regression.influence"
+relation = "diagnostic"
+weight = 0.8
+
+[[workflow_edges]]
+from = "estimate.regression.reg"
+to = "report"
+relation = "report"
+weight = 0.95
+
+[[workflow_edges]]
+from = "estimate.regression.reg"
+to = "plot"
+relation = "plot"
+weight = 0.75
+
+[[workflow_edges]]
+from = "estimate.regression.iv"
+to = "test.weak-instruments"
+relation = "diagnostic"
+weight = 0.95
+
+[[workflow_edges]]
+from = "estimate.regression.iv"
+to = "test.sargan"
+relation = "diagnostic"
+weight = 0.9
+
+[[workflow_edges]]
+from = "estimate.regression.iv"
+to = "test.anderson-rubin"
+relation = "diagnostic"
+weight = 0.85
+
+[[workflow_edges]]
+from = "estimate.regression.panel-reg"
+to = "test.hausman"
+relation = "diagnostic"
+weight = 0.95
+
+[[workflow_edges]]
+from = "estimate.regression.panel-reg"
+to = "test.pesaran-cd"
+relation = "diagnostic"
+weight = 0.9
+
+[[workflow_edges]]
+from = "estimate.regression.panel-reg"
+to = "test.wooldridge-ar"
+relation = "diagnostic"
+weight = 0.85
+
+[[workflow_edges]]
+from = "estimate.regression.panel-reg"
+to = "test.modified-wald"
+relation = "diagnostic"
+weight = 0.8
+
+[[workflow_edges]]
+from = "estimate.regression.panel-reg"
+to = "report"
+relation = "report"
+weight = 0.9
+
+[[workflow_edges]]
+from = "estimate.regression.panel-iv"
+to = "test.arellano-bond-ar"
+relation = "diagnostic"
+weight = 0.95
+
+[[workflow_edges]]
+from = "estimate.regression.panel-iv"
+to = "test.hansen-j"
+relation = "diagnostic"
+weight = 0.9
+
+[[workflow_edges]]
+from = "estimate.regression.did"
+to = "test.pretrend"
+relation = "diagnostic"
+weight = 0.95
+
+[[workflow_edges]]
+from = "estimate.regression.did"
+to = "regression.bacon"
+relation = "diagnostic"
+weight = 0.85
+
+[[workflow_edges]]
+from = "estimate.regression.did"
+to = "regression.honest-did"
+relation = "diagnostic"
+weight = 0.9
+
+[[workflow_edges]]
+from = "estimate.regression.did"
+to = "estimate.regression.did-event-study"
+relation = "next_step"
+weight = 0.9
+
+[[workflow_edges]]
+from = "estimate.regression.logit"
+to = "regression.odds-ratio"
+relation = "post_estimation"
+weight = 0.95
+
+[[workflow_edges]]
+from = "estimate.regression.logit"
+to = "regression.marginal-effects"
+relation = "post_estimation"
+weight = 0.95
+
+[[workflow_edges]]
+from = "estimate.regression.probit"
+to = "regression.marginal-effects"
+relation = "post_estimation"
+weight = 0.95
+
+[[workflow_edges]]
+from = "estimate.regression.ologit"
+to = "test.brant"
+relation = "diagnostic"
+weight = 0.9
+
+[[workflow_edges]]
+from = "estimate.regression.mlogit"
+to = "test.hausman-iia"
+relation = "diagnostic"
+weight = 0.9
+
+[[workflow_edges]]
+from = "estimate.regression.poisson"
+to = "test.dispersion"
+relation = "diagnostic"
+weight = 0.95
+
+[[workflow_edges]]
+from = "estimate.regression.poisson"
+to = "regression.irr"
+relation = "post_estimation"
+weight = 0.9
+
+[[workflow_edges]]
+from = "estimate.regression.gmm"
+to = "test.hansen-j"
+relation = "diagnostic"
+weight = 0.95
+
+[[workflow_edges]]
+from = "test.adf"
+to = "test.kpss"
+relation = "complementary"
+weight = 0.9
+
+[[workflow_edges]]
+from = "test.adf"
+to = "test.pp"
+relation = "complementary"
+weight = 0.85
+
+[[workflow_edges]]
+from = "test.adf"
+to = "estimate.multivariate.vecm"
+relation = "next_step"
+weight = 0.7
+
+[[workflow_edges]]
+from = "test.johansen"
+to = "select.vecm-rank"
+relation = "next_step"
+weight = 0.95
+
+[[workflow_edges]]
+from = "test.johansen"
+to = "estimate.multivariate.vecm"
+relation = "next_step"
+weight = 1.0
+
+[[workflow_edges]]
+from = "select.lag-order"
+to = "estimate.multivariate.var"
+relation = "pre_test"
+weight = 1.0
+
+[[workflow_edges]]
+from = "select.lag-order"
+to = "test.johansen"
+relation = "pre_test"
+weight = 0.9
+
+[[workflow_edges]]
+from = "estimate.multivariate.var"
+to = "test.stationarity-summary"
+relation = "diagnostic"
+weight = 0.9
+
+[[workflow_edges]]
+from = "estimate.multivariate.var"
+to = "test.granger"
+relation = "diagnostic"
+weight = 0.9
+
+[[workflow_edges]]
+from = "estimate.multivariate.var"
+to = "identify.cholesky"
+relation = "next_step"
+weight = 0.95
+
+[[workflow_edges]]
+from = "estimate.multivariate.var"
+to = "identify.sign"
+relation = "next_step"
+weight = 0.9
+
+[[workflow_edges]]
+from = "estimate.multivariate.var"
+to = "identify.proxy"
+relation = "next_step"
+weight = 0.85
+
+[[workflow_edges]]
+from = "estimate.multivariate.var"
+to = "irf"
+relation = "post_estimation"
+weight = 1.0
+
+[[workflow_edges]]
+from = "estimate.multivariate.var"
+to = "fevd"
+relation = "post_estimation"
+weight = 0.95
+
+[[workflow_edges]]
+from = "estimate.multivariate.var"
+to = "hd"
+relation = "post_estimation"
+weight = 0.9
+
+[[workflow_edges]]
+from = "estimate.multivariate.var"
+to = "forecast.run"
+relation = "post_estimation"
+weight = 0.95
+
+[[workflow_edges]]
+from = "estimate.multivariate.var"
+to = "forecast.conditional"
+relation = "post_estimation"
+weight = 0.85
+
+[[workflow_edges]]
+from = "estimate.multivariate.bvar"
+to = "irf"
+relation = "post_estimation"
+weight = 0.95
+
+[[workflow_edges]]
+from = "estimate.multivariate.bvar"
+to = "forecast.run"
+relation = "post_estimation"
+weight = 0.95
+
+[[workflow_edges]]
+from = "estimate.multivariate.bvar"
+to = "identify.arias-bayesian"
+relation = "next_step"
+weight = 0.85
+
+[[workflow_edges]]
+from = "estimate.multivariate.vecm"
+to = "identify.svec"
+relation = "next_step"
+weight = 0.9
+
+[[workflow_edges]]
+from = "estimate.multivariate.vecm"
+to = "irf"
+relation = "post_estimation"
+weight = 0.9
+
+[[workflow_edges]]
+from = "estimate.multivariate.nowcast-dfm"
+to = "nowcast.run"
+relation = "post_estimation"
+weight = 1.0
+
+[[workflow_edges]]
+from = "nowcast.run"
+to = "nowcast.news"
+relation = "post_estimation"
+weight = 0.95
+
+[[workflow_edges]]
+from = "forecast.run"
+to = "forecast.evaluate"
+relation = "diagnostic"
+weight = 0.9
+
+[[workflow_edges]]
+from = "forecast.run"
+to = "test.diebold-mariano"
+relation = "diagnostic"
+weight = 0.9
+
+[[workflow_edges]]
+from = "forecast.run"
+to = "forecast.combine"
+relation = "next_step"
+weight = 0.85
+
+[[workflow_edges]]
+from = "select.arima-order"
+to = "estimate.timeseries.arima"
+relation = "pre_test"
+weight = 0.95
+
+[[workflow_edges]]
+from = "estimate.timeseries.arima"
+to = "test.ljung-box"
+relation = "diagnostic"
+weight = 0.9
+
+[[workflow_edges]]
+from = "estimate.timeseries.arima"
+to = "test.arch-lm"
+relation = "diagnostic"
+weight = 0.85
+
+[[workflow_edges]]
+from = "estimate.timeseries.arima"
+to = "forecast.run"
+relation = "post_estimation"
+weight = 0.9
+
+[[workflow_edges]]
+from = "estimate.timeseries.ardl"
+to = "test.bounds"
+relation = "diagnostic"
+weight = 0.95
+
+[[workflow_edges]]
+from = "estimate.timeseries.nardl"
+to = "test.symmetry"
+relation = "diagnostic"
+weight = 0.95
+
+[[workflow_edges]]
+from = "estimate.timeseries.garch"
+to = "test.nyblom"
+relation = "diagnostic"
+weight = 0.85
+
+[[workflow_edges]]
+from = "estimate.timeseries.garch"
+to = "test.sign-bias"
+relation = "diagnostic"
+weight = 0.85
+
+[[workflow_edges]]
+from = "estimate.timeseries.statespace"
+to = "estimate.timeseries.sim-smooth"
+relation = "post_estimation"
+weight = 0.9
+
+[[workflow_edges]]
+from = "estimate.timeseries.bsm"
+to = "estimate.timeseries.sim-smooth"
+relation = "post_estimation"
+weight = 0.85
+
+[[workflow_edges]]
+from = "estimate.timeseries.threshold"
+to = "test.hansen-linearity"
+relation = "diagnostic"
+weight = 0.95
+
+[[workflow_edges]]
+from = "estimate.timeseries.star"
+to = "test.star-linearity"
+relation = "diagnostic"
+weight = 0.95
+
+[[workflow_edges]]
+from = "filter.hp"
+to = "filter.hamilton"
+relation = "complementary"
+weight = 0.85
+
+[[workflow_edges]]
+from = "filter.hp"
+to = "filter.boosted-hp"
+relation = "complementary"
+weight = 0.85
+
+[[workflow_edges]]
+from = "filter.hp"
+to = "plot"
+relation = "plot"
+weight = 0.8
+
+[[workflow_edges]]
+from = "select.factors"
+to = "estimate.multivariate.factors"
+relation = "pre_test"
+weight = 0.95
+
+[[workflow_edges]]
+from = "select.dynamic-factors"
+to = "estimate.multivariate.dynamic-factors"
+relation = "pre_test"
+weight = 0.95
+
+[[workflow_edges]]
+from = "structural.preset"
+to = "structural.steady-state"
+relation = "next_step"
+weight = 0.95
+
+[[workflow_edges]]
+from = "structural.steady-state"
+to = "structural.solve"
+relation = "next_step"
+weight = 1.0
+
+[[workflow_edges]]
+from = "structural.solve"
+to = "structural.determinacy"
+relation = "diagnostic"
+weight = 0.9
+
+[[workflow_edges]]
+from = "structural.solve"
+to = "structural.simulate"
+relation = "post_estimation"
+weight = 0.9
+
+[[workflow_edges]]
+from = "structural.solve"
+to = "structural.abcd"
+relation = "diagnostic"
+weight = 0.8
+
+[[workflow_edges]]
+from = "structural.solve"
+to = "structural.policy.news-matrix"
+relation = "next_step"
+weight = 0.9
+
+[[workflow_edges]]
+from = "structural.estimate"
+to = "structural.posterior-summary"
+relation = "post_estimation"
+weight = 0.95
+
+[[workflow_edges]]
+from = "structural.estimate"
+to = "structural.predictive"
+relation = "diagnostic"
+weight = 0.9
+
+[[workflow_edges]]
+from = "structural.policy.causal-effects"
+to = "structural.policy.counterfactual-rule"
+relation = "next_step"
+weight = 0.95
+
+[[workflow_edges]]
+from = "structural.policy.causal-effects"
+to = "structural.policy.opp"
+relation = "next_step"
+weight = 0.95
+
+[[workflow_edges]]
+from = "structural.policy.causal-effects"
+to = "structural.policy.optimal"
+relation = "next_step"
+weight = 0.95
+
+[[workflow_edges]]
+from = "structural.policy.counterfactual-rule"
+to = "structural.policy.modesty"
+relation = "diagnostic"
+weight = 0.95
+
+[[workflow_edges]]
+from = "structural.policy.counterfactual-rule"
+to = "structural.policy.lucas-wedge"
+relation = "diagnostic"
+weight = 0.95
+
+[[workflow_edges]]
+from = "structural.policy.optimal"
+to = "structural.policy.spanning"
+relation = "diagnostic"
+weight = 0.9
+
+[[workflow_edges]]
+from = "io.leontief"
+to = "io.multipliers"
+relation = "post_estimation"
+weight = 0.95
+
+[[workflow_edges]]
+from = "io.leontief"
+to = "io.linkages"
+relation = "post_estimation"
+weight = 0.9
+
+[[workflow_edges]]
+from = "io.linkages"
+to = "io.key-sectors"
+relation = "post_estimation"
+weight = 0.9
+
+[[workflow_edges]]
+from = "io.bf.network"
+to = "io.bf.equilibrium"
+relation = "next_step"
+weight = 0.95
+
+[[workflow_edges]]
+from = "io.bf.equilibrium"
+to = "io.bf.wedge-decomp"
+relation = "diagnostic"
+weight = 0.9
+
+[[workflow_edges]]
+from = "report"
+to = "report.refs"
+relation = "complementary"
+weight = 0.9

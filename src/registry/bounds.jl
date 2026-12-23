@@ -15,9 +15,10 @@ const _FLOAT_STRICT_POS_PARAMS = (
     :hp_lambda, :sigma, :lambda_min_ratio, :min_ess, :penalty_weight,
     :threshold_scale, :kappa, :alpha0, :lambda0, :theta0, :theta_cross0,
     :k_q, :k_s, :k_w, :s_init, :tuning_k, :m_bar, :m_bound, :cut, :pl, :pu,
+    :base_value, :annualize_factor, :threshold,
 )
 
-const _FLOAT_NONNEG_PARAMS = (:lambda, :time_bandwidth, :delta)
+const _FLOAT_NONNEG_PARAMS = (:lambda, :time_bandwidth, :delta, :ridge)
 
 const _INT_POS_PARAMS = (
     :horizons, :horizon, :irf_horizon, :max_iter, :maxit, :n_draws,
@@ -37,6 +38,7 @@ const _INT_POS_PARAMS = (
     :trunc_lag, :truncation, :trunc, :width, :height, :dpi,
     :midas_lags, :min_lag_endo, :max_lag_endo, :block_length, :theta_grid,
     :pl, :pu, :sim_ratio,
+    :min_periods, :min_obs, :n_bins, :k_donors, :max_cycles, :max_gap, :n_imputations,
 )
 
 const _INT_NONNEG_PARAMS = (
@@ -50,6 +52,7 @@ const _INT_NONNEG_PARAMS = (
     :num_pre, :num_post, :trim, :y_lags, :dy_lags,
     :idle_seconds, :soft_rss_mb, :hard_rss_mb, :timeout_ms,
     :budget_wall_ms, :budget_ram_mb, :easter_window, :pre_window, :post_window,
+    :p_ar, :d_ar, :q_ar,
 )
 
 const _INT_LAG_PARAMS = (
