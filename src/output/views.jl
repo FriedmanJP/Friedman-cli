@@ -237,9 +237,10 @@ end
 
 function _views_for_counterfactual(obj)::Vector{_TableView}
     views = _TableView[]
-    outcomes = _safe_getprop(obj, :outcomes, nothing)
-    instruments = _safe_getprop(obj, :instruments, nothing)
-    deltas = _safe_getprop(obj, :deltas, _safe_getprop(obj, :delta, nothing))
+    inner = obj isa MEM.ConstrainedOPPResult ? obj.result : obj
+    outcomes = _safe_getprop(inner, :outcomes, nothing)
+    instruments = _safe_getprop(inner, :instruments, nothing)
+    deltas = _safe_getprop(inner, :deltas, _safe_getprop(inner, :delta, nothing))
     if deltas isa AbstractVector
         push!(views, (
             name = "deltas",
@@ -258,6 +259,42 @@ function _views_for_counterfactual(obj)::Vector{_TableView}
         ))
     end
     push!(views, (name = "summary", columns = _summary_kv_table(obj)))
+    return views
+end
+
+const _TABULAR_CF_MULTI_VIEW_TYPES = Union{
+    MEM.OPPResult,
+    MEM.ConstrainedOPPResult,
+    MEM.PolicyCausalEffects,
+    MEM.ModelBankMember,
+    MEM.SpanningDiagnostic,
+    MEM.WoldRepresentation,
+    MEM.ModestyDiagnostic,
+    MEM.LucasWedgeDecomposition,
+}
+
+function _views_for_tabular_counterfactual(obj, conf_level::Union{Nothing,Real})::Vector{_TableView}
+    ct = reconcile_table_confint(obj, Tables.columntable(obj), conf_level)
+    views = _TableView[(name = "result", columns = _sanitize_namedtuple_columns(ct))]
+    for v in _views_for_counterfactual(obj)
+        v.name == "result" && continue
+        push!(views, v)
+    end
+    return views
+end
+
+function _views_for_conditional_forecast(obj, conf_level::Union{Nothing,Real})::Vector{_TableView}
+    ct = reconcile_table_confint(obj, Tables.columntable(obj), conf_level)
+    views = _TableView[(name = "result", columns = _sanitize_namedtuple_columns(ct))]
+    push!(views, _kv_view("diagnostics",
+        "identification" => string(_safe_getprop(obj, :identification, :unknown)),
+        "horizon" => Int(_safe_getprop(obj, :horizon, 0)),
+        "conf_level" => Float64(_safe_getprop(obj, :conf_level, NaN)),
+        "n_draws" => Int(_safe_getprop(obj, :n_draws, 0)),
+        "driving_shocks" => _safe_getprop(obj, :driving_shocks, Int[]),
+        "kl_divergence" => Float64(_safe_getprop(obj, :kl_divergence, NaN)),
+        "kl_plausibility" => Float64(_safe_getprop(obj, :kl_plausibility, NaN)),
+    ))
     return views
 end
 
@@ -626,6 +663,12 @@ function _all_tables_for(obj; conf_level::Union{Nothing,Real} = nothing)::Vector
 
     if obj isa Union{Number,AbstractString,Bool,Symbol,Dates.AbstractTime}
         return _TableView[(name = "result", columns = (value = [_to_scalar_cell(obj)],))]
+    end
+
+    if obj isa _TABULAR_CF_MULTI_VIEW_TYPES && Tables.istable(obj)
+        return _views_for_tabular_counterfactual(obj, conf_level)
+    elseif obj isa MEM.ConditionalForecast && Tables.istable(obj)
+        return _views_for_conditional_forecast(obj, conf_level)
     end
 
     if Tables.istable(obj)

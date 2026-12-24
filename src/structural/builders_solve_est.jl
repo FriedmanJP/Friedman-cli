@@ -204,6 +204,8 @@ function _validate_and_coerce_opts(
             Symbol[Symbol(strip(string(x))) for x in raw_v]
         elseif ksym === :lambda && raw_v isa AbstractString
             lowercase(strip(String(raw_v))) == "auto" ? :auto : _jfloat(raw_v, "$(prefix)_opts.lambda")
+        elseif ksym === :strategic_complementarity && raw_v isa AbstractVector
+            Float64[_jfloat(x, "$(prefix)_opts.strategic_complementarity[$(i)]") for (i, x) in enumerate(raw_v)]
         else
             _jfloat(raw_v, "$(prefix)_opts.$(ksym)")
         end
@@ -215,7 +217,7 @@ end
 """
     build_solver(name::AbstractString, opts::AbstractDict=Dict{String,Any}()) -> MEM.AbstractSolver
 
-Construct one of the 16 exported `MacroEconometricModels` v2.1.4 structural
+Construct one of the 16 exported `MacroEconometricModels` v2.2.0 structural
 solvers with strict option validation.
 """
 function build_solver(name::AbstractString, opts::AbstractDict = Dict{String,Any}())::MEM.AbstractSolver
@@ -298,7 +300,7 @@ end
 """
     build_estimator(name::AbstractString, opts::AbstractDict=Dict{String,Any}()) -> MEM.AbstractEstimator
 
-Construct one of the 10 exported `MacroEconometricModels` v2.1.4 structural
+Construct one of the 10 exported `MacroEconometricModels` v2.2.0 structural
 estimators, honoring `HMC` / `NUTS` (`burnin`), `SMC` (`n_smc`), `SMC2`
 (`n_smc`, `n_particles`), and `DSGEVAR` (`n_particles`).
 """
@@ -349,7 +351,7 @@ end
 """
     build_nonlinear_filter(name::AbstractString, opts::AbstractDict=Dict{String,Any}())
 
-Construct one of the 4 exported `MacroEconometricModels` v2.1.4 nonlinear DSGE
+Construct one of the 4 exported `MacroEconometricModels` v2.2.0 nonlinear DSGE
 likelihood filters (`InversionFilter`, `QuadraticKalmanFilter`,
 `CubicKalmanFilter`, `TemperedParticleFilter`) with strict option validation.
 """
@@ -439,4 +441,165 @@ function _resolve_estimation_moments(ref, ctx::ExecutionContext; matrix_only::Bo
     throw(FrdcError("spec/wrong-handle-type",
         "Handle '--moments' must be an ImpulseResponse, LPImpulseResponse, BayesianImpulseResponse, or numeric Array, got $(nameof(typeof(obj))).";
         exit_code = 4, retryable = false, field = field))
+end
+
+# --- Shared structural v2.2.0 helpers (keeps structural_{solve,empirical}.jl <= 800 LOC) ---
+
+function _ss_build_solver_desc()::String
+    return "Solver name: linear shortcuts (auto, gensys, klein, blanchard_kahn), alias (ri), and all 16 canonical solvers (" *
+           join(_SOLVER_CANONICAL_NAMES, ", ") * ")."
+end
+
+function _ss_parse_sc_param(raw)
+    raw === nothing && return nothing
+    raw isa Real && !(raw isa Bool) && return _jfloat(raw, "strategic_complementarity")
+    if raw isa AbstractVector
+        isempty(raw) && throw(FrdcError("usage/invalid-type", "Parameter '--strategic-complementarity' cannot be empty."; exit_code = 2, field = "strategic_complementarity"))
+        return Float64[_jfloat(x, "strategic_complementarity[$(i)]") for (i, x) in enumerate(raw)]
+    elseif raw isa AbstractString
+        s = strip(String(raw))
+        isempty(s) && return nothing
+        if startswith(s, "[")
+            parsed = try _materialize_json(JSON3.read(s)) catch ex
+                throw(FrdcError("usage/invalid-json", "Invalid JSON for '--strategic-complementarity': $(sprint(showerror, ex))"; exit_code = 2, field = "strategic_complementarity"))
+            end
+            return _ss_parse_sc_param(parsed)
+        end
+        return _jfloat(s, "strategic_complementarity")
+    end
+    throw(FrdcError("usage/invalid-type", "Parameter '--strategic-complementarity' must be a number or numeric JSON array."; exit_code = 2, field = "strategic_complementarity", got = human_json_type(raw)))
+end
+
+function _ss_validate_simulate_flags(obj, params::Dict{Symbol,Any}, n_per::Int, burn::Int)::Vector{String}
+    warns = String[]
+    tname = string(nameof(typeof(obj)))
+    if obj isa MEM.DynamicRISolution
+        n_per != 100 && push!(warns, "--periods=$(n_per) is ignored for DynamicRISolution (uses transition horizon).")
+        burn != 0 && push!(warns, "--burn=$(burn) is ignored for DynamicRISolution.")
+    elseif obj isa MEM.BayesianDSGE
+        burn != 0 && push!(warns, "--burn=$(burn) is ignored for BayesianDSGE.")
+    end
+    if params[:antithetic] === true && !(obj isa MEM.PerturbationSolution)
+        push!(warns, "--antithetic is only supported on PerturbationSolution; ignored for $(tname).")
+    end
+    is_info_sol = obj isa MEM.StickyInfoSolution || obj isa MEM.DispersedInfoSolution || obj isa MEM.GERISolution
+    if params[:levels] === true && !is_info_sol
+        push!(warns, "--levels is only supported on Sticky/Dispersed/GE-RI solutions; ignored for $(tname).")
+    end
+    return warns
+end
+
+_se_is_ri_econ(obj)::Bool = obj isa MEM.Economy && isempty(obj.ir.agents) && (try MEM._has_ri_spec(obj) catch; false end)
+
+function _se_should_use_estimate_ri(econ_obj, params::Dict{Symbol,Any}, est_opts::Dict{String,Any})::Bool
+    _se_is_ri_econ(econ_obj) || return false
+    params[:observe] !== nothing && return false
+    params[:moments] !== nothing && return false
+    params[:problem_only] === true && return false
+    params[:estimator] in (:mle, :rwmh) || return false
+    has_ri_kw = any(k -> haskey(est_opts, k), ("estimate_param", "extra_params_init", "extra_param_names", "cov_type", "init_param"))
+    return has_ri_kw || params[:priors] === nothing
+end
+
+function _se_run_estimate_ri(econ_obj::MEM.Economy, params::Dict{Symbol,Any}, est_opts::Dict{String,Any}, ctx::ExecutionContext)
+    params[:data] === nothing && throw(FrdcError("usage/missing-required", "Parameter '--data' is required for direct RI estimation."; exit_code = 2, field = "data"))
+    ts_data = load_timeseries_input(params[:data]; ctx = ctx, cols = params[:cols])
+    kws = Pair{Symbol,Any}[
+        :method => (params[:estimator] === :rwmh ? :bayes : :mle),
+        :rng => ctx.rng,
+    ]
+    params[:measurement_error] !== nothing && push!(kws, :measurement_error => params[:measurement_error])
+    for (k, v) in pairs(est_opts)
+        ks = Symbol(replace(k, "-" => "_"))
+        if ks in (:estimate_param, :cov_type) && v isa AbstractString
+            push!(kws, ks => Symbol(lowercase(strip(v))))
+        elseif ks in (:extra_params_init,) && v isa AbstractVector
+            push!(kws, ks => Float64[_jfloat(x, "estimator_opts.$(ks)") for x in v])
+        elseif ks === :extra_param_names && v isa AbstractVector
+            push!(kws, ks => String[string(x) for x in v])
+        elseif ks in (:n_draws, :burnin)
+            push!(kws, ks => _jint(v, "estimator_opts.$(ks)"))
+        elseif ks in (:init_param, :step_scale)
+            push!(kws, ks => _jfloat(v, "estimator_opts.$(ks)"))
+        elseif ks === :observables && v isa AbstractVector
+            push!(kws, ks => String[string(x) for x in v])
+        end
+    end
+    params[:theta0] isa AbstractVector && !any(p -> p.first === :extra_params_init, kws) &&
+        push!(kws, :extra_params_init => Float64[_jfloat(x, "theta0") for x in params[:theta0]])
+    params[:param_names] !== nothing && !any(p -> p.first === :extra_param_names, kws) &&
+        push!(kws, :extra_param_names => String[strip(s) for s in params[:param_names]])
+    params[:priors] !== nothing && push!(kws, :priors => _se_resolve_priors(params[:priors], ctx))
+    return MEM.estimate_ri(econ_obj, ts_data; kws...)
+end
+
+function _ss_run_ri_transition(econ::MEM.Economy, sp, ss_obj, n_per::Int, opts::Dict{String,Any})
+    kws = Pair{Symbol,Any}[:n_periods => n_per]
+    ss_obj !== nothing && push!(kws, :ss => ss_obj)
+    for (k, v) in pairs(opts)
+        ks = Symbol(replace(k, "-" => "_"))
+        ks in (:omega_path, :capacity_path, :tol, :max_iter, :damping) && push!(kws, ks => v)
+    end
+    return MEM.solve_ri_transition(econ, Matrix{Float64}(sp); kws...)
+end
+
+function _ss_sov_sim_table(res::NamedTuple)
+    nr, np = res.y isa AbstractVector ? (length(res.y), 1) : size(res.y)
+    return (t = repeat(collect(1:nr), np), path = repeat(collect(1:np); inner = nr),
+            y = Float64.(vec(res.y)), c = Float64.(vec(res.c)), b = Float64.(vec(res.b)),
+            q = Float64.(vec(res.q)), spread = Float64.(vec(res.spread)), tb_y = Float64.(vec(res.tb_y)),
+            default_event = Bool.(vec(res.default_event)), in_autarky = Bool.(vec(res.in_autarky)))
+end
+
+function _ss_ri_sim_to_ts(nt::NamedTuple)
+    mats, vnames = Matrix{Float64}[], String[]
+    for (fld, prefix) in ((:states, "state"), (:beliefs, "belief"), (:actions, "action"))
+        hasproperty(nt, fld) || continue
+        M = getproperty(nt, fld)
+        if M isa AbstractMatrix && size(M, 2) > 0
+            push!(mats, Matrix{Float64}(M)); append!(vnames, String["$(prefix)_$(j)" for j in 1:size(M, 2)])
+        end
+    end
+    return isempty(mats) ? nt : MEM.TimeSeriesData(hcat(mats...); varnames = vnames)
+end
+
+function _ss_collect_shannon(econ::MEM.Economy)
+    names_c, units_c, bits_c, cost_c, noise_c = String[], String[], Any[], Any[], String[]
+    seen = Set{Tuple{String,Symbol}}()
+    function _add(lbl::String, info_obj)
+        (info_obj isa MEM.Shannon && !((lbl, info_obj.units) in seen)) || return
+        push!(seen, (lbl, info_obj.units)); push!(names_c, lbl); push!(units_c, string(info_obj.units))
+        push!(bits_c, MEM.information_capacity_bits(info_obj)); push!(cost_c, info_obj.cost); push!(noise_c, string(info_obj.noise))
+    end
+    for d in econ.ir.information; _add(string(d.name), d.structure); end
+    for b in econ.ir.blocks, d in b.information; _add(string(b.name, ".", d.name), d.structure); end
+    for blk in econ.blocks
+        bname = string(MEM.block_name(blk))
+        hasproperty(blk, :info) && _add(bname, getproperty(blk, :info))
+        hasproperty(blk, :information) && _add(bname, getproperty(blk, :information))
+        if hasproperty(blk, :block)
+            inner = getproperty(blk, :block)
+            hasproperty(inner, :info) && _add(bname, getproperty(inner, :info))
+            hasproperty(inner, :information) && _add(bname, getproperty(inner, :information))
+        end
+    end
+    return (name = names_c, units = units_c, capacity_bits = bits_c, cost = cost_c, noise = noise_c)
+end
+
+function _ss_parse_constraint(item, econ, ss_obj)
+    expr = if item isa AbstractString
+        m = match(r"^\s*([A-Za-z_][A-Za-z0-9_]*)\s*(?:\[\s*t\s*\])?\s*(>=|<=)\s*([-+]?(?:[0-9]*\.?[0-9]+(?:[eE][-+]?[0-9]+)?|[A-Za-z_][A-Za-z0-9_]*))\s*$", String(item))
+        m === nothing && throw(FrdcError("usage/invalid-type", "Constraint '$(item)' must match '<var>[t] >= <bound>' or '<var>[t] <= <bound>'."; exit_code = 2, field = "constraint", got = String(item)))
+        Expr(:call, m.captures[2] == ">=" ? :(>=) : :(<=), Expr(:ref, Symbol(m.captures[1]), :t), _parse_occbin_bound_rhs(m.captures[3]))
+    elseif item isa AbstractDict
+        v_raw, b_raw = get(item, "variable", get(item, "var", nothing)), get(item, "bound", nothing)
+        op_raw = lowercase(strip(string(get(item, "op", get(item, "direction", ">=")))))
+        (v_raw === nothing || b_raw === nothing) && throw(FrdcError("usage/missing-required", "Constraint object requires 'variable' and 'bound'."; exit_code = 2, field = "constraint"))
+        op_s = op_raw in (">=", "geq", "ge", "floor") ? :(>=) : op_raw in ("<=", "leq", "le", "ceiling") ? :(<=) :
+               throw(FrdcError("usage/invalid-choice", "Invalid constraint operator '$(op_raw)'."; exit_code = 2, field = "constraint", expected = ">=, <=, geq, leq", got = op_raw))
+        Expr(:call, op_s, Expr(:ref, Symbol(v_raw), :t), _parse_occbin_bound_rhs(b_raw))
+    else
+        throw(FrdcError("usage/invalid-type", "Constraint entry must be a JSON object or '<var>[t] >= <bound>' string."; exit_code = 2, field = "constraint"))
+    end
+    return ss_obj === nothing ? MEM.parse_constraint(expr, econ) : MEM.parse_constraint(expr, econ; ss = ss_obj)
 end

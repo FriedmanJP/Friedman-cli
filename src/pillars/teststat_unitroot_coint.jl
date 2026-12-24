@@ -44,19 +44,8 @@ function _tu_parse_float_or_sym(raw::String, allowed::Tuple{Vararg{Symbol}}, fie
     _tu_err("usage/invalid-choice", "Invalid $(field) '$(raw)': expected $(join(string.(allowed), ", ")) or a number."; field = field, got = raw)
 end
 
-function _tu_extract_dates(path::String, ctx::ExecutionContext)::Union{Nothing,Vector{String}}
-    s = strip(path)
-    startswith(s, "[") && return nothing
-    try
-        src = _load_source_object(s, ctx)
-        if src isa MEM.TimeSeriesData && !isempty(src.dates)
-            return copy(src.dates)
-        end
-    catch
-        return nothing
-    end
-    return nothing
-end
+_tu_extract_dates(path::String, ctx::ExecutionContext)::Union{Nothing,Vector{String}} =
+    _v220_extract_ts_dates(path, ctx)
 
 function _tu_load_vec_dates(params::Dict{Symbol,Any}, ctx::ExecutionContext; want_dates::Bool = false)
     data_ref = params[:data]
@@ -329,13 +318,14 @@ function register_teststat_unitroot_coint_ops!()::Nothing
         _tu_p(:max_lags, :int; desc = "Maximum lags for information-criterion selection.", ukw = :max_lags),
     ]), "Elliott-Rothenberg-Stock feasible point-optimal P_T unit-root test.", ["test", "unit-root", "ers"])
 
-    _tu_reg!("test.lm-unitroot", :test_lm_unitroot, _tu_make_adf_like(MEM.test_lm_unitroot; has_trim = true, has_breaks = true), vcat(_tu_vec_params(), ParamSpec[
+    _tu_reg!("test.lm-unitroot", :test_lm_unitroot, _tu_make_adf_like(MEM.test_lm_unitroot; has_trim = true, has_breaks = true, want_dates = true), vcat(_tu_vec_params(), ParamSpec[
         _tu_p(:breaks, :int; def = 0, desc = "Number of structural breaks (0, 1, or 2).", ukw = :breaks),
         _tu_p(:trend, :symbol; def = :level, ch = ["level", "both"], desc = "Break specification.", ukw = :trend),
         _tu_p(:lags, :string; def = "aic", desc = "Lag length (integer or 'aic', 'bic', 'hqic').", ukw = :lags),
         _tu_p(:max_lags, :int; desc = "Maximum lags.", ukw = :max_lags),
         _tu_p(:trim, :float; def = 0.15, desc = "Trimming fraction.", ukw = :trim),
-    ]), "Schmidt-Phillips / Lee-Strazicich LM unit-root test with 0-2 breaks.", ["test", "unit-root", "lm", "breaks"])
+    ]), "Schmidt-Phillips / Lee-Strazicich LM unit-root test with 0-2 breaks.",
+        ["test", "unit-root", "lm", "breaks"]; extra_ukw = [:dates])
 
     _tu_reg!("test.fourier-adf", :test_fourier_adf, _tu_make_adf_like(MEM.test_fourier_adf; has_trim = true, has_fmax = true), vcat(_tu_vec_params(), ParamSpec[
         _tu_p(:trend, :symbol; def = :constant, ch = ["constant", "trend"], desc = "Deterministic specification.", ukw = :trend),

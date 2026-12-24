@@ -13,10 +13,9 @@ const _SS_LINEAR_SOLVERS = ("auto", "gensys", "klein", "blanchard_kahn")
 const _SS_RA_SS_SOLVERS = ("native", "madnlp", "optim", "nlopt", "ipopt", "path", "nonlinearsolve")
 const _SS_WARM_STARTS = ["auto", "linear", "flat"]
 const _SS_Z_CHANNELS = ["tfp", "effective_capital"]
-const _SS_CONSTRAINT_RE = r"^\s*([A-Za-z_][A-Za-z0-9_]*)\s*(?:\[\s*t\s*\])?\s*(>=|<=)\s*([-+]?(?:[0-9]*\.?[0-9]+(?:[eE][-+]?[0-9]+)?|[A-Za-z_][A-Za-z0-9_]*))\s*$"
 
-_ss_p(name::Symbol, type::Symbol = :string; required::Bool = false, default = nothing, choices = nothing, desc::String = "", uk::Union{Nothing,Symbol} = nothing)::ParamSpec =
-    ParamSpec(name; type = type, required = required, default = default, choices = choices, description = desc, upstream_kwarg = uk)
+_ss_p(name::Symbol, type::Symbol = :string; required::Bool = false, default = nothing, choices = nothing, desc::String = "", uk::Union{Nothing,Symbol} = nothing, bag::Bool = false)::ParamSpec =
+    ParamSpec(name; type = type, required = required, default = default, choices = choices, description = desc, upstream_kwarg = uk, upstream_bag = bag)
 
 _ss_err(code::String, msg::String, field::String; exit_code::Int = exit_code_for(code), expected = nothing, got = nothing, fix_hint = nothing) =
     throw(FrdcError(code, msg; exit_code = exit_code, retryable = exit_code == 2, field = field, expected = expected, got = got, fix_hint = fix_hint))
@@ -132,14 +131,6 @@ function _ss_parse_initial_path(raw::String, ctx::ExecutionContext)::Matrix{Floa
     _ss_err("spec/wrong-handle-type", "Handle '--initial-path' must be PerfectForesightPath, TimeSeriesData, or Matrix, got $(nameof(typeof(obj))).", "initial_path"; exit_code = 4)
 end
 
-function _ss_sov_sim_table(res::NamedTuple)
-    nr, np = res.y isa AbstractVector ? (length(res.y), 1) : size(res.y)
-    return (t = repeat(collect(1:nr), np), path = repeat(collect(1:np); inner = nr),
-            y = Float64.(vec(res.y)), c = Float64.(vec(res.c)), b = Float64.(vec(res.b)),
-            q = Float64.(vec(res.q)), spread = Float64.(vec(res.spread)), tb_y = Float64.(vec(res.tb_y)),
-            default_event = Bool.(vec(res.default_event)), in_autarky = Bool.(vec(res.in_autarky)))
-end
-
 function _ss_info_to_abcd(obj, st::Union{Nothing,Int})
     obj isa MEM.StickyInfoSolution || return MEM.to_abcd(obj)
     st !== nothing && st < 1 && _ss_err("usage/invalid-type", "Parameter '--state-trunc' must be >= 1.", "state_trunc"; got = string(st))
@@ -171,63 +162,13 @@ function _ss_extract_fq(params::Dict{Symbol,Any}, ctx::ExecutionContext)::Tuple{
     return (Float64.(vec(mat[:, i_f])), Float64.(vec(mat[:, i_q])))
 end
 
-function _ss_ri_sim_to_ts(nt::NamedTuple)
-    mats, vnames = Matrix{Float64}[], String[]
-    for (fld, prefix) in ((:states, "state"), (:beliefs, "belief"), (:actions, "action"))
-        hasproperty(nt, fld) || continue
-        M = getproperty(nt, fld)
-        if M isa AbstractMatrix && size(M, 2) > 0
-            push!(mats, Matrix{Float64}(M)); append!(vnames, String["$(prefix)_$(j)" for j in 1:size(M, 2)])
-        end
-    end
-    return isempty(mats) ? nt : MEM.TimeSeriesData(hcat(mats...); varnames = vnames)
-end
-
-function _ss_parse_constraint(item, econ, ss_obj)
-    expr = if item isa AbstractString
-        m = match(_SS_CONSTRAINT_RE, String(item))
-        m === nothing && _ss_err("usage/invalid-type", "Constraint '$(item)' must match '<var>[t] >= <bound>' or '<var>[t] <= <bound>'.", "constraint"; got = String(item))
-        Expr(:call, m.captures[2] == ">=" ? :(>=) : :(<=), Expr(:ref, Symbol(m.captures[1]), :t), _parse_occbin_bound_rhs(m.captures[3]))
-    elseif item isa AbstractDict
-        v_raw, b_raw = get(item, "variable", get(item, "var", nothing)), get(item, "bound", nothing)
-        op_raw = lowercase(strip(string(get(item, "op", get(item, "direction", ">=")))))
-        (v_raw === nothing || b_raw === nothing) && _ss_err("usage/missing-required", "Constraint object requires 'variable' and 'bound'.", "constraint")
-        op_s = op_raw in (">=", "geq", "ge", "floor") ? :(>=) : op_raw in ("<=", "leq", "le", "ceiling") ? :(<=) :
-               _ss_err("usage/invalid-choice", "Invalid constraint operator '$(op_raw)'.", "constraint"; expected = ">=, <=, geq, leq", got = op_raw)
-        Expr(:call, op_s, Expr(:ref, Symbol(v_raw), :t), _parse_occbin_bound_rhs(b_raw))
-    else
-        _ss_err("usage/invalid-type", "Constraint entry must be a JSON object or '<var>[t] >= <bound>' string.", "constraint")
-    end
-    return ss_obj === nothing ? MEM.parse_constraint(expr, econ) : MEM.parse_constraint(expr, econ; ss = ss_obj)
-end
-
-function _ss_collect_shannon(econ::MEM.Economy)
-    names_c, units_c, bits_c, cost_c, noise_c = String[], String[], Any[], Any[], String[]
-    seen = Set{Tuple{String,Symbol}}()
-    function _add(lbl::String, info_obj)
-        (info_obj isa MEM.Shannon && !((lbl, info_obj.units) in seen)) || return
-        push!(seen, (lbl, info_obj.units)); push!(names_c, lbl); push!(units_c, string(info_obj.units))
-        push!(bits_c, MEM.information_capacity_bits(info_obj)); push!(cost_c, info_obj.cost); push!(noise_c, string(info_obj.noise))
-    end
-    for d in econ.ir.information; _add(string(d.name), d.structure); end
-    for b in econ.ir.blocks, d in b.information; _add(string(b.name, ".", d.name), d.structure); end
-    for blk in econ.blocks
-        bname = string(MEM.block_name(blk))
-        hasproperty(blk, :info) && _add(bname, getproperty(blk, :info))
-        hasproperty(blk, :information) && _add(bname, getproperty(blk, :information))
-        if hasproperty(blk, :block)
-            inner = getproperty(blk, :block)
-            hasproperty(inner, :info) && _add(bname, getproperty(inner, :info))
-            hasproperty(inner, :information) && _add(bname, getproperty(inner, :information))
-        end
-    end
-    return (name = names_c, units = units_c, capacity_bits = bits_c, cost = cost_c, noise = noise_c)
-end
-
-function _ss_extract_ha_ss(obj)
+function _ss_extract_ha_ss(obj, blk::Union{Nothing,Symbol} = nothing)
     obj isa MEM.HASteadyState && return obj
     obj isa MEM.HADSGESolution && return obj.steady_state
-    if obj isa MEM.MultiBlockSteadyState; for v in values(obj.block_states); v isa MEM.HASteadyState && return v; end; end
+    if obj isa MEM.MultiBlockSteadyState
+        blk !== nothing && return (haskey(obj.block_states, blk) && obj.block_states[blk] isa MEM.HASteadyState ? obj.block_states[blk] : nothing)
+        for v in values(obj.block_states); v isa MEM.HASteadyState && return v; end
+    end
     return nothing
 end
 
@@ -299,24 +240,28 @@ function _handle_structural_solve(params::Dict{Symbol,Any}, ctx::ExecutionContex
     obj = load_handle(params[:handle]; ctx = ctx)
     ss_obj = params[:steady_state] === nothing ? nothing : load_handle(params[:steady_state]; ctx = ctx)
     opts = _ss_json_dict(params[:solver_opts], "solver_opts")
+    sc_val = _ss_parse_sc_param(params[:strategic_complementarity])
     slv_raw = params[:solver] === nothing ? "auto" : lowercase(replace(strip(params[:solver]), "-" => "_"))
-    warns = (params[:pruning] === false && params[:order] > 1) ?
-        String["MacroEconometricModels applies pruned state-space evaluation by default for higher-order perturbation solutions."] : String[]
-    res = if obj isa MEM.EndogenousPricingBlock || (_ss_is_sovereign_econ(obj) && slv_raw == "auto") || !(obj isa MEM.Economy)
+    params[:pruning] === false && _ss_err("usage/unsupported-option",
+        "Option --no-pruning is unsupported: higher-order perturbation always uses pruned state-space evaluation.",
+        "pruning"; exit_code = 2, expected = "true", got = "false",
+        fix_hint = "Remove --no-pruning; higher-order perturbation in frdc always uses pruned state-space evaluation.")
+    return if obj isa MEM.EndogenousPricingBlock || (_ss_is_sovereign_econ(obj) && slv_raw == "auto") || !(obj isa MEM.Economy)
         kws = _ss_append_opts!(Pair{Symbol,Any}[], opts)
         isempty(kws) ? MEM.solve(obj) : MEM.solve(obj; kws...)
-    elseif slv_raw == "auto" && ss_obj === nothing && params[:strategic_complementarity] === nothing && params[:horizon] === nothing && isempty(opts) && params[:order] == 1
+    elseif slv_raw == "auto" && ss_obj === nothing && sc_val === nothing && params[:horizon] === nothing && isempty(opts) && params[:order] == 1
         MEM.solve(obj)
     elseif slv_raw in _SS_LINEAR_SOLVERS || (slv_raw in ("sticky_info", "stickyinfo") && params[:order] > 1)
         kws = Pair{Symbol,Any}[:method => Symbol(slv_raw == "stickyinfo" ? "sticky_info" : slv_raw), :order => params[:order]]
         ss_obj !== nothing && push!(kws, :ss => ss_obj)
-        for k in (:strategic_complementarity, :horizon); params[k] !== nothing && push!(kws, k => params[k]); end
+        sc_val !== nothing && push!(kws, :strategic_complementarity => sc_val)
+        params[:horizon] !== nothing && push!(kws, :horizon => params[:horizon])
         MEM.solve(obj; _ss_append_opts!(kws, opts)...)
     else
         slv_opts, extra = copy(opts), Dict{String,Any}()
         slv_raw == "perturbation" && !haskey(slv_opts, "order") && (slv_opts["order"] = params[:order])
         if slv_raw in ("rational_inattention", "ri")
-            params[:strategic_complementarity] !== nothing && !haskey(slv_opts, "strategic_complementarity") && (slv_opts["strategic_complementarity"] = params[:strategic_complementarity])
+            sc_val !== nothing && !haskey(slv_opts, "strategic_complementarity") && (slv_opts["strategic_complementarity"] = sc_val)
             params[:horizon] !== nothing && !haskey(slv_opts, "horizon") && (slv_opts["horizon"] = params[:horizon])
         elseif slv_raw == "ssj"
             params[:horizon] !== nothing && !haskey(slv_opts, "T_horizon") && (slv_opts["T_horizon"] = params[:horizon])
@@ -328,7 +273,6 @@ function _handle_structural_solve(params::Dict{Symbol,Any}, ctx::ExecutionContex
         !isempty(extra) && _ss_append_opts!(kws, extra)
         MEM.solve(obj, build_solver(slv_raw, slv_opts); kws...)
     end
-    return isempty(warns) ? res : HandlerResult(res; warnings = warns)
 end
 
 function _handle_structural_transition(params::Dict{Symbol,Any}, ctx::ExecutionContext)
@@ -346,6 +290,9 @@ function _handle_structural_transition(params::Dict{Symbol,Any}, ctx::ExecutionC
         _ss_parse_shock_path(params[:shock_path], nothing, nothing, params[:shock_size], n_per)
     else
         _ss_err("usage/missing-required", "Specify --shock-path for $(nameof(typeof(obj))) transition.", "shock_path")
+    end
+    if obj isa MEM.Economy && _se_is_ri_econ(obj) && sp isa AbstractMatrix{<:Real} && size(sp, 1) == size(sp, 2)
+        return _ss_run_ri_transition(obj, sp, ss_obj, n_per, opts)
     end
     kws = Pair{Symbol,Any}[]
     if (obj isa MEM.Economy || obj isa MEM.EconomySteadyState) && !(sp isa AbstractDict)
@@ -374,18 +321,26 @@ function _handle_structural_simulate(params::Dict{Symbol,Any}, ctx::ExecutionCon
     n_paths > 1 && is_single_path && _ss_err("usage/conflicting-options",
         "--n-paths > 1 is only supported for sovereign/discrete-choice Monte Carlo simulation (got $(nameof(typeof(obj)))); omit --n-paths or pass --n-paths 1.",
         "n_paths"; exit_code = 2, got = string(n_paths))
-    (obj isa MEM.SimsKalmanSolution || obj isa MEM.MultiBlockRISolution) && return _ss_ri_sim_to_ts(MEM.simulate(obj, n_per; burn = burn, rng = ctx.rng))
-    obj isa MEM.DynamicRISolution && return _ss_ri_sim_to_ts(MEM.simulate(obj; rng = ctx.rng))
-    obj isa MEM.BayesianDSGE && return MEM.simulate(obj, n_per; rng = ctx.rng)
+    blk_sym = (params[:block] === nothing || isempty(strip(params[:block]))) ? nothing : Symbol(strip(params[:block]))
+    if obj isa MEM.MultiBlockSteadyState
+        return MEM.simulate_panel(obj; block = blk_sym, N_agents = n_paths, n_periods = n_per, rng = ctx.rng)
+    elseif obj isa MEM.HASteadyState
+        return MEM.simulate_panel(obj; N_agents = n_paths, n_periods = n_per, rng = ctx.rng)
+    end
+    sim_warns = _ss_validate_simulate_flags(obj, params, n_per, burn)
+    wrap_sim(x) = isempty(sim_warns) ? x : HandlerResult(x; warnings = sim_warns)
+    (obj isa MEM.SimsKalmanSolution || obj isa MEM.MultiBlockRISolution) && return wrap_sim(_ss_ri_sim_to_ts(MEM.simulate(obj, n_per; burn = burn, rng = ctx.rng)))
+    obj isa MEM.DynamicRISolution && return wrap_sim(_ss_ri_sim_to_ts(MEM.simulate(obj; rng = ctx.rng)))
+    obj isa MEM.BayesianDSGE && return wrap_sim(MEM.simulate(obj, n_per; rng = ctx.rng))
     if obj isa MEM.StickyInfoSolution || obj isa MEM.DispersedInfoSolution || obj isa MEM.GERISolution
         mat = Matrix{Float64}(MEM.simulate(obj, n_per; burnin = burn, levels = params[:levels], rng = ctx.rng))
-        return MEM.TimeSeriesData(mat; varnames = _ss_solution_varnames(obj, size(mat, 2)))
+        return wrap_sim(MEM.TimeSeriesData(mat; varnames = _ss_solution_varnames(obj, size(mat, 2))))
     elseif obj isa MEM.SovereignDefaultSolution
-        return _ss_sov_sim_table(MEM.simulate(obj; T_sim = n_per, burnin = burn, n_paths = n_paths, rng = ctx.rng))
+        return wrap_sim(_ss_sov_sim_table(MEM.simulate(obj; T_sim = n_per, burnin = burn, n_paths = n_paths, rng = ctx.rng)))
     elseif obj isa MEM.PerturbationSolution || obj isa MEM.DSGESolution || obj isa MEM.ProjectionSolution || obj isa MEM.HADSGESolution || obj isa MEM.SSJEconomySolution || obj isa MEM.Economy
         raw = obj isa MEM.PerturbationSolution ? MEM.simulate(obj, n_per + burn; rng = ctx.rng, antithetic = params[:antithetic]) : MEM.simulate(obj, n_per + burn; rng = ctx.rng)
         mat = burn > 0 ? Matrix{Float64}(raw[(burn + 1):end, :]) : Matrix{Float64}(raw)
-        return MEM.TimeSeriesData(mat; varnames = _ss_solution_varnames(obj, size(mat, 2)))
+        return wrap_sim(MEM.TimeSeriesData(mat; varnames = _ss_solution_varnames(obj, size(mat, 2))))
     end
     _ss_err("spec/unsupported-model", "structural.simulate does not support '$(nameof(typeof(obj)))'.", "handle"; exit_code = 4, got = string(nameof(typeof(obj))))
 end
@@ -418,9 +373,19 @@ function _handle_structural_abcd(params::Dict{Symbol,Any}, ctx::ExecutionContext
         params[:reduction] !== nothing && push!(kws, :reduction => params[:reduction])
         return obs_syms === nothing ? MEM.shock_recoverability(obj; kws...) : MEM.shock_recoverability(obj, obs_syms; kws...)
     end
-    sol = obj isa MEM.Economy ? MEM.solve(obj) : obj
-    sol isa MEM.DSGESolution || _ss_err("spec/wrong-handle-type", "Action 'sufficiency' requires DSGESolution or Economy, got $(nameof(typeof(sol))).", "handle"; exit_code = 4)
-    return MEM.forecast_sufficiency(sol, obs_syms === nothing ? Symbol[Symbol(s) for s in _ss_solution_varnames(sol, MEM.nvars(sol))] : obs_syms; H = params[:horizon])
+    if obj isa MEM.SSJEconomySolution
+        obs_use = obs_syms === nothing ? Symbol[Symbol(s) for s in obj.obs_names] : obs_syms
+        return MEM.forecast_sufficiency(obj, obs_use; H = params[:horizon])
+    elseif obj isa MEM.HADSGESolution
+        obs_use = obs_syms === nothing ? Symbol[Symbol(s) for s in _ss_solution_varnames(obj.linear_solution, MEM.nvars(obj.linear_solution))] : obs_syms
+        return MEM.forecast_sufficiency(obj, obs_use; H = params[:horizon])
+    elseif obj isa MEM.Economy
+        obs_use = obs_syms === nothing ? Symbol[v.name for v in collect_economy_variables(obj)] : obs_syms
+        return MEM.forecast_sufficiency(obj, obs_use; H = params[:horizon])
+    elseif obj isa MEM.DSGESolution
+        return MEM.forecast_sufficiency(obj, obs_syms === nothing ? Symbol[Symbol(s) for s in _ss_solution_varnames(obj, MEM.nvars(obj))] : obs_syms; H = params[:horizon])
+    end
+    _ss_err("spec/wrong-handle-type", "Action 'sufficiency' requires DSGESolution, SSJEconomySolution, HADSGESolution, or Economy, got $(nameof(typeof(obj))).", "handle"; exit_code = 4)
 end
 
 function _handle_structural_determinacy(params::Dict{Symbol,Any}, ctx::ExecutionContext)
@@ -554,6 +519,7 @@ end
 
 function _handle_structural_ha_diagnostics(params::Dict{Symbol,Any}, ctx::ExecutionContext)
     act = params[:action]
+    blk_sym = (params[:block] === nothing || isempty(strip(params[:block]))) ? nothing : Symbol(strip(params[:block]))
     if act === Symbol("matching-probs")
         f_vec, q_vec = _ss_extract_fq(params, ctx)
         res = MEM.check_matching_probabilities(f_vec, q_vec; warn = false)
@@ -572,7 +538,7 @@ function _handle_structural_ha_diagnostics(params::Dict{Symbol,Any}, ctx::Execut
             (dv, MEM.HAGrid{Float64}([a_vec], [n_a], 1, length(dv) ÷ n_a, [(first(a_vec), last(a_vec))], [:assets]))
         else
             params[:handle] === nothing && _ss_err("usage/missing-required", "Action 'winberry-atom' requires --handle or both --dist and --grid.", "handle")
-            obj = load_handle(params[:handle]; ctx = ctx); ha_ss = _ss_extract_ha_ss(obj)
+            obj = load_handle(params[:handle]; ctx = ctx); ha_ss = _ss_extract_ha_ss(obj, blk_sym)
             if ha_ss !== nothing; (ha_ss.distribution, ha_ss.grid)
             elseif hasproperty(obj, :grid) && getproperty(obj, :grid) isa MEM.HAGrid && params[:dist] !== nothing; (_ss_parse_num_arr(params[:dist], "dist"), getproperty(obj, :grid))
             else; _ss_err("spec/wrong-handle-type", "Action 'winberry-atom' requires HASteadyState/HADSGESolution/MultiBlockSteadyState handle or --dist and --grid.", "handle"; exit_code = 4); end
@@ -584,16 +550,24 @@ function _handle_structural_ha_diagnostics(params::Dict{Symbol,Any}, ctx::Execut
     params[:handle] === nothing && _ss_err("usage/missing-required", "Action '$(act)' requires --handle.", "handle")
     obj = load_handle(params[:handle]; ctx = ctx)
     if act === :grid
-        ha_ss = _ss_extract_ha_ss(obj)
+        obj isa MEM.MultiBlockSteadyState && return MEM.ha_grid_diagnostics(obj; block = blk_sym)
+        ha_ss = _ss_extract_ha_ss(obj, blk_sym)
         ha_ss === nothing && _ss_err("spec/wrong-handle-type", "Action 'grid' requires HASteadyState, HADSGESolution, or MultiBlockSteadyState.", "handle"; exit_code = 4)
         return MEM.ha_grid_diagnostics(ha_ss)
     elseif act === :euler
         obj isa MEM.ProjectionSolution && return (model = String["ProjectionSolution"], n_test = Int[params[:n_test]], max_euler_error = Float64[Float64(MEM.max_euler_error(obj; n_test = params[:n_test], rng = ctx.rng))])
-        ha_ss = _ss_extract_ha_ss(obj)
+        ha_ss = _ss_extract_ha_ss(obj, blk_sym)
         ha_ss === nothing && _ss_err("spec/wrong-handle-type", "Action 'euler' requires ProjectionSolution or HASteadyState.", "handle"; exit_code = 4)
         return (model = String["HASteadyState"], max_euler_error = Float64[Float64(ha_ss.euler_error)])
     elseif act === :htm
-        obj isa MEM.CTTwoAssetSolution || _ss_err("spec/wrong-handle-type", "Action 'htm' requires CTTwoAssetSolution.", "handle"; exit_code = 4)
+        if obj isa MEM.MultiBlockSteadyState
+            has_2a = blk_sym === nothing ?
+                any(v -> v isa Union{MEM.CTTwoAssetSolution,MEM.CTTwoAssetGE}, values(obj.block_states)) :
+                (!haskey(obj.block_states, blk_sym) || obj.block_states[blk_sym] isa Union{MEM.CTTwoAssetSolution,MEM.CTTwoAssetGE})
+            has_2a || _ss_err("spec/wrong-handle-type", "Action 'htm' requires CTTwoAssetSolution, CTTwoAssetGE, or a 2-asset MultiBlockSteadyState.", "handle"; exit_code = 4)
+            return MEM.hand_to_mouth(obj; block = blk_sym, b_threshold = params[:b_threshold], a_threshold = params[:a_threshold])
+        end
+        (obj isa MEM.CTTwoAssetSolution || obj isa MEM.CTTwoAssetGE) || _ss_err("spec/wrong-handle-type", "Action 'htm' requires CTTwoAssetSolution, CTTwoAssetGE, or a 2-asset MultiBlockSteadyState.", "handle"; exit_code = 4)
         return MEM.hand_to_mouth(obj; b_threshold = params[:b_threshold], a_threshold = params[:a_threshold])
     elseif act === Symbol("dist-irf")
         obj isa MEM.HADSGESolution || _ss_err("spec/wrong-handle-type", "Action 'dist-irf' requires HADSGESolution.", "handle"; exit_code = 4)
@@ -620,9 +594,9 @@ function register_structural_solve_ops!()::Nothing
         "Instantiate any of the 48 structural presets and blocks (33 full models + 15 composable blocks: 40 MEM.Presets + 8 DMP/SAM blocks), or list all 48.",
         ParamSpec[
             _ss_p(:name, :string; desc = "Preset model or block name (required unless --list is passed)."),
-            _ss_p(:overrides, :json; desc = "Optional JSON object of preset keyword overrides."),
+            _ss_p(:overrides, :json; desc = "Optional JSON object of preset keyword overrides.", bag = true),
             _ss_p(:info, :json; desc = "Optional JSON object specifying an information structure to attach."),
-            _ss_p(:list, :bool; default = false, desc = "List all 48 structural presets and blocks (33 full models + 15 composable blocks: 40 MEM.Presets + 8 DMP/SAM blocks) with accepted kwargs."),
+            _ss_p(:list, :bool; default = false, desc = "List all 48 structural presets and blocks (33 full models + 15 composable blocks: 40 MEM.Presets + 8 DMP/SAM blocks) with accepted --overrides keys (param_flag column)."),
         ], nothing, Symbol[], ["structural", "preset", "dsge", "hank", "ri"]; accepts = false)
 
     _ss_reg!("structural.build", _handle_structural_build,
@@ -646,7 +620,7 @@ function register_structural_solve_ops!()::Nothing
         ParamSpec[
             _ss_p(:handle, :handle; required = true, desc = "Economy handle."),
             _ss_p(:solver, :string; desc = "Steady-state solver symbol (native, optim, nlopt, nonlinearsolve) or HA solver name.", uk = :solver),
-            _ss_p(:solver_opts, :json; desc = "Optional JSON object of solver or multi-block GE options."),
+            _ss_p(:solver_opts, :json; desc = "Optional JSON object of solver or multi-block GE options.", bag = true),
             _ss_p(:overrides, :json; desc = "Optional JSON object of parameter overrides applied prior to solving."),
             _ss_p(:tol, :float; default = 1e-10, desc = "Steady-state residual tolerance.", uk = :tol),
             _ss_p(:validate, :bool; default = true, desc = "Validate analytical steady-state residuals.", uk = :validate),
@@ -658,12 +632,12 @@ function register_structural_solve_ops!()::Nothing
         "Solve a structural Economy using perturbation (1-3), Klein, Gensys, SSJ, Reiter, KS, projection, VFI, sticky/dispersed info, GE-RI, or sovereign default.",
         ParamSpec[
             _ss_p(:handle, :handle; required = true, desc = "Economy, EconomySteadyState, EndogenousPricingBlock, or RI/OLG/CT problem handle."),
-            _ss_p(:solver, :string; default = "auto", desc = "Solver name (auto, gensys, klein, blanchard_kahn, perturbation, sticky_info, dispersed_info, rational_inattention, ssj, reiter, krusell_smith, projection, vfi, howard_vfi, pfi, ri)."),
+            _ss_p(:solver, :string; default = "auto", desc = _ss_build_solver_desc()),
             _ss_p(:order, :int; default = 1, desc = "Perturbation order (1, 2, or 3).", uk = :order),
-            _ss_p(:pruning, :bool; default = true, desc = "Pruned state-space evaluation for higher-order perturbation."),
-            _ss_p(:solver_opts, :json; desc = "Optional JSON object of solver or sovereign-default options (damping, howard_steps, init_horizon, mode, threaded)."),
+            _ss_p(:pruning, :bool; default = true, desc = "Always true: higher-order perturbation uses pruned state-space evaluation (--no-pruning is unsupported)."),
+            _ss_p(:solver_opts, :json; desc = "Optional JSON object of solver or sovereign-default options (damping, howard_steps, init_horizon, mode, threaded).", bag = true),
             _ss_p(:steady_state, :handle; desc = "Optional precomputed steady-state handle.", uk = :ss),
-            _ss_p(:strategic_complementarity, :float; desc = "Optional RI strategic complementarity weight.", uk = :strategic_complementarity),
+            _ss_p(:strategic_complementarity, :json; desc = "Optional RI strategic complementarity weight (scalar float or float array for multi-block RI).", uk = :strategic_complementarity),
             _ss_p(:horizon, :int; desc = "Optional horizon for RI or SSJ solvers.", uk = :horizon),
         ], :solve, [:method, :order, :ss, :strategic_complementarity, :horizon], ["structural", "solve", "perturbation", "ssj"])
 
@@ -688,12 +662,13 @@ function register_structural_solve_ops!()::Nothing
     _ss_reg!("structural.simulate", _handle_structural_simulate,
         "Simulate stochastic time series from a solved structural model with deterministic RNG seeding.",
         ParamSpec[
-            _ss_p(:handle, :handle; required = true, desc = "Solved structural model (DSGE, perturbation, sticky/dispersed/GE-RI, sovereign default) or Economy handle."),
-            _ss_p(:periods, :int; default = 100, desc = "Number of simulated periods to return."),
-            _ss_p(:burn, :int; default = 0, desc = "Number of initial burn-in periods to discard.", uk = :burn),
-            _ss_p(:antithetic, :bool; default = false, desc = "Use antithetic shock variates on PerturbationSolution.", uk = :antithetic),
-            _ss_p(:levels, :bool; default = false, desc = "Return levels rather than SS deviations on Sticky/Dispersed/GE-RI solutions.", uk = :levels),
-            _ss_p(:n_paths, :int; default = 1, desc = "Number of independent simulation paths on SovereignDefaultSolution.", uk = :n_paths),
+            _ss_p(:handle, :handle; required = true, desc = "Solved structural model (DSGE, perturbation, sticky/dispersed/GE-RI, sovereign default), HASteadyState, MultiBlockSteadyState, or Economy handle."),
+            _ss_p(:periods, :int; default = 100, desc = "Number of simulated periods (ignored on DynamicRISolution, which uses its transition horizon)."),
+            _ss_p(:burn, :int; default = 0, desc = "Initial burn-in periods discarded (ignored on DynamicRISolution, BayesianDSGE, and panel simulation).", uk = :burn),
+            _ss_p(:antithetic, :bool; default = false, desc = "Use antithetic shock variates (PerturbationSolution only).", uk = :antithetic),
+            _ss_p(:levels, :bool; default = false, desc = "Return levels instead of SS deviations (Sticky/Dispersed/GE-RI solutions only).", uk = :levels),
+            _ss_p(:n_paths, :int; default = 1, desc = "Number of paths (SovereignDefaultSolution) or agents N_agents (HASteadyState/MultiBlockSteadyState panel simulation).", uk = :n_paths),
+            _ss_p(:block, :string; desc = "Optional agent block name (Symbol) for MultiBlockSteadyState panel simulation (simulate_panel)."),
         ], :simulate, [:burn, :antithetic, :levels, :n_paths, :rng], ["structural", "simulate", "stochastic"]; plot = true)
 
     _ss_reg!("structural.abcd", _handle_structural_abcd,
@@ -770,7 +745,8 @@ function register_structural_solve_ops!()::Nothing
     _ss_reg!("structural.ha-diagnostics", _handle_structural_ha_diagnostics,
         "Run heterogeneous-agent and SAM diagnostics (grid, euler, htm, dist-irf, ineq-irf, den-haan, winberry-atom, matching-probs).",
         ParamSpec[
-            _ss_p(:handle, :handle; desc = "HASteadyState, HADSGESolution, KrusellSmithSolution, MultiBlockSteadyState, ProjectionSolution, CTTwoAssetSolution, or DMP/SAM handle."),
+            _ss_p(:handle, :handle; desc = "HASteadyState, HADSGESolution, KrusellSmithSolution, MultiBlockSteadyState, ProjectionSolution, CTTwoAssetSolution, CTTwoAssetGE, or DMP/SAM handle."),
+            _ss_p(:block, :string; desc = "Optional agent block name (Symbol) forwarded on grid, htm, and winberry-atom for MultiBlockSteadyState."),
             _ss_p(:action, :symbol; default = :grid, choices = _SS_HA_ACTIONS, desc = "HA/SAM diagnostic action."),
             _ss_p(:periods, :int; default = 20, desc = "IRF, simulation, or Den Haan horizon.", uk = :n_periods),
             _ss_p(:shock, :string; default = "1", desc = "Aggregate shock index or name.", uk = :shock),

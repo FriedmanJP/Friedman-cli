@@ -122,7 +122,7 @@ function _handle_io_build(params::Dict{Symbol,Any}, ctx::ExecutionContext)
 
     Z = _io_load_mat_param(get(sp, "Z", get(sp, "z", nothing)), params[:flows], ctx, "flows")
     Y = _io_load_mat_param(get(sp, "Y", get(sp, "f", get(sp, "final_demand", nothing))), params[:final_demand], ctx, "final_demand")
-    (Z === nothing || Y === nothing) && throw(FrdcError("usage/missing-required", "io.build requires flows Z and final demand Y/f."; exit_code = 2, retryable = true, field = Z === nothing ? "flows" : "final_demand", schema_ref = "frdc schema --op io.build"))
+    (Z === nothing || Y === nothing) && throw(FrdcError("usage/missing-required", "io.build requires flows Z and final demand Y/f."; exit_code = 2, retryable = true, field = Z === nothing ? "flows" : "final_demand", schema_ref = "frdc://schema/io.build"))
 
     va = _io_load_mat_param(get(sp, "va", get(sp, "value_added", nothing)), params[:value_added], ctx, "value_added"; row_vec = true)
     x_raw = params[:gross_output] !== nothing ? params[:gross_output] : get(sp, "x", get(sp, "gross_output", nothing))
@@ -173,7 +173,7 @@ end
 function _handle_io_hypothetical_extraction(params::Dict{Symbol,Any}, ctx::ExecutionContext)
     io = _io_load_data(params[:handle], ctx)
     secs, reg = params[:sectors], params[:region]
-    ((secs === nothing || isempty(secs)) && reg === nothing) && throw(FrdcError("usage/missing-required", "Specify --sectors or --region for io.hypothetical-extraction."; exit_code = 2, retryable = true, field = "sectors", schema_ref = "frdc schema --op io.hypothetical-extraction"))
+    ((secs === nothing || isempty(secs)) && reg === nothing) && throw(FrdcError("usage/missing-required", "Specify --sectors or --region for io.hypothetical-extraction."; exit_code = 2, retryable = true, field = "sectors", schema_ref = "frdc://schema/io.hypothetical-extraction"))
     sec_arg = if secs === nothing || isempty(secs)
         Int[]
     else

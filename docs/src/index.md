@@ -1,22 +1,22 @@
 # [Friedman-cli (`frdc`)](@id frdc_index)
 
-`Friedman-cli` (`frdc` **v2.0.2**) is an agent-native econometric and structural-macro CLI/MCP runtime over [MacroEconometricModels.jl](https://api.friedman.jp/MacroEconometricModels.jl/stable/) (`=2.1.4`) and Julia `1.13+`: **403** deterministic operations, pure JLD2 v2 storage, zero-GC C99 Overwatch (`FRDIPC v3`), **4** non-stdlib `[deps]` (`MacroEconometricModels`, `JLD2`, `JSON3`, `Tables`), and **`GPL-3.0-only`** licensing.
+`Friedman-cli` (`frdc` **v2.1.0**) is an agent-native econometric and structural-macro CLI/MCP runtime over [MacroEconometricModels.jl](https://api.friedman.jp/MacroEconometricModels.jl/stable/) (`=2.2.0`) and Julia `1.13+`: **461** deterministic operations, pure JLD2 v2 storage, SQLite+FTS5 discovery (`frdc_search.sqlite`), zero-GC C99 Overwatch (`FRDIPC v3`), **4** non-stdlib `[deps]` (`MacroEconometricModels`, `JLD2`, `JSON3`, `Tables`), and **`GPL-3.0-only`** licensing.
 
 ## Progressive 3-Depth Discovery
 
-All 403 operation schemas total `~258k` tokens combined; never bulk-load them. Query Draft 2020-12 contracts on demand (`< 10 ms` cold C99 CLI; `< 1 ms` in-process MCP & `--version`/`daemon.*`):
+All 461 operation schemas exceed a typical context window combined; never bulk-load them. Query Draft 2020-12 contracts on demand (`< 10 ms` cold C99 CLI; `< 1 ms` in-process MCP & `--version`/`daemon.*`):
 
 ```bash
-frdc schema                                  # Depth 0: 12 pillars & op counts (~148 tok)
-frdc schema --search "cointegration rank"    # Ranked BM25 search across all 403 ops
-frdc schema --op estimate.multivariate.var   # Depth 2: full JSON Schema + CLI flags (~580 tok)
+frdc schema                                  # Depth 0: 12 pillars & op counts
+frdc schema --search "cointegration rank"    # SQLite + FTS5 search across all 461 ops
+frdc schema --op estimate.multivariate.var   # Depth 2: full JSON Schema + CLI flags
 ```
 
 Use `frdc schema --pillar <name>` for Depth 1 operation listings inside one pillar.
 
-## 12-Pillar Map (403 Operations)
+## 12-Pillar Map (461 Operations)
 
-Every op maps to a 12-bit `--pillars` bitmask (`0x0FFF` = all 403; `control` `0x0800` is always active).
+Every op maps to a 12-bit `--pillars` bitmask (`0x0FFF` = all 461; `control` `0x0800` is always active).
 
 ```@raw html
 <!-- BEGIN GENERATED: PILLAR_TABLE -->
@@ -26,17 +26,17 @@ Every op maps to a 12-bit `--pillars` bitmask (`0x0FFF` = all 403; `control` `0x
 | :--- | :--- | :--- | :--- | :--- |
 | `0x0001` | `core` | `8` | JLD2 v2 handle inspect, keys, show, compare, manifest & repro | [core](https://api.friedman.jp/MacroEconometricModels.jl/stable/api/core/) |
 | `0x0002` | `math` | `9` | HAC/LRV covariance, robust SEs, Conley spatial, wild bootstrap | [math](https://api.friedman.jp/MacroEconometricModels.jl/stable/api/math/) |
-| `0x0004` | `data` | `16` | 13 example datasets, CSV/JSON I/O, FRED tcodes, 36 DGPs, 8 oracles | [data](https://api.friedman.jp/MacroEconometricModels.jl/stable/api/data/) |
-| `0x0008` | `timeseries` | `54` | ARMA/ARIMA/SARIMAX/ARDL/MIDAS, filters, spectral, GARCH/SV, nonlinear | [timeseries](https://api.friedman.jp/MacroEconometricModels.jl/stable/api/timeseries/) |
+| `0x0004` | `data` | `66` | 23 example datasets, CSV/JSON I/O, FRED tcodes, 36 DGPs, 8 oracles | [data](https://api.friedman.jp/MacroEconometricModels.jl/stable/api/data/) |
+| `0x0008` | `timeseries` | `56` | ARMA/ARIMA/SARIMAX/ARDL/MIDAS, filters, spectral, GARCH/SV, nonlinear | [timeseries](https://api.friedman.jp/MacroEconometricModels.jl/stable/api/timeseries/) |
 | `0x0010` | `multivariate` | `83` | VAR/BVAR/TVP/MF-VAR, VECM, PVAR, SVAR (28 IDs), LP, factors, IRF/FEVD/HD | [multivariate](https://api.friedman.jp/MacroEconometricModels.jl/stable/api/multivariate/) |
 | `0x0020` | `regression` | `45` | OLS, IV/2SLS/LIML, quantile, RDD, logit/probit/count, panel FE/RE, DiD, GMM | [regression](https://api.friedman.jp/MacroEconometricModels.jl/stable/api/regression/) |
-| `0x0040` | `teststat` | `109` | Unit-root, cointegration, breaks, panel UR/coint, forecast & residual tests | [teststat](https://api.friedman.jp/MacroEconometricModels.jl/stable/api/teststat/) |
-| `0x0080` | `structural` | `34` | 33 models + 15 blocks (48 total), zero-eval DSL, 16 solvers, 10 est, OPP | [structural](https://api.friedman.jp/MacroEconometricModels.jl/stable/api/structural/) |
+| `0x0040` | `teststat` | `111` | Unit-root, cointegration, breaks, panel UR/coint, forecast & residual tests | [teststat](https://api.friedman.jp/MacroEconometricModels.jl/stable/api/teststat/) |
+| `0x0080` | `structural` | `38` | 33 models + 15 blocks (48 total), zero-eval DSL, 16 solvers, 10 est, OPP | [structural](https://api.friedman.jp/MacroEconometricModels.jl/stable/api/structural/) |
 | `0x0100` | `io` | `24` | Leontief/Ghosh multipliers, RAS, linkages, SDA, Baqaee-Farhi networks | [io](https://api.friedman.jp/MacroEconometricModels.jl/stable/api/io/) |
 | `0x0200` | `reporting` | `2` | Polymorphic tri-backend report (text/latex/html) & citations | [reporting](https://api.friedman.jp/MacroEconometricModels.jl/stable/api/reporting/) |
 | `0x0400` | `plotting` | `1` | Headless SVG/PNG/PDF/HTML plotting (--describe, --var-labels, --batch) | [plotting](https://api.friedman.jp/MacroEconometricModels.jl/stable/api/plotting/) |
 | `0x0800` | `control` | `18` | schema, run (DAG), sweep, job.*, serve (MCP), daemon.*, cache.* | — |
-| `0x0FFF` | **Total** | **403** | `385` domain + `18` control (`frdc` v2.0.2 / MEMs v2.1.4) | [docs](https://api.friedman.jp/MacroEconometricModels.jl/stable/) |
+| `0x0FFF` | **Total** | **461** | `443` domain + `18` control (`frdc` v2.1.0 / MEMs v2.2.0) | [docs](https://api.friedman.jp/MacroEconometricModels.jl/stable/) |
 
 ```@raw html
 <!-- END GENERATED: PILLAR_TABLE -->
@@ -52,9 +52,9 @@ Every op maps to a 12-bit `--pillars` bitmask (`0x0FFF` = all 403; `control` `0x
 | [Structural Macro & DSL](@ref frdc_structural_macro) | `core` | Mode A JSON vs Mode B AST DSL sandbox, solvers/estimators/filters, `--scout`, OPP |
 | [Canonical Recipes](@ref frdc_recipes) | `core` | 13 verified copy-paste recipes across all 11 pillars, DAG, sweep, jobs & MCP |
 | [Footguns & Recovery](@ref frdc_footguns_recovery) | `core` | Top-16 LLM agent footguns + symptom -> `error.code` -> RFC 6902 playbook |
-| [Presets & Datasets](@ref frdc_ref_presets_datasets) | `core` | Auto-generated 48 presets/blocks (33 models + 15 blocks: 40 `MEM.Presets` + 8 DMP/SAM), 16 solvers, 10 est, 13 datasets, 36 DGPs |
-| [Errors & Env Vars](@ref frdc_ref_errors_env) | `core` | Auto-generated canonical `FrdcError` codes by namespace & 32 `FRDC_*` env vars |
-| [Operations Index](@ref frdc_ref_ops_index) | `optional` | Auto-generated 1-line index of all 403 operations by pillar |
+| [Presets & Datasets](@ref frdc_ref_presets_datasets) | `core` | Auto-generated 48 presets/blocks (33 models + 15 blocks: 40 `MEM.Presets` + 8 DMP/SAM), 16 solvers, 10 est, 23 datasets (20 TOMLs), 36 DGPs |
+| [Errors & Env Vars](@ref frdc_ref_errors_env) | `core` | Auto-generated canonical `FrdcError` codes by namespace & 35 `FRDC_*` env vars |
+| [Operations Index](@ref frdc_ref_ops_index) | `optional` | Auto-generated 1-line index of all 461 operations by pillar |
 | [Runtime Architecture](@ref frdc_architecture) | `optional` | C99 `FRDCACHE v3`, Overwatch `T0`–`T4`/DRR/AIMD, `FRDIPC v3`, atomic JLD2, packaging |
 
 ## Machine Endpoints & Agent Skill

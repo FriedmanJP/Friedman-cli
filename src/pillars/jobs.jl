@@ -154,7 +154,7 @@ function _job_parse_submit_params(raw, ctx::ExecutionContext)::Dict{String,Any}
         parsed isa AbstractDict || throw(FrdcError(
             "usage/invalid-json", "job.submit --params payload must be a JSON object.";
             exit_code = 2, retryable = true, field = "params",
-            expected = "JSON object", got = string(typeof(parsed)),
+            expected = "JSON object", got = human_json_type(parsed),
             fix_hint = "Wrap parameters in a JSON object: {\"key\": value}.",
         ))
         Dict{String,Any}(string(k) => _materialize_json(v) for (k, v) in pairs(parsed))
@@ -247,7 +247,19 @@ function _handle_job_wait(params::Dict{Symbol,Any}, ctx::ExecutionContext)
             fix_hint = "Pass one or more job IDs: frdc job wait <id1> [<id2> ...].",
         ))
     end
-    mode_str = params[:any] === true ? "any" : (params[:all] === true ? "all" : string(params[:mode]))
+    any_f = params[:any] === true
+    all_f = params[:all] === true
+    mode_p = params[:mode]
+    if (any_f && all_f) || (mode_p === :all && any_f) || (mode_p === :any && all_f)
+        throw(FrdcError(
+            "usage/conflicting-options",
+            "Conflicting wait barrier flags: cannot combine --any with --all or a disagreeing --mode.";
+            exit_code = 2, retryable = true, field = "mode",
+            expected = "one of --any, --all, or --mode all|any",
+            fix_hint = "Pass either --any, --all, or --mode all|any (not both).",
+        ))
+    end
+    mode_str = any_f ? "any" : (all_f ? "all" : (mode_p === nothing ? "all" : string(mode_p)))
     emit_res = params[:emit_result] === true
     req = Dict{String,Any}(
         "action" => "wait",
@@ -340,7 +352,7 @@ function register_job_ops!()::Nothing
         params = [
             ParamSpec(:job_ids; type = :array_string, default = String[], description = "One or more async job IDs to wait on."),
             ParamSpec(:job_id; type = :string, default = nothing, description = "Single async job ID shorthand."),
-            ParamSpec(:mode; type = :symbol, default = :all, choices = ["all", "any"], description = "Completion barrier mode."),
+            ParamSpec(:mode; type = :symbol, default = nothing, choices = ["all", "any"], description = "Completion barrier mode (defaults to 'all')."),
             ParamSpec(:all; type = :bool, default = false, description = "Wait until all listed jobs reach terminal state."),
             ParamSpec(:any; type = :bool, default = false, description = "Wake as soon as any listed job reaches terminal state."),
             ParamSpec(:timeout_ms; type = :int, default = 30000, description = "Maximum wait duration in milliseconds."),

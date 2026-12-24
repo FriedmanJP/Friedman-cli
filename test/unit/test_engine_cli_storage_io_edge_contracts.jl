@@ -455,16 +455,19 @@ using Friedman
                 @test !isempty(sp_env.artifacts) && !isempty(sp_env.warnings)
             end
 
-            # Plot adapter: _normalize_var_labels, _plot_mime_type, _known_views_for_type, unsupported ext & kwarg
+            # Plot adapter: _normalize_var_labels, _plot_mime_type, describe_plot_target_for_type & extract_keyword_enum_symbols
             ts = MEM.TimeSeriesData(randn(Random.Xoshiro(4), 30, 2); varnames = ["x", "y"])
             @test Friedman._normalize_var_labels("x, y") == ["x", "y"]
             @test_throws Friedman.FrdcError Friedman._normalize_var_labels(123)
             @test Friedman._plot_mime_type(".bin") == "application/octet-stream"
-            @test "posterior" in Friedman._known_views_for_type("BVARPosterior")
-            @test "coefficients" in Friedman._known_views_for_type("RegModel")
-            @test "event_study" in Friedman._known_views_for_type("DIDResult")
-            @test "series" in Friedman._known_views_for_type("TimeSeriesData")
-            @test isempty(Friedman._known_views_for_type("UnknownTypeXYZ"))
+            @test "trace" in Friedman.describe_plot_target_for_type(MEM.BVARPosterior)["views"]
+            @test Friedman.describe_plot_target_for_type(MEM.BVARPosterior)["views"] == ["acf", "density", "running", "trace"]
+            @test :trace in Friedman.extract_keyword_enum_symbols(MEM.plot_result, MEM.BVARPosterior, :view)
+            @test Friedman.describe_plot_target_for_type(MEM.RegModel)["views"] == ["diagnostics"]
+            @test isempty(Friedman.describe_plot_target_for_type(MEM.DIDResult)["views"])
+            @test Friedman.describe_plot_target_for_type(MEM.TimeSeriesData)["views"] == ["binscatter", "correlations", "density", "growth", "hist", "line", "scatter"]
+            @test isempty(Friedman.describe_plot_target_for_type(MEM.Economy)["views"])
+            @test Friedman.describe_plot_target_for_type(MEM.Economy)["plottable"] === false
             @test_throws Friedman.FrdcError Friedman.export_plot(ts, joinpath(dir, "bad.xyz"); ctx = ctx)
             @test_throws Friedman.FrdcError Friedman.export_plot(ts, joinpath(dir, "ok.svg"); ctx = ctx, shock = "1")
         end

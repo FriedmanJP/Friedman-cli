@@ -183,7 +183,7 @@ function _format_spill_inspect_info(
                 field = "key",
                 expected = isempty(tnames) ? nothing : join(tnames, ", "),
                 got = href.key,
-                fix_hint = isempty(tnames) ? "Inspect spill archive with `handle info`." :
+                fix_hint = isempty(tnames) ? "Run '$(cli_invocation_hint("handle.info"))'." :
                     ("Available tables: " * join(tnames, ", ")),
             ))
         end
@@ -310,7 +310,7 @@ function _load_spill_jld2_views(dest::String, href)::Vector{_TableView}
                     field = "key",
                     expected = isempty(tnames) ? nothing : join(tnames, ", "),
                     got = href.key,
-                    fix_hint = isempty(tnames) ? "Inspect spill archive with `handle info`." :
+                    fix_hint = isempty(tnames) ? "Run '$(cli_invocation_hint("handle.info"))'." :
                         ("Available tables: " * join(tnames, ", ")),
                 ))
             end

@@ -5,7 +5,8 @@
 # Licensed under GPL-3.0-only. See LICENSE for details.
 
 # Single-source FRDCACHE v3 binary metadata pack generator.
-# Uses only Friedman and Julia's bundled Zlib_jll stdlib (zero extra dependencies).
+# Consumes tools/catalog_harvest.jl so there is exactly one build-time reader
+# of the Friedman registry. Uses only Friedman and Julia's bundled Zlib_jll.
 #
 # Usage:
 #   julia --startup-file=no --project=. tools/gen_fastpath_pack.jl \
@@ -26,28 +27,16 @@
 
 using Friedman
 
+if !isdefined(@__MODULE__, :CatalogHarvest)
+    include(joinpath(@__DIR__, "catalog_harvest.jl"))
+end
+
 const FRDCACHE_MAGIC = Vector{UInt8}(codeunits("FRDCACHE"))
 const FRDCACHE_VERSION = UInt32(3)
 const FRDCACHE_HEADER_SIZE = UInt32(48)
 const FRDCACHE_FLAG_ZLIB = UInt32(1)
 const _ZLIB_JLL_UUID = Base.UUID("83775a58-1f1d-513f-b197-d71354ab007a")
-const _MCP_PROTOCOL_VERSION = "2024-11-05"
-const _ENVELOPE_SCHEMA_VERSION = 2
-
-const _PILLAR_SUMMARIES = Dict{Symbol,String}(
-    :core => "Handle inspection, manifest verification, reproducibility, and script export.",
-    :math => "Mathematical utilities, matrix transforms, spectral decompositions, and numerical routines.",
-    :data => "Dataset loading, built-in example series, transformations, summaries, and simulation.",
-    :timeseries => "Univariate ARIMA, filtering, spectral analysis, volatility, and nonlinear time series.",
-    :multivariate => "VAR, BVAR, SVAR, LP, FAVAR, dynamic factor models, and post-estimation IRF/FEVD/HD.",
-    :regression => "Cross-sectional, discrete choice, quantile, panel, IV, and GMM regression models.",
-    :teststat => "Unit root, cointegration, structural break, panel, and residual diagnostic tests.",
-    :structural => "DSGE, heterogeneous-agent economies, presets, steady states, perturbation, and policy analysis.",
-    :io => "Input-output production networks, Leontief/Ghosh multipliers, and shock propagation.",
-    :reporting => "Publication-ready text, LaTeX, and HTML tables and model summaries.",
-    :plotting => "Headless SVG, PNG, PDF, and interactive HTML econometric visualizations.",
-    :control => "Schema discovery, DAG pipeline execution, daemon lifecycle, and MCP server control.",
-)
+const _PILLAR_SUMMARIES = CatalogHarvest.PILLAR_SUMMARIES
 
 const _CRC32_TABLE = let tbl = Vector{UInt32}(undef, 256)
     for i in 0:255
@@ -129,170 +118,45 @@ function _zlib_compress(src::Vector{UInt8}; level::Int = 6)::Union{Nothing,Vecto
     end
 end
 
-function _pack_json_safe(x)
-    x isa Symbol && return string(x)
-    if x isa AbstractVector
-        return Any[_pack_json_safe(el) for el in x]
-    elseif x isa Tuple
-        return Any[_pack_json_safe(el) for el in x]
-    elseif x isa AbstractDict
-        return Dict{String,Any}(string(k) => _pack_json_safe(v) for (k, v) in pairs(x))
-    end
-    return x
-end
-
-function _pack_bound_val(p::Friedman.ParamSpec, b::Real)
-    return (p.type == :int && isinteger(b)) ? Int(round(b)) : Float64(b)
-end
-
-function _pack_param_bounds!(target::Dict{String,Any}, p::Friedman.ParamSpec)::Nothing
-    for (prop_sym, json_key) in (
-        (:min_val, "minimum"),
-        (:max_val, "maximum"),
-        (:exclusive_min, "exclusiveMinimum"),
-        (:exclusive_max, "exclusiveMaximum"),
-    )
-        if hasproperty(p, prop_sym)
-            bv = getproperty(p, prop_sym)
-            if bv isa Real && !(bv isa Bool) && isfinite(Float64(bv)) && !haskey(target, json_key)
-                target[json_key] = _pack_bound_val(p, bv)
-            end
-        end
-    end
-    return nothing
-end
-
-function _pack_param_dict(p::Friedman.ParamSpec)::Dict{String,Any}
-    d = Dict{String,Any}(
-        "name" => string(p.name),
-        "flag" => p.cli_flag,
-        "type" => string(p.type),
-        "required" => p.required,
-        "default" => _pack_json_safe(p.default),
-        "choices" => p.choices === nothing ? nothing : copy(p.choices),
-        "description" => p.description,
-    )
-    _pack_param_bounds!(d, p)
-    return d
-end
-
-function _pack_search_keywords(spec::Friedman.OpSpec)::String
-    isdefined(Friedman, :op_search_keywords) || return ""
-    fn = getfield(Friedman, :op_search_keywords)
-    raw = fn(spec)
-    raw isa AbstractString && return strip(String(raw))
-    raw isa AbstractVector && return strip(join(String[string(x) for x in raw], " "))
-    return ""
-end
-
-function _pack_op_dict(spec::Friedman.OpSpec)::Dict{String,Any}
-    schema_dict = Friedman.op_json_schema(spec)
-    props = get(schema_dict, "properties", nothing)
-    if props isa AbstractDict
-        for p in spec.params
-            prop_obj = get(props, string(p.name), nothing)
-            prop_obj isa Dict{String,Any} && _pack_param_bounds!(prop_obj, p)
-        end
-    end
-    d = Dict{String,Any}(
-        "id" => spec.id,
-        "path" => copy(spec.path),
-        "pillar" => string(spec.pillar),
-        "bit" => Int(Friedman.PILLAR_BITS[spec.pillar]),
-        "summary" => spec.summary,
-        "tags" => copy(spec.tags),
-        "accepts_handle" => spec.accepts_handle,
-        "produces_handle" => spec.produces_handle,
-        "supports_plot" => spec.supports_plot,
+function _pack_op_dict(spec::Friedman.OpSpec, search_entry = nothing)::Dict{String,Any}
+    d = CatalogHarvest._pack_op_dict(spec, search_entry)
+    for (k, v) in (
         "cost_class" => string(spec.cost_class),
         "base_mem_mb" => spec.base_mem_mb,
         "pure_compute" => spec.pure_compute,
-        "upstream_fn" => spec.upstream_fn === nothing ? nothing : string(spec.upstream_fn),
-        "params" => Dict{String,Any}[_pack_param_dict(p) for p in spec.params],
-        "schema" => schema_dict,
     )
-    kw = _pack_search_keywords(spec)
-    !isempty(kw) && (d["search_keywords"] = kw)
+        d[k] = v
+    end
     return d
 end
 
 function _build_catalog()::Dict{String,Any}
-    ops = Friedman.list_ops(; pillar_mask = Friedman.PILLAR_ALL_MASK)
-    counts = Dict{Symbol,Int}()
-    for spec in ops
-        counts[spec.pillar] = get(counts, spec.pillar, 0) + 1
-    end
-
-    all_pillars = Symbol[p for p in Friedman.PILLAR_ORDER]
-    push!(all_pillars, :control)
-
-    pillars_payload = Vector{Dict{String,Any}}(undef, length(all_pillars))
-    for (i, p) in enumerate(all_pillars)
-        pillars_payload[i] = Dict{String,Any}(
-            "name" => string(p),
-            "bit" => Int(Friedman.PILLAR_BITS[p]),
-            "count" => get(counts, p, 0),
-            "summary" => get(_PILLAR_SUMMARIES, p, "Econometric operations for $(p)."),
-        )
-    end
-
-    ops_payload = Dict{String,Any}[_pack_op_dict(spec) for spec in ops]
-
-    all_mcp_tools = Friedman.build_mcp_tools(;
-        mode = :all,
-        pillar_mask = Friedman.PILLAR_ALL_MASK,
+    repo_root = normpath(joinpath(@__DIR__, ".."))
+    harvest = CatalogHarvest.harvest_catalog(;
+        repo_root = repo_root,
+        include_mcp = true,
+        require_search_toml = false,
     )
-    expected_control = (
-        "frdc_discover",
-        "frdc_exec",
-        "frdc_run_dag",
-        "frdc_handle",
-        "frdc_schema",
-        "frdc_job",
-        "frdc_sweep",
-    )
-    expected_pillars = Tuple("frdc_" * string(p) for p in Friedman.PILLAR_ORDER)
-
-    control_set = Set{String}(expected_control)
-    pillar_set = Set{String}(expected_pillars)
-    mcp_control_tools = Dict{String,Any}[t for t in all_mcp_tools if String(t["name"]) in control_set]
-    mcp_pillar_tools = Dict{String,Any}[t for t in all_mcp_tools if String(t["name"]) in pillar_set]
-
-    length(mcp_control_tools) == length(expected_control) ||
-        error("Expected $(length(expected_control)) MCP control tools, got $(length(mcp_control_tools))")
-    length(mcp_pillar_tools) == length(expected_pillars) ||
-        error("Expected $(length(expected_pillars)) MCP pillar tools, got $(length(mcp_pillar_tools))")
-
-    mcp_resources = Dict{String,Any}[]
-    for meta in Friedman.list_doc_resources()
-        uri = String(meta["uri"])
-        res = Friedman.read_doc_resource(uri)
-        (res === nothing || isempty(res["contents"])) &&
-            error("Missing embedded MCP doc resource '$(uri)' during FRDCACHE pack generation")
-        txt = String(res["contents"][1]["text"])
-        push!(mcp_resources, Dict{String,Any}(
-            "uri" => uri,
-            "name" => String(meta["name"]),
-            "description" => String(meta["description"]),
-            "mimeType" => String(meta["mimeType"]),
-            "text" => txt,
-        ))
-    end
-    skill_bundle = Friedman.skill_bundle_files()
-
+    search_ops = get(harvest.search_toml, "ops", Dict{String,Any}())
+    ops_payload = Dict{String,Any}[
+        _pack_op_dict(spec, get(search_ops, spec.id, nothing))
+        for spec in harvest.ops_raw
+    ]
+    mcp = harvest.mcp
     return Dict{String,Any}(
-        "cli_version" => String(Friedman.FRDC_VERSION),
-        "mems_version" => String(Friedman.MEMS_VERSION),
-        "julia_version" => string(VERSION),
-        "envelope_schema_version" => _ENVELOPE_SCHEMA_VERSION,
-        "mcp_protocol_version" => _MCP_PROTOCOL_VERSION,
-        "pillars" => pillars_payload,
+        "cli_version" => harvest.cli_version,
+        "mems_version" => harvest.mems_version,
+        "julia_version" => harvest.julia_version,
+        "envelope_schema_version" => harvest.envelope_schema_version,
+        "mcp_protocol_version" => harvest.mcp_protocol_version,
+        "top_commands" => harvest.top_commands,
+        "pillars" => harvest.pillars,
         "ops" => ops_payload,
-        "mcp_control_tools" => mcp_control_tools,
-        "mcp_pillar_tools" => mcp_pillar_tools,
-        "mcp_instructions" => Friedman.MCP_BOOTSTRAP_INSTRUCTIONS,
-        "mcp_resources" => mcp_resources,
-        "skill_bundle" => skill_bundle,
+        "mcp_control_tools" => mcp.mcp_control_tools,
+        "mcp_pillar_tools" => mcp.mcp_pillar_tools,
+        "mcp_instructions" => mcp.mcp_instructions,
+        "mcp_resources" => mcp.mcp_resources,
+        "skill_bundle" => mcp.skill_bundle,
     )
 end
 

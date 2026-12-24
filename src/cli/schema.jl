@@ -63,23 +63,16 @@ function build_schema_response(
         norm_id = join(split(strip(String(op_q))), ".")
         spec = get_op(norm_id)
         if spec === nothing
-            toks = String[String(t) for t in split(norm_id, ".") if !isempty(t)]
-            top_op, suggs = _suggest_unknown_op(norm_id, toks; pillar_mask = mask)
-            hint = isempty(suggs) ?
-                "Run 'frdc schema' to inspect enabled pillars and operations." :
-                "Did you mean: " * join(suggs, ", ") * "?"
-            patch = top_op === nothing ? nothing : Dict{String,Any}[
-                Dict{String,Any}("op" => "replace", "path" => "/params/op", "value" => top_op),
-            ]
+            sug = suggest_unknown_op_error(norm_id; pillar_mask = mask, op_context = "schema")
             throw(FrdcError(
                 "usage/unknown-op",
                 "Unknown operation '$(op_q)'.";
                 exit_code = 2,
-                retryable = true,
+                retryable = sug.retryable,
                 field = "op",
                 got = String(op_q),
-                fix_hint = hint,
-                suggested_patch = patch,
+                fix_hint = sug.fix_hint,
+                suggested_patch = sug.suggested_patch,
                 schema_ref = "frdc://schema/schema",
             ))
         end
@@ -91,7 +84,7 @@ function build_schema_response(
                 retryable = false,
                 field = "op",
                 got = spec.id,
-                fix_hint = "Enable pillar '$(spec.pillar)' via --pillars.",
+                fix_hint = "Enable pillar '$(spec.pillar)' when starting the session (e.g. 'frdc serve --pillars all' or include '$(spec.pillar)').",
             ))
         end
         return Dict{String,Any}(
@@ -143,7 +136,7 @@ function build_schema_response(
                 retryable = false,
                 field = "pillar",
                 got = string(psym),
-                fix_hint = "Include '$(psym)' in --pillars.",
+                fix_hint = "Pillar '$(psym)' is excluded by the active session pillar mask; restart with 'frdc serve --pillars all' (or include '$(psym)'). 'frdc schema --pillars' only narrows the active mask.",
             ))
         end
         ops = list_ops(; pillar_mask = mask, pillar = psym)

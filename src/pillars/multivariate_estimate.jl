@@ -5,7 +5,7 @@
 # Licensed under GPL-3.0-only. See LICENSE for details.
 
 const _MVE_COV_CHOICES = ["newey_west", "white", "driscoll_kraay"]
-const _MVE_FREQ_CHOICES = ["daily", "monthly", "quarterly", "yearly", "mixed", "other"]
+const _MVE_FREQ_CHOICES = ["daily", "weekly", "monthly", "quarterly", "semiannual", "yearly", "mixed", "other"]
 
 function _mve_p(name::Symbol, type::Symbol = :string; required::Bool = false, default = nothing, choices = nothing, desc::String = "", uk::Union{Nothing,Symbol} = nothing)::ParamSpec
     return ParamSpec(name; type = type, required = required, default = default, choices = choices, description = desc, upstream_kwarg = uk)
@@ -353,11 +353,13 @@ function _mve_run_ps_lp(fn::Function, params::Dict{Symbol,Any}, ctx::ExecutionCo
     ts = _mve_ts(params, ctx)
     treat = Bool[x != 0.0 for x in load_vector_input(params[:treatment]; ctx = ctx, col = params[:treatment_col])[1]]
     cov_mat, _ = load_matrix_input(params[:covariates]; ctx = ctx, cols = params[:covariate_cols])
+    dts = _v220_format_ts_dates(ts)
+    dkw = (dts !== nothing && length(dts) == size(ts.data, 1)) ? (; dates = dts) : (;)
     return fn(
         ts.data, treat, cov_mat, params[:horizons];
         ps_method = params[:ps_method], trimming = _mve_trimming_tuple(params[:trimming]),
         lags = params[:lags], response_vars = _mve_col_indices(params[:response_vars], ts.varnames, "response_vars"),
-        cov_type = params[:cov_type], bandwidth = params[:bandwidth], varnames = ts.varnames,
+        cov_type = params[:cov_type], bandwidth = params[:bandwidth], varnames = ts.varnames, dkw...,
     )
 end
 
@@ -640,12 +642,12 @@ function register_multivariate_estimate_ops!()::Nothing
 
     _mve_reg!("estimate.multivariate.propensity-lp", _handle_est_propensity_lp,
         "Estimate inverse-propensity-weighted Local Projections.", ps_params,
-        :estimate_propensity_lp, [:ps_method, :trimming, :lags, :response_vars, :cov_type, :bandwidth],
+        :estimate_propensity_lp, [:ps_method, :trimming, :lags, :response_vars, :cov_type, :bandwidth, :dates],
         ["propensity-lp", "ipw", "local-projection", "multivariate", "estimate"])
 
     _mve_reg!("estimate.multivariate.doubly-robust-lp", _handle_est_doubly_robust_lp,
         "Estimate doubly-robust AIPW Local Projections for binary treatments.", copy(ps_params),
-        :estimate_doubly_robust_lp, [:ps_method, :trimming, :lags, :response_vars, :cov_type, :bandwidth],
+        :estimate_doubly_robust_lp, [:ps_method, :trimming, :lags, :response_vars, :cov_type, :bandwidth, :dates],
         ["doubly-robust-lp", "aipw", "local-projection", "multivariate", "estimate"])
 
     _mve_reg!("estimate.multivariate.structural-lp", _handle_est_structural_lp,

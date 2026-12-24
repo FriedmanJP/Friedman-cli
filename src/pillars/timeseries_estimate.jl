@@ -381,17 +381,23 @@ function _handle_estimate_statespace(params::Dict{Symbol,Any}, ctx::ExecutionCon
             kappa = params[:kappa],
         )
     end
-    return MEM.estimate_statespace(Y, ss)
+    dts = _v220_extract_ts_dates(params[:data], ctx)
+    dkw = (dts !== nothing && length(dts) == size(Y, 1)) ? (; dates = dts) : (;)
+    return MEM.estimate_statespace(Y, ss; dkw...)
 end
 
 function _handle_estimate_local_level(params::Dict{Symbol,Any}, ctx::ExecutionContext)
     y, _ = load_vector_input(params[:data]; ctx = ctx, col = params[:col])
-    return MEM.estimate_local_level(y; init_mode = params[:init_mode], kappa = params[:kappa])
+    dts = _v220_extract_ts_dates(params[:data], ctx)
+    dkw = (dts !== nothing && length(dts) == length(y)) ? (; dates = dts) : (;)
+    return MEM.estimate_local_level(y; init_mode = params[:init_mode], kappa = params[:kappa], dkw...)
 end
 
 function _handle_estimate_local_linear_trend(params::Dict{Symbol,Any}, ctx::ExecutionContext)
     y, _ = load_vector_input(params[:data]; ctx = ctx, col = params[:col])
-    return MEM.estimate_local_linear_trend(y; init_mode = params[:init_mode], kappa = params[:kappa])
+    dts = _v220_extract_ts_dates(params[:data], ctx)
+    dkw = (dts !== nothing && length(dts) == length(y)) ? (; dates = dts) : (;)
+    return MEM.estimate_local_linear_trend(y; init_mode = params[:init_mode], kappa = params[:kappa], dkw...)
 end
 
 function _handle_estimate_cointreg(params::Dict{Symbol,Any}, ctx::ExecutionContext)
@@ -432,14 +438,16 @@ end
 
 function _handle_estimate_tvp_reg(params::Dict{Symbol,Any}, ctx::ExecutionContext)
     y, X, _, _ = _tsest_load_y_X(params, ctx)
+    dts = _v220_extract_ts_dates(params[:data], ctx)
+    dkw = (dts !== nothing && length(dts) == length(y)) ? (; dates = dts) : (;)
     if params[:tol] === nothing
         return MEM.estimate_tvp_reg(y, X;
             include_intercept = params[:include_intercept], init_mode = params[:init_mode],
-            kappa = params[:kappa], max_iter = params[:max_iter])
+            kappa = params[:kappa], max_iter = params[:max_iter], dkw...)
     end
     return MEM.estimate_tvp_reg(y, X;
         include_intercept = params[:include_intercept], init_mode = params[:init_mode],
-        kappa = params[:kappa], max_iter = params[:max_iter], tol = params[:tol])
+        kappa = params[:kappa], max_iter = params[:max_iter], tol = params[:tol], dkw...)
 end
 
 function _tsest_reg!(
@@ -650,7 +658,7 @@ function register_timeseries_estimate_ops!()::Nothing
             ParamSpec(:spec; type = :json, default = nothing,
                 description = "JSON state-space matrices {Z, H, T, Q, [R, d, c, G, a1, P1]}."),
         ], _tsest_ss_init_params()),
-        :estimate_statespace, [:init_mode, :kappa],
+        :estimate_statespace, [:init_mode, :kappa, :dates],
         ["estimate", "timeseries", "statespace", "kalman", "smoother"];
         accepts_handle = true,
     )
@@ -659,7 +667,7 @@ function register_timeseries_estimate_ops!()::Nothing
         "estimate.timeseries.local-level", _handle_estimate_local_level,
         "Estimate a local-level (random-walk plus noise) structural state-space model via MLE.",
         vcat(_tsest_data_col_params(), _tsest_ss_init_params()),
-        :estimate_local_level, [:init_mode, :kappa],
+        :estimate_local_level, [:init_mode, :kappa, :dates],
         ["estimate", "timeseries", "local-level", "statespace", "kalman"],
     )
 
@@ -667,7 +675,7 @@ function register_timeseries_estimate_ops!()::Nothing
         "estimate.timeseries.local-linear-trend", _handle_estimate_local_linear_trend,
         "Estimate a local-linear-trend structural state-space model via MLE.",
         vcat(_tsest_data_col_params(), _tsest_ss_init_params()),
-        :estimate_local_linear_trend, [:init_mode, :kappa],
+        :estimate_local_linear_trend, [:init_mode, :kappa, :dates],
         ["estimate", "timeseries", "local-linear-trend", "statespace", "kalman"],
     )
 
@@ -721,7 +729,7 @@ function register_timeseries_estimate_ops!()::Nothing
             ParamSpec(:tol; type = :float, default = nothing, upstream_kwarg = :tol,
                 description = "Optional gradient convergence tolerance."),
         ]),
-        :estimate_tvp_reg, [:include_intercept, :init_mode, :kappa, :max_iter, :tol],
+        :estimate_tvp_reg, [:include_intercept, :init_mode, :kappa, :max_iter, :tol, :dates],
         ["estimate", "timeseries", "tvp-reg", "statespace", "kalman", "time-varying"],
     )
 

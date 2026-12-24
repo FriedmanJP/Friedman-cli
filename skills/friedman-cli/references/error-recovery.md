@@ -1,4 +1,4 @@
-# Error Recovery, RFC 6902 Patches & Spill Protocol (`frdc` v2.0.2)
+# Error Recovery, RFC 6902 Patches & Spill Protocol (`frdc` v2.1.0)
 
 Deterministic error handling contract for Envelope v2 (`schema/envelope-v2.json`), exit codes, MCP auto-spill, and silent `sweep` failures.
 
@@ -22,12 +22,12 @@ There is **no exit code `7`**. Every `FrdcError` maps its namespace prefix deter
 On failure, stdout emits one JSON Envelope v2 with `"status": "error"` and `"error"`:
 `{code, exit_code, retryable, message, mems_exception?, field?, expected?, got?, fix_hint?, suggested_patch?, schema_ref?}`.
 
-Note: `schema_ref` appears in two live formats across the codebase — `"frdc schema --op <id>"` (parameter/spec validator) and `"frdc://schema/<id>"` (exception mapper and guardrails). Extract `<id>` from either format and query `frdc schema --op <id>`.
+Note: 100% of `ErrorPayload.schema_ref` values across Julia and C99 use the canonical MCP URI `"frdc://schema/<op_id>"` (dereferenceable via `resources/read`; strip the prefix for `frdc schema --op <op_id>`).
 
 ### Automated Agent Self-Heal Loop
-1. If `exit_code == 0`, verify `status == "ok"` (and for `sweep`, verify `tables[1].columns.status` below).
-2. If `error.suggested_patch` is present (JSON array of canonical `/params/...` RFC 6902 `{op, path, value?}` objects with `retryable == true`):
-   - Apply `add` / `replace` / `remove` verbatim to `{"params": <payload>}` (or corresponding `--kebab-case` CLI flag).
+1. If `exit_code == 0`, verify `status == "ok"` (and for `sweep`, verify 0-based `tables[0].columns.status` below).
+2. If `error.suggested_patch` is present (JSON array of canonical `/params/...` or virtual-ID `/op` RFC 6902 `{op, path, value?}` objects with `retryable == true`):
+   - Apply `add` / `replace` / `remove` verbatim (e.g. `"estimate.regression.ols"` -> `estimate.regression.reg`, `"test.dm"` -> `test.diebold-mariano`, `"estimate.panel.fe"` -> `estimate.regression.panel-reg`).
    - Retry once (max 2 retries per operation).
 3. If `error.suggested_patch` is absent and `error.retryable == true`:
    - Inspect `error.field`, `error.expected`, `error.fix_hint`, and `frdc schema --op <id>`.
@@ -47,7 +47,7 @@ Note: `schema_ref` appears in two live formats across the codebase — `"frdc sc
 | Estimator option trap (`n_warmup`, `SMC n_particles`, `DSGEVAR n_smc`) | `usage/invalid-estimator-option` | Two-op `remove` `/params/estimator_opts/<bad>` + `add` `/params/estimator_opts/<canon>` (`burnin`, `n_smc`, `n_particles`) |
 | Pre-flight memory guardrail tripped (`bvar`, `smc`, huge grid) | `usage/resource-limit-exceeded` | `replace` `/params/n_draws` (etc.) with safe clamped ceiling (or bypass via `--unsafe-allow-heavy`) |
 | `Distributed` worker RAM ceiling exceeded | `usage/resource-limit-exceeded` | `replace` `/params/dist_workers` with safe worker count |
-| Iterative solver/estimator failed to converge | `model/convergence` | `[{"op":"replace","path":"/params/max_iter","value":<2x>}]` |
+| Iterative solver/estimator failed to converge | `model/convergence` | `[{"op":"add","path":"/params/solver_opts/max_iter","value":2000}]` on `structural.solve` or `/params/max_iter` if present (`2000` floor when `<= 1000`, else `2x`) |
 
 ## 4. MCP `64 KiB` Auto-Spill Recovery
 
@@ -62,6 +62,6 @@ Note: `schema_ref` appears in two live formats across the codebase — `"frdc sc
 
 `frdc sweep` returns **exit code `0` and envelope `"status": "ok"` even if 100% of grid points error** (e.g., bad preset parameter name or non-determinate calibration). Agents MUST always execute this check after every `sweep`:
 
-1. Read `tables[1].columns.status` and count entries != `"ok"` (`"error"` indicates failed grid points).
+1. Read 0-based `tables[0].columns.status` and count entries != `"ok"` (`"error"` indicates failed grid points).
 2. Inspect `envelope.warnings` for `"point <i>: <reason>"` messages.
 3. Never treat `exit_code == 0` alone as proof that a `sweep` succeeded or that `--save-bundle` wrote all points.

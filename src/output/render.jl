@@ -180,6 +180,83 @@ function _render_compact_text_table(io::IO, tp::TablePayload)::Nothing
     return nothing
 end
 
+function _render_help_text(help_dict::AbstractDict)::String
+    return sprint() do io
+        if haskey(help_dict, "commands")
+            cli_v = get(help_dict, "cli_version", "")
+            mems_v = get(help_dict, "mems_version", "")
+            jl_v = get(help_dict, "julia_version", "")
+            total = get(help_dict, "total_ops", 0)
+            println(io, "frdc ", cli_v, " (MacroEconometricModels ", mems_v, ", Julia ", jl_v, ") — ", total, " operations")
+            println(io, "Usage: ", get(help_dict, "usage", "frdc <command> [--<kebab-flag> <value>]"))
+            cmds = get(help_dict, "commands", Any[])
+            if cmds isa AbstractVector && !isempty(cmds)
+                println(io, "\nCommands:")
+                println(io, "  ", join(String[string(c) for c in cmds], ", "))
+            end
+            pils = get(help_dict, "pillars", Any[])
+            if pils isa AbstractVector && !isempty(pils)
+                println(io, "\nPillars:")
+                for p in pils
+                    p isa AbstractDict || continue
+                    pname = string(get(p, "pillar", get(p, "name", "")))
+                    pcount = get(p, "count", 0)
+                    psum = string(get(p, "summary", ""))
+                    println(io, "  ", rpad(pname, 14), lpad(string(pcount), 3), "  ", psum)
+                end
+            end
+            gflags = get(help_dict, "global_flags", Any[])
+            if gflags isa AbstractVector && !isempty(gflags)
+                println(io, "\nGlobal flags:")
+                println(io, "  ", join(String[string(f) for f in gflags], " "))
+            end
+            println(io, "\nDiscovery:")
+            println(io, "  frdc schema --search <query> | frdc schema --pillar <pillar> | frdc schema --op <op_id>")
+        elseif haskey(help_dict, "prefix")
+            pfx = string(get(help_dict, "prefix", ""))
+            ops = get(help_dict, "operations", Any[])
+            println(io, replace(pfx, "." => " "), " (", get(help_dict, "count", 0), " operations):")
+            if ops isa AbstractVector
+                for entry in ops
+                    entry isa AbstractDict || continue
+                    cmd = string(get(entry, "command", get(entry, "op", "")))
+                    println(io, "  ", rpad(cmd, 34), " ", string(get(entry, "summary", "")))
+                end
+            end
+            println(io, "\nRun 'frdc <command> --help' or 'frdc schema --op <op_id>' for flags and JSON Schema.")
+        elseif haskey(help_dict, "op")
+            op_id = string(get(help_dict, "op", ""))
+            path = get(help_dict, "path", Any[])
+            cmd = path isa AbstractVector && !isempty(path) ?
+                "frdc " * join(String[string(t) for t in path], " ") :
+                "frdc " * replace(op_id, "." => " ")
+            println(io, op_id, "  [pillar: ", string(get(help_dict, "pillar", "")), "]")
+            println(io, string(get(help_dict, "summary", "")))
+            println(io, "Usage: ", cmd, " [--<flag> <value> | --params '{...}']")
+            flags = get(help_dict, "cli_flags", Any[])
+            if flags isa AbstractVector && !isempty(flags)
+                println(io, "\nFlags:")
+                for fl in flags
+                    fl isa AbstractDict || continue
+                    fstr = string(get(fl, "flag", ""))
+                    ftype = string(get(fl, "type", "string"))
+                    req = get(fl, "required", false) === true ? " [required]" : ""
+                    def = get(fl, "default", nothing)
+                    def_s = def === nothing ? "" : " (default: $(def))"
+                    ch = get(fl, "choices", nothing)
+                    ch_s = (ch isa AbstractVector && !isempty(ch)) ?
+                        " {" * join(String[string(c) for c in ch], "|") * "}" : ""
+                    println(io, "  ", rpad(fstr, 24), ftype, req, ch_s, def_s)
+                    desc = string(get(fl, "description", ""))
+                    !isempty(desc) && println(io, "      ", desc)
+                end
+            end
+        else
+            println(io, "frdc — run 'frdc --help' or 'frdc schema' for operations.")
+        end
+    end
+end
+
 function _render_fallback_text(env::Envelope)::String
     if env.error !== nothing
         return sprint() do io

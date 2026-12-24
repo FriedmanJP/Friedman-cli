@@ -154,6 +154,43 @@ def _check_fast_path(
             and len(matches) >= 3 and any("lp" in str(m.get("op", "")) for m in matches),
             f"schema --search 'local projection' failed: {_clip(out, 300)}")
 
+    # Tier-1/2 SQLite+FTS5 strict-alias discovery
+    for query, expected_op in (
+        ("did", "estimate.regression.did"),
+        ("lp", "estimate.multivariate.lp"),
+        ("fe", "estimate.regression.panel-reg"),
+    ):
+        _, out, _ = _run_cmd(bin_path, ["schema", "--search", query], fast_env, work_cwd, timeout_s=timeout_s)
+        sr = json.loads(out)
+        s_matches = sr.get("matches", [])
+        _assert(
+            sr.get("depth") == "search"
+            and sr.get("query") == query
+            and len(s_matches) >= 1
+            and s_matches[0].get("op") == expected_op,
+            f"schema --search {query!r} expected top match {expected_op!r}: {_clip(out, 300)}",
+        )
+
+    # Virtual-ID RFC 6902 self-healing
+    for virtual_id, target_op in (
+        ("estimate.regression.ols", "estimate.regression.reg"),
+        ("test.dm", "test.diebold-mariano"),
+    ):
+        _, out, _ = _run_cmd(
+            bin_path, ["schema", "--op", virtual_id], fast_env, work_cwd, expect_rc=2, timeout_s=timeout_s,
+        )
+        err_obj = _parse_envelope(out, f"schema --op {virtual_id}", expected_status="error").get("error") or {}
+        patches = err_obj.get("suggested_patch") or []
+        _assert(
+            err_obj.get("code") == "usage/unknown-op"
+            and err_obj.get("retryable") is True
+            and any(
+                isinstance(p, dict) and p.get("op") == "replace" and p.get("path") == "/op" and p.get("value") == target_op
+                for p in patches
+            ),
+            f"schema --op {virtual_id} missing RFC 6902 patch -> {target_op}: {_clip(out, 400)}",
+        )
+
     _, out, _ = _run_cmd(
         bin_path, ["--format", "text", "skill", "print", "--file", "structural-dsl"],
         fast_env, work_cwd, timeout_s=timeout_s,

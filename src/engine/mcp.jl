@@ -163,7 +163,7 @@ end
 function _mcp_schema_tool()::Dict{String,Any}
     return _mcp_tool_def(
         "frdc_schema",
-        "Inspect Envelope v2 / DAG v2 schema contract or progressive operation schemas.",
+        "Progressive operation schema discovery (pillars, search, or op Draft 2020-12 schema) with optional pillar mask filter.",
         Dict{String,Any}(
             "pillar" => Dict{String,Any}("type" => "string"),
             "op" => Dict{String,Any}("type" => "string"),
@@ -218,7 +218,7 @@ function _mcp_sweep_tool()::Dict{String,Any}
             "op" => Dict{String,Any}("type" => "string"),
             "base_params" => Dict{String,Any}("type" => "object"),
             "grid" => Dict{String,Any}("type" => "object", "description" => "Parameter grid values or {min,max,steps} specs."),
-            "grid_mode" => Dict{String,Any}("type" => "string", "enum" => ["cartesian", "zip", "sobol"]),
+            "grid_mode" => Dict{String,Any}("type" => "string", "enum" => ["cartesian", "zip", "halton", "sobol"]),
             "metrics" => Dict{String,Any}("type" => "array", "items" => Dict{String,Any}("type" => "string")),
             "solve_order" => Dict{String,Any}("type" => "integer"),
             "homotopy" => Dict{String,Any}("type" => "boolean"),
@@ -231,7 +231,7 @@ function _mcp_sweep_tool()::Dict{String,Any}
     )
     return _mcp_tool_def(
         "frdc_sweep",
-        "Run a multi-point parameter sweep (Cartesian, zip, or Sobol) with homotopy warm-starting, compiled IR caching, and atomic bundle export.",
+        "Run a multi-point parameter sweep (Cartesian, zip, or shifted Halton; 'sobol' aliases shifted Halton) with homotopy warm-starting for structural models, compiled IR caching, and atomic bundle export.",
         props; required = String["grid"],
     )
 end
@@ -622,7 +622,12 @@ function _dispatch_mcp_message(
         (uri_raw isa AbstractString && !isempty(strip(String(uri_raw)))) ||
             return _mcp_jsonrpc_err(req_id, -32602, "Invalid params: missing or empty 'uri'")
         uri = String(uri_raw)
-        res = read_doc_resource(uri)
+        res = try
+            read_doc_resource(uri; pillar_mask = pillar_mask)
+        catch ex
+            ex isa FrdcError && return _mcp_jsonrpc_err(req_id, -32602, ex.message; data = error_to_dict(ex))
+            rethrow()
+        end
         return res === nothing ? _mcp_jsonrpc_err(req_id, -32002, "Resource not found: $(uri)") : _mcp_jsonrpc_ok(req_id, res)
     elseif m == "tools/call"
         params_raw = get(msg, "params", Dict{String,Any}())

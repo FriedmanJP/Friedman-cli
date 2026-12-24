@@ -156,96 +156,102 @@ function _tsvn_load_threshold_inputs(
     return (y, X, q, xnames, qname)
 end
 
+function _tsvn_dkw(data_ref::AbstractString, n::Int, ctx::ExecutionContext)
+    dts = _v220_extract_ts_dates(data_ref, ctx)
+    return (dts !== nothing && length(dts) == n) ? (; dates = dts) : (;)
+end
+
 function _handle_estimate_arch(params::Dict{Symbol,Any}, ctx::ExecutionContext)
     y, _ = load_vector_input(params[:data]; ctx = ctx, col = params[:col])
-    return MEM.estimate_arch(y, params[:arch_order]; method = params[:method], max_iter = params[:max_iter])
+    return MEM.estimate_arch(y, params[:arch_order]; method = params[:method], max_iter = params[:max_iter], _tsvn_dkw(params[:data], length(y), ctx)...)
 end
 
 function _handle_estimate_garch(params::Dict{Symbol,Any}, ctx::ExecutionContext)
     y, _ = load_vector_input(params[:data]; ctx = ctx, col = params[:col])
     return MEM.estimate_garch(y, params[:garch_order], params[:arch_order];
-        method = params[:method], dist = params[:dist], max_iter = params[:max_iter])
+        method = params[:method], dist = params[:dist], max_iter = params[:max_iter], _tsvn_dkw(params[:data], length(y), ctx)...)
 end
 
 function _handle_estimate_egarch(params::Dict{Symbol,Any}, ctx::ExecutionContext)
     y, _ = load_vector_input(params[:data]; ctx = ctx, col = params[:col])
     return MEM.estimate_egarch(y, params[:garch_order], params[:arch_order];
-        method = params[:method], dist = params[:dist], max_iter = params[:max_iter])
+        method = params[:method], dist = params[:dist], max_iter = params[:max_iter], _tsvn_dkw(params[:data], length(y), ctx)...)
 end
 
 function _handle_estimate_gjr_garch(params::Dict{Symbol,Any}, ctx::ExecutionContext)
     y, _ = load_vector_input(params[:data]; ctx = ctx, col = params[:col])
     return MEM.estimate_gjr_garch(y, params[:garch_order], params[:arch_order];
-        method = params[:method], dist = params[:dist], max_iter = params[:max_iter])
+        method = params[:method], dist = params[:dist], max_iter = params[:max_iter], _tsvn_dkw(params[:data], length(y), ctx)...)
 end
 
 function _handle_estimate_aparch(params::Dict{Symbol,Any}, ctx::ExecutionContext)
     y, _ = load_vector_input(params[:data]; ctx = ctx, col = params[:col])
     return MEM.estimate_aparch(y, params[:garch_order], params[:arch_order];
         fix_delta = params[:fix_delta], fix_gamma = params[:fix_gamma],
-        method = params[:method], max_iter = params[:max_iter])
+        method = params[:method], max_iter = params[:max_iter], _tsvn_dkw(params[:data], length(y), ctx)...)
 end
 
 function _handle_estimate_igarch(params::Dict{Symbol,Any}, ctx::ExecutionContext)
     y, _ = load_vector_input(params[:data]; ctx = ctx, col = params[:col])
     return MEM.estimate_igarch(y, params[:garch_order], params[:arch_order];
-        method = params[:method], max_iter = params[:max_iter])
+        method = params[:method], max_iter = params[:max_iter], _tsvn_dkw(params[:data], length(y), ctx)...)
 end
 
 function _handle_estimate_cgarch(params::Dict{Symbol,Any}, ctx::ExecutionContext)
     y, _ = load_vector_input(params[:data]; ctx = ctx, col = params[:col])
-    return MEM.estimate_cgarch(y; method = params[:method], max_iter = params[:max_iter])
+    return MEM.estimate_cgarch(y; method = params[:method], max_iter = params[:max_iter], _tsvn_dkw(params[:data], length(y), ctx)...)
 end
 
 function _handle_estimate_figarch(params::Dict{Symbol,Any}, ctx::ExecutionContext)
     r, _ = load_vector_input(params[:data]; ctx = ctx, col = params[:col])
     return MEM.estimate_figarch(r, params[:garch_order], params[:arch_order];
-        d0 = params[:d0], trunc_lag = params[:trunc_lag], dist = params[:dist], max_iter = params[:max_iter])
+        d0 = params[:d0], trunc_lag = params[:trunc_lag], dist = params[:dist], max_iter = params[:max_iter], _tsvn_dkw(params[:data], length(r), ctx)...)
 end
 
 function _handle_estimate_fiegarch(params::Dict{Symbol,Any}, ctx::ExecutionContext)
     r, _ = load_vector_input(params[:data]; ctx = ctx, col = params[:col])
     return MEM.estimate_fiegarch(r, params[:garch_order], params[:arch_order];
-        d0 = params[:d0], trunc_lag = params[:trunc_lag], dist = params[:dist], max_iter = params[:max_iter])
+        d0 = params[:d0], trunc_lag = params[:trunc_lag], dist = params[:dist], max_iter = params[:max_iter], _tsvn_dkw(params[:data], length(r), ctx)...)
 end
 
 function _handle_estimate_garch_midas(params::Dict{Symbol,Any}, ctx::ExecutionContext)
     r, _ = load_vector_input(params[:data]; ctx = ctx, col = params[:col])
+    dkw = _tsvn_dkw(params[:data], length(r), ctx)
     data_lf = params[:data_lf]
     if data_lf !== nothing
         x_lf, _ = load_vector_input(data_lf; ctx = ctx, col = params[:col_lf])
         eff_rv = params[:rv] === nothing ? :macro : params[:rv]
         return MEM.estimate_garch_midas(r, x_lf;
             K = params[:midas_lags], m = params[:freq_ratio], rv = eff_rv,
-            span = params[:span], max_iter = params[:max_iter])
+            span = params[:span], max_iter = params[:max_iter], dkw...)
     end
     eff_rv = params[:rv] === nothing ? :realized : params[:rv]
     return MEM.estimate_garch_midas(r;
         K = params[:midas_lags], m = params[:freq_ratio], rv = eff_rv,
-        span = params[:span], max_iter = params[:max_iter])
+        span = params[:span], max_iter = params[:max_iter], dkw...)
 end
 
 function _handle_estimate_sv(params::Dict{Symbol,Any}, ctx::ExecutionContext)
     y, _ = load_vector_input(params[:data]; ctx = ctx, col = params[:col])
     return MEM.estimate_sv(y;
         n_draws = params[:n_draws], burnin = params[:burnin], dist = params[:dist],
-        leverage = params[:leverage], quantiles = params[:quantiles], rng = ctx.rng)
+        leverage = params[:leverage], quantiles = params[:quantiles], rng = ctx.rng, _tsvn_dkw(params[:data], length(y), ctx)...)
 end
 
 function _handle_estimate_ccc(params::Dict{Symbol,Any}, ctx::ExecutionContext)
     Y, _ = load_matrix_input(params[:data]; ctx = ctx, cols = params[:cols])
-    return MEM.estimate_ccc(Y, params[:garch_order], params[:arch_order])
+    return MEM.estimate_ccc(Y, params[:garch_order], params[:arch_order]; _tsvn_dkw(params[:data], size(Y, 1), ctx)...)
 end
 
 function _handle_estimate_dcc(params::Dict{Symbol,Any}, ctx::ExecutionContext)
     Y, _ = load_matrix_input(params[:data]; ctx = ctx, cols = params[:cols])
     return MEM.estimate_dcc(Y, params[:garch_order], params[:arch_order];
-        correction = params[:correction], max_iter = params[:max_iter])
+        correction = params[:correction], max_iter = params[:max_iter], _tsvn_dkw(params[:data], size(Y, 1), ctx)...)
 end
 
 function _handle_estimate_bekk(params::Dict{Symbol,Any}, ctx::ExecutionContext)
     Y, _ = load_matrix_input(params[:data]; ctx = ctx, cols = params[:cols])
-    return MEM.estimate_bekk(Y; kind = params[:kind], max_iter = params[:max_iter])
+    return MEM.estimate_bekk(Y; kind = params[:kind], max_iter = params[:max_iter], _tsvn_dkw(params[:data], size(Y, 1), ctx)...)
 end
 
 function _handle_estimate_ms(params::Dict{Symbol,Any}, ctx::ExecutionContext)
@@ -256,7 +262,7 @@ function _handle_estimate_ms(params::Dict{Symbol,Any}, ctx::ExecutionContext)
         y, _ = load_vector_input(params[:data]; ctx = ctx, col = dep)
         return MEM.estimate_ms(y;
             k_regimes = params[:k_regimes], switching_variance = params[:switching_variance],
-            max_iter = params[:max_iter], tol = params[:tol])
+            max_iter = params[:max_iter], tol = params[:tol], _tsvn_dkw(params[:data], length(y), ctx)...)
     end
     local y::Vector{Float64}
     local X::Matrix{Float64}
@@ -278,14 +284,14 @@ function _handle_estimate_ms(params::Dict{Symbol,Any}, ctx::ExecutionContext)
     end
     return MEM.estimate_ms(y, X;
         k_regimes = params[:k_regimes], switching_variance = params[:switching_variance],
-        max_iter = params[:max_iter], tol = params[:tol], xnames = xnames)
+        max_iter = params[:max_iter], tol = params[:tol], xnames = xnames, _tsvn_dkw(params[:data], length(y), ctx)...)
 end
 
 function _handle_estimate_ms_ar(params::Dict{Symbol,Any}, ctx::ExecutionContext)
     y, yname = load_vector_input(params[:data]; ctx = ctx, col = params[:col])
     return MEM.estimate_ms_ar(y, params[:ar_order];
         k_regimes = params[:k_regimes], switching_variance = params[:switching_variance],
-        max_iter = params[:max_iter], tol = params[:tol], yname = yname)
+        max_iter = params[:max_iter], tol = params[:tol], yname = yname, _tsvn_dkw(params[:data], length(y), ctx)...)
 end
 
 function _handle_estimate_threshold(params::Dict{Symbol,Any}, ctx::ExecutionContext)
@@ -293,7 +299,7 @@ function _handle_estimate_threshold(params::Dict{Symbol,Any}, ctx::ExecutionCont
     return MEM.estimate_threshold(y, X, q;
         trim = params[:trim], linearity = params[:linearity], n_boot = params[:n_boot],
         conf_level = params[:conf_level], het = params[:het], rng = ctx.rng,
-        xnames = xnames, qname = qname)
+        xnames = xnames, qname = qname, _tsvn_dkw(params[:data], length(y), ctx)...)
 end
 
 function _handle_estimate_setar(params::Dict{Symbol,Any}, ctx::ExecutionContext)
@@ -301,7 +307,7 @@ function _handle_estimate_setar(params::Dict{Symbol,Any}, ctx::ExecutionContext)
     d_val = _tsvn_parse_delay_spec(params[:delay])
     return MEM.estimate_setar(y, params[:ar_order];
         d = d_val, trim = params[:trim], linearity = params[:linearity],
-        n_boot = params[:n_boot], conf_level = params[:conf_level], het = params[:het], rng = ctx.rng)
+        n_boot = params[:n_boot], conf_level = params[:conf_level], het = params[:het], rng = ctx.rng, _tsvn_dkw(params[:data], length(y), ctx)...)
 end
 
 function _handle_estimate_star(params::Dict{Symbol,Any}, ctx::ExecutionContext)
@@ -315,7 +321,7 @@ function _handle_estimate_star(params::Dict{Symbol,Any}, ctx::ExecutionContext)
     end
     return MEM.estimate_star(y, params[:ar_order];
         s = s_vec, d = params[:delay], type = params[:type],
-        n_gamma = params[:n_gamma], n_c = params[:n_c], max_iter = params[:max_iter])
+        n_gamma = params[:n_gamma], n_c = params[:n_c], max_iter = params[:max_iter], _tsvn_dkw(params[:data], length(y), ctx)...)
 end
 
 function _tsvn_reg!(
@@ -351,7 +357,7 @@ function register_timeseries_vol_nonlinear_ops!()::Nothing
             ParamSpec(:method; type = :symbol, default = :mle, choices = ["mle"], upstream_kwarg = :method, description = "Estimation method (mle)."),
             ParamSpec(:max_iter; type = :int, default = 500, upstream_kwarg = :max_iter, description = "Maximum optimizer iterations."),
         ]),
-        :estimate_arch, [:method, :max_iter],
+        :estimate_arch, [:method, :max_iter, :dates],
         ["estimate", "timeseries", "volatility", "arch"],
     )
 
@@ -359,7 +365,7 @@ function register_timeseries_vol_nonlinear_ops!()::Nothing
         "estimate.timeseries.garch", _handle_estimate_garch,
         "Estimate a symmetric GARCH(p, q) volatility model with normal, Student-t, or GED errors.",
         _tsvn_garch_dist_params(),
-        :estimate_garch, [:method, :dist, :max_iter],
+        :estimate_garch, [:method, :dist, :max_iter, :dates],
         ["estimate", "timeseries", "volatility", "garch"],
     )
 
@@ -367,7 +373,7 @@ function register_timeseries_vol_nonlinear_ops!()::Nothing
         "estimate.timeseries.egarch", _handle_estimate_egarch,
         "Estimate an asymmetric exponential EGARCH(p, q) volatility model.",
         _tsvn_garch_dist_params(),
-        :estimate_egarch, [:method, :dist, :max_iter],
+        :estimate_egarch, [:method, :dist, :max_iter, :dates],
         ["estimate", "timeseries", "volatility", "egarch", "garch"],
     )
 
@@ -375,7 +381,7 @@ function register_timeseries_vol_nonlinear_ops!()::Nothing
         "estimate.timeseries.gjr-garch", _handle_estimate_gjr_garch,
         "Estimate a threshold-asymmetric GJR-GARCH(p, q) volatility model.",
         _tsvn_garch_dist_params(),
-        :estimate_gjr_garch, [:method, :dist, :max_iter],
+        :estimate_gjr_garch, [:method, :dist, :max_iter, :dates],
         ["estimate", "timeseries", "volatility", "gjr-garch", "garch"],
     )
 
@@ -390,7 +396,7 @@ function register_timeseries_vol_nonlinear_ops!()::Nothing
             ParamSpec(:method; type = :symbol, default = :mle, choices = ["mle"], upstream_kwarg = :method, description = "Estimation method (mle)."),
             ParamSpec(:max_iter; type = :int, default = 1500, upstream_kwarg = :max_iter, description = "Maximum optimizer iterations."),
         ]),
-        :estimate_aparch, [:fix_delta, :fix_gamma, :method, :max_iter],
+        :estimate_aparch, [:fix_delta, :fix_gamma, :method, :max_iter, :dates],
         ["estimate", "timeseries", "volatility", "aparch", "garch"],
     )
 
@@ -403,7 +409,7 @@ function register_timeseries_vol_nonlinear_ops!()::Nothing
             ParamSpec(:method; type = :symbol, default = :mle, choices = ["mle"], upstream_kwarg = :method, description = "Estimation method (mle)."),
             ParamSpec(:max_iter; type = :int, default = 1000, upstream_kwarg = :max_iter, description = "Maximum optimizer iterations."),
         ]),
-        :estimate_igarch, [:method, :max_iter],
+        :estimate_igarch, [:method, :max_iter, :dates],
         ["estimate", "timeseries", "volatility", "igarch", "garch"],
     )
 
@@ -414,7 +420,7 @@ function register_timeseries_vol_nonlinear_ops!()::Nothing
             ParamSpec(:method; type = :symbol, default = :mle, choices = ["mle"], upstream_kwarg = :method, description = "Estimation method (mle)."),
             ParamSpec(:max_iter; type = :int, default = 1000, upstream_kwarg = :max_iter, description = "Maximum optimizer iterations."),
         ]),
-        :estimate_cgarch, [:method, :max_iter],
+        :estimate_cgarch, [:method, :max_iter, :dates],
         ["estimate", "timeseries", "volatility", "cgarch", "garch"],
     )
 
@@ -422,7 +428,7 @@ function register_timeseries_vol_nonlinear_ops!()::Nothing
         "estimate.timeseries.figarch", _handle_estimate_figarch,
         "Estimate a Fractionally Integrated long-memory FIGARCH(p, d, q) model.",
         _tsvn_figarch_params(),
-        :estimate_figarch, [:d0, :trunc_lag, :dist, :max_iter],
+        :estimate_figarch, [:d0, :trunc_lag, :dist, :max_iter, :dates],
         ["estimate", "timeseries", "volatility", "figarch", "long-memory"],
     )
 
@@ -430,7 +436,7 @@ function register_timeseries_vol_nonlinear_ops!()::Nothing
         "estimate.timeseries.fiegarch", _handle_estimate_fiegarch,
         "Estimate a Fractionally Integrated Exponential FIEGARCH(p, d, q) model.",
         _tsvn_figarch_params(),
-        :estimate_fiegarch, [:d0, :trunc_lag, :dist, :max_iter],
+        :estimate_fiegarch, [:d0, :trunc_lag, :dist, :max_iter, :dates],
         ["estimate", "timeseries", "volatility", "fiegarch", "long-memory"],
     )
 
@@ -446,7 +452,7 @@ function register_timeseries_vol_nonlinear_ops!()::Nothing
             ParamSpec(:span; type = :symbol, default = :fixed, choices = ["fixed", "rolling"], upstream_kwarg = :span, description = "Long-run span: fixed or rolling."),
             ParamSpec(:max_iter; type = :int, default = 1000, upstream_kwarg = :max_iter, description = "Maximum optimizer iterations."),
         ]),
-        :estimate_garch_midas, [:K, :m, :rv, :span, :max_iter],
+        :estimate_garch_midas, [:K, :m, :rv, :span, :max_iter, :dates],
         ["estimate", "timeseries", "volatility", "garch-midas", "midas"],
     )
 
@@ -460,7 +466,7 @@ function register_timeseries_vol_nonlinear_ops!()::Nothing
             ParamSpec(:leverage; type = :bool, default = false, upstream_kwarg = :leverage, description = "Include leverage correlation between return and volatility shocks."),
             ParamSpec(:quantiles; type = :array_float, default = [0.16, 0.5, 0.84], upstream_kwarg = :quantiles, description = "Posterior volatility quantile levels."),
         ]),
-        :estimate_sv, [:n_draws, :burnin, :dist, :leverage, :quantiles, :rng],
+        :estimate_sv, [:n_draws, :burnin, :dist, :leverage, :quantiles, :dates, :rng],
         ["estimate", "timeseries", "volatility", "sv", "bayesian", "mcmc"],
     )
 
@@ -471,7 +477,7 @@ function register_timeseries_vol_nonlinear_ops!()::Nothing
             ParamSpec(:garch_order; type = :int, default = 1, description = "Univariate margin GARCH order p >= 1."),
             ParamSpec(:arch_order; type = :int, default = 1, description = "Univariate margin ARCH order q >= 1."),
         ]),
-        :estimate_ccc, Symbol[],
+        :estimate_ccc, [:dates],
         ["estimate", "timeseries", "volatility", "mgarch", "ccc"],
     )
 
@@ -484,7 +490,7 @@ function register_timeseries_vol_nonlinear_ops!()::Nothing
             ParamSpec(:correction; type = :symbol, default = :none, choices = ["none", "aielli"], upstream_kwarg = :correction, description = "DCC specification: none (Engle) or aielli (cDCC)."),
             ParamSpec(:max_iter; type = :int, default = 2000, upstream_kwarg = :max_iter, description = "Maximum optimizer iterations per stage."),
         ]),
-        :estimate_dcc, [:correction, :max_iter],
+        :estimate_dcc, [:correction, :max_iter, :dates],
         ["estimate", "timeseries", "volatility", "mgarch", "dcc"],
     )
 
@@ -495,7 +501,7 @@ function register_timeseries_vol_nonlinear_ops!()::Nothing
             ParamSpec(:kind; type = :symbol, default = :scalar, choices = ["scalar", "diagonal"], upstream_kwarg = :kind, description = "BEKK structure: scalar or diagonal."),
             ParamSpec(:max_iter; type = :int, default = nothing, upstream_kwarg = :max_iter, description = "Optional optimizer iteration cap."),
         ]),
-        :estimate_bekk, [:kind, :max_iter],
+        :estimate_bekk, [:kind, :max_iter, :dates],
         ["estimate", "timeseries", "volatility", "mgarch", "bekk"],
     )
 
@@ -509,7 +515,7 @@ function register_timeseries_vol_nonlinear_ops!()::Nothing
             ParamSpec(:data_x; type = :string, default = nothing, description = "Optional separate data source for regressor matrix X."),
             ParamSpec(:include_intercept; type = :bool, default = true, description = "Prepend intercept column of ones when regressors X are supplied."),
         ], _tsvn_ms_common_params()),
-        :estimate_ms, [:k_regimes, :switching_variance, :max_iter, :tol, :xnames],
+        :estimate_ms, [:k_regimes, :switching_variance, :max_iter, :tol, :xnames, :dates],
         ["estimate", "timeseries", "nonlinear", "markov-switching", "ms", "regime"],
     )
 
@@ -519,7 +525,7 @@ function register_timeseries_vol_nonlinear_ops!()::Nothing
         vcat(_tsvn_data_col_params(), ParamSpec[
             ParamSpec(:ar_order; type = :int, default = 1, description = "Autoregressive order p >= 1."),
         ], _tsvn_ms_common_params()),
-        :estimate_ms_ar, [:k_regimes, :switching_variance, :max_iter, :tol, :yname],
+        :estimate_ms_ar, [:k_regimes, :switching_variance, :max_iter, :tol, :yname, :dates],
         ["estimate", "timeseries", "nonlinear", "markov-switching", "ms-ar", "regime"],
     )
 
@@ -535,7 +541,7 @@ function register_timeseries_vol_nonlinear_ops!()::Nothing
             ParamSpec(:data_q; type = :string, default = nothing, description = "Optional separate data source for threshold variable q."),
             ParamSpec(:include_intercept; type = :bool, default = true, description = "Prepend intercept column of ones to X."),
         ], _tsvn_threshold_tail_params()),
-        :estimate_threshold, [:trim, :linearity, :n_boot, :conf_level, :het, :rng, :xnames, :qname],
+        :estimate_threshold, [:trim, :linearity, :n_boot, :conf_level, :het, :rng, :xnames, :qname, :dates],
         ["estimate", "timeseries", "nonlinear", "threshold", "hansen", "regime"],
     )
 
@@ -546,7 +552,7 @@ function register_timeseries_vol_nonlinear_ops!()::Nothing
             ParamSpec(:ar_order; type = :int, default = 1, description = "Autoregressive order p >= 1."),
             ParamSpec(:delay; type = :string, default = "1", upstream_kwarg = :d, description = "Threshold delay ('auto', int >= 1, or range 'a:b')."),
         ], _tsvn_threshold_tail_params()),
-        :estimate_setar, [:d, :trim, :linearity, :n_boot, :conf_level, :het, :rng],
+        :estimate_setar, [:d, :trim, :linearity, :n_boot, :conf_level, :het, :rng, :dates],
         ["estimate", "timeseries", "nonlinear", "setar", "threshold", "regime"],
     )
 
@@ -563,7 +569,7 @@ function register_timeseries_vol_nonlinear_ops!()::Nothing
             ParamSpec(:n_c; type = :int, default = 15, upstream_kwarg = :n_c, description = "Grid resolution for transition threshold c."),
             ParamSpec(:max_iter; type = :int, default = 1000, upstream_kwarg = :max_iter, description = "Maximum LBFGS iterations for NLS refinement."),
         ]),
-        :estimate_star, [:s, :d, :type, :n_gamma, :n_c, :max_iter],
+        :estimate_star, [:s, :d, :type, :n_gamma, :n_c, :max_iter, :dates],
         ["estimate", "timeseries", "nonlinear", "star", "lstr", "estr", "regime"],
     )
 

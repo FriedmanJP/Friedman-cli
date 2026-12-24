@@ -4,24 +4,25 @@
 # This file is part of Friedman-cli.
 # Licensed under GPL-3.0-only. See LICENSE for details.
 
-# Cross-platform standalone release builder for Friedman-cli (frdc) v2.0.2.
+# Cross-platform standalone release builder for Friedman-cli (frdc) v2.1.0.
 #
 # Supported release targets:
-#   - Linux x86_64
-#   - Linux ARM64
-#   - Windows x86_64 (+ MSIX via packaging/msix/pack_msix.ps1)
+#   - Linux x86_64 (.tar.gz via GitHub Releases)
+#   - Linux ARM64 (.tar.gz via GitHub Releases)
+#   - Windows x86_64 & ARM64 (Microsoft Store MSIX via packaging/msix/pack_msix.ps1)
 #
 # Produces build/frdc/ with:
-#   - bin/frdc(.exe): pure C99 thin wrapper (fast-path CLI, schema, MCP proxy, daemon IPC)
+#   - bin/frdc(.exe): pure C99 thin wrapper (fast-path CLI, SQLite+FTS5, MCP proxy, daemon IPC)
 #   - bin/frdc-engine(.exe): PackageCompiler standalone app with frdc_driver.c
+#   - lib/libfrdc_sqlite.{so,dylib,dll}: shared SQLite+FTS5 builder library
 #   - lib/julia/sys.{so,dll,dylib}: compressed sysimage
-#   - share/frdc/cli_cache.bin: deterministic FRDCACHE v3 metadata pack
-#   - share/mems/{data,assets}: relocated MacroEconometricModels datasets, tables, D3.js & DejaVuSans fonts
+#   - share/frdc/{cli_cache.bin,frdc_search.sqlite}: deterministic metadata & search catalogs
+#   - share/mems/{data,assets}: relocated MacroEconometricModels datasets, tables, D3.js & fonts
 #   - LICENSE, SOURCE_OFFER.txt, share/licenses/*: GPL-3.0-only SBOM & notices
 #
 # Also stages flat release attachments in build/ and executes a relocated
-# EMPTY_DEPOT offline smoke test verifying bundled datasets, references.toml
-# citations, and .svg/.png/.pdf/.html plotting.
+# EMPTY_DEPOT offline smoke test verifying search, alias self-healing, bundled
+# datasets, references.toml citations, and .svg/.png/.pdf/.html plotting.
 
 using Pkg
 using TOML
@@ -32,75 +33,34 @@ const _BUILD_PROJECT_DIR = joinpath(_PROJECT_DIR, "build_env")
 const _APP_DIR = joinpath(_BUILD_DIR, "frdc")
 const _C_DRIVER_PROGRAM = joinpath(_PROJECT_DIR, "packaging", "c_driver", "frdc_driver.c")
 const _PACK_GEN_SCRIPT = joinpath(_PROJECT_DIR, "tools", "gen_fastpath_pack.jl")
+const _SEARCH_DB_GEN_SCRIPT = joinpath(_PROJECT_DIR, "tools", "gen_search_db.jl")
 const _WRAPPER_BUILD_SCRIPT = joinpath(_PROJECT_DIR, "tools", "build_thin_wrapper.jl")
 const _LIC_BUNDLE_SCRIPT = joinpath(_PROJECT_DIR, "tools", "gen_license_bundle.jl")
 const _FFTW_UUID = Base.UUID("7a1cc6ca-52ef-59f5-83cd-3a7055c09341")
 
 const _EXPECTED_DATASETS = (
-    "ddcg.toml",
-    "denmark.toml",
-    "fred_md.toml",
-    "fred_qd.toml",
-    "gnp_hamilton.toml",
-    "grunfeld.toml",
-    "mp_shocks.toml",
-    "mpdta.toml",
-    "mroz.toml",
-    "nile.toml",
-    "pwt.toml",
-    "stackloss.toml",
-    "wiot.toml",
-    "critical_values.toml",
-    "references.toml",
+    "bea_io.toml", "ddcg.toml", "denmark.toml", "frb_daily.toml", "fred_md.toml",
+    "fred_qd.toml", "gnp_hamilton.toml", "grunfeld.toml", "head_start_rd.toml",
+    "mp_shocks.toml", "mpdta.toml", "mroz.toml", "nile.toml", "nls_wages.toml",
+    "pwt.toml", "stackloss.toml", "us_counties.toml", "us_nsa.toml",
+    "wiod_mrio.toml", "wiot.toml", "critical_values.toml", "references.toml",
 )
 
 const _FORBIDDEN_MANIFEST_EXACT = Set{String}([
-    "ipopt",
-    "ipopt_jll",
-    "mumps",
-    "mumps_seq_jll",
-    "spral",
-    "spral_jll",
-    "metis",
-    "metis_jll",
-    "asl",
-    "asl_jll",
-    "hsl",
-    "hsl_jll",
-    "pathsolver",
-    "pathsolver_jll",
-    "path_jll",
-    "linear" * "solve",
+    "ipopt", "ipopt_jll", "mumps", "mumps_seq_jll", "spral", "spral_jll",
+    "metis", "metis_jll", "asl", "asl_jll", "hsl", "hsl_jll",
+    "pathsolver", "pathsolver_jll", "path_jll", "linear" * "solve",
 ])
 
-const _FORBIDDEN_MANIFEST_SUBSTRINGS = (
-    "ipopt",
-    "mumps",
-    "spral",
-    "metis",
-    "pathsolver",
-)
+const _FORBIDDEN_MANIFEST_SUBSTRINGS = ("ipopt", "mumps", "spral", "metis", "pathsolver")
 
 const _FORBIDDEN_ARTIFACT_TOKENS = (
-    "libmkl",
-    "mkl_",
-    "libiomp",
-    "intelopenmp",
-    "libtbb",
-    "onetbb",
-    "ipopt",
-    "mumps",
-    "spral",
-    "metis",
-    "libasl",
-    "asl_",
-    "libhsl",
-    "hsl_",
-    "pathsolver",
-    "libpath",
+    "libmkl", "mkl_", "libiomp", "intelopenmp", "libtbb", "onetbb",
+    "ipopt", "mumps", "spral", "metis", "libasl", "asl_", "libhsl", "hsl_",
+    "pathsolver", "libpath",
 )
 
-for req_file in (_C_DRIVER_PROGRAM, _PACK_GEN_SCRIPT, _WRAPPER_BUILD_SCRIPT, _LIC_BUNDLE_SCRIPT)
+for req_file in (_C_DRIVER_PROGRAM, _PACK_GEN_SCRIPT, _SEARCH_DB_GEN_SCRIPT, _WRAPPER_BUILD_SCRIPT, _LIC_BUNDLE_SCRIPT)
     isfile(req_file) || error("Missing required build file: $(req_file)")
 end
 
@@ -463,6 +423,8 @@ function _verify_relocated_offline_smoke(app_dir::String, expected_version::Stri
             "MEMS_DATA_DIR" => nothing,
             "MEMS_ASSETS_DIR" => nothing,
             "FRDC_CACHE_DIR" => objcache_dir,
+            "FRDC_SEARCH_DB" => nothing,
+            "FRDC_SQLITE_LIB" => nothing,
             "FRDC_NO_AUTOSTART" => "1",
             "FRDC_DAEMON" => "0",
         ]
@@ -486,12 +448,22 @@ function _verify_relocated_offline_smoke(app_dir::String, expected_version::Stri
         best_ver_ms < 50.0 || error("Smoke --version exceeded 50 ms budget: $(round(best_ver_ms; digits = 2)) ms")
         println("  [OK] frdc --version ($(round(best_ver_ms; digits = 2)) ms)")
 
-        # 2. frdc schema --search huggett
-        sr = _run_captured(frdc_exe, ["schema", "--search", "huggett"]; env_pairs = env_pairs)
-        sr.exit_code == 0 || error("Smoke schema --search huggett failed (rc=$(sr.exit_code)): $(sr.stderr)")
-        occursin("\"depth\":\"search\"", sr.stdout) || error("Smoke schema missing search depth: $(sr.stdout)")
-        occursin("\"query\":\"huggett\"", sr.stdout) || error("Smoke schema missing huggett query: $(sr.stdout)")
-        println("  [OK] frdc schema --search huggett ($(round(sr.elapsed_ms; digits = 2)) ms)")
+        # 2. Tier-1/2 SQLite+FTS5 search & alias RFC 6902 self-healing
+        for (q, must_op) in (("huggett", nothing), ("did", "estimate.regression.did"), ("lp", "estimate.multivariate.lp"))
+            sr = _run_captured(frdc_exe, ["schema", "--search", q]; env_pairs = env_pairs)
+            sr.exit_code == 0 || error("Smoke schema --search $(q) failed (rc=$(sr.exit_code)): $(sr.stderr)")
+            occursin("\"depth\":\"search\"", sr.stdout) || error("Smoke schema missing search depth for $(q)")
+            occursin("\"query\":\"$(q)\"", sr.stdout) || error("Smoke schema missing query $(q)")
+            must_op === nothing || occursin(must_op, sr.stdout) || error("Smoke schema --search $(q) missing $(must_op)")
+        end
+        ar = _run_captured(frdc_exe, ["schema", "--op", "test.dm"]; env_pairs = env_pairs)
+        ar.exit_code == 2 || error("Smoke schema --op test.dm expected rc=2, got $(ar.exit_code)")
+        ar_json = _parse_smoke_json(ar.stdout)
+        ar_err = ar_json isa Dict{String,Any} ? get(ar_json, "error", nothing) : nothing
+        ar_patches = ar_err isa Dict{String,Any} ? get(ar_err, "suggested_patch", nothing) : nothing
+        has_dm = ar_patches isa AbstractVector && any(p -> p isa Dict{String,Any} && get(p, "value", "") == "test.diebold-mariano", ar_patches)
+        has_dm || error("Smoke schema --op test.dm missing test.diebold-mariano in suggested_patch: $(ar.stdout)")
+        println("  [OK] SQLite+FTS5 search (huggett/did/lp) & alias self-heal (test.dm)")
 
         # 3. frdc serve --mcp --mode all (initialize + tools/list = 18 tools)
         mcp_payload =
@@ -606,7 +578,7 @@ for f in ("quickref.md", "footguns-and-recovery.md", "recipes.md"); cp(joinpath(
 cp(joinpath(_PROJECT_DIR, "skills", "friedman-cli"), joinpath(_BUILD_PROJECT_DIR, "skills", "friedman-cli"))
 
 const _ORIGINAL_TOML = TOML.parsefile(joinpath(_PROJECT_DIR, "Project.toml"))
-const _CLI_VERSION = string(get(_ORIGINAL_TOML, "version", "2.0.2"))
+const _CLI_VERSION = string(get(_ORIGINAL_TOML, "version", "2.1.0"))
 delete!(_ORIGINAL_TOML, "weakdeps")
 delete!(_ORIGINAL_TOML, "extensions")
 _ORIGINAL_TOML["deps"]["FFTW"] = string(_FFTW_UUID)
@@ -668,80 +640,85 @@ Pkg.activate(_BUILD_PROJECT_DIR)
 const _PRECOMPILE_SCRIPT = joinpath(_BUILD_PROJECT_DIR, "precompile_app.jl")
 _write_precompile_script(_PRECOMPILE_SCRIPT)
 
-# --- Step 4: Compile standalone engine via PackageCompiler.create_app() ---
-const _DEFAULT_CPU_TARGET = if Sys.ARCH === :x86_64
-    "generic"
-elseif Sys.isapple() && Sys.ARCH === :aarch64
-    "apple-m1"
-else
-    "generic"
-end
+# --- Step 4: Stage pack/C99/SQLite catalog, compile standalone frdc-engine, assemble bundle ---
+const _SYS_EXT = Sys.iswindows() ? "dll" : Sys.isapple() ? "dylib" : "so"
+const _EXE_EXT = Sys.iswindows() ? ".exe" : ""
+const _CACHE_PATH = joinpath(_APP_DIR, "share", "frdc", "cli_cache.bin")
+const _EXE_PATH = joinpath(_APP_DIR, "bin", "frdc" * _EXE_EXT)
+const _ENGINE_EXE_PATH = joinpath(_APP_DIR, "bin", "frdc-engine" * _EXE_EXT)
+const _SQLITE_LIB_PATH = joinpath(_APP_DIR, "lib", "libfrdc_sqlite.$(_SYS_EXT)")
+const _SEARCH_DB_PATH = joinpath(_APP_DIR, "share", "frdc", "frdc_search.sqlite")
+
+const _DEFAULT_CPU_TARGET = Sys.isapple() && Sys.ARCH === :aarch64 ? "apple-m1" : "generic"
 const _CPU_TARGET = get(ENV, "FRDC_CPU_TARGET", _DEFAULT_CPU_TARGET)
 const _COMPRESS_SYSIMAGE = lowercase(strip(get(ENV, "FRDC_COMPRESS_SYSIMAGE", "true"))) in ("1", "true", "yes", "on")
 if !haskey(ENV, "JULIA_IMAGE_THREADS") || isempty(strip(ENV["JULIA_IMAGE_THREADS"]))
     ENV["JULIA_IMAGE_THREADS"] = "1"
 end
 
-println("Building standalone frdc-engine via PackageCompiler.create_app()...")
-println("  version=$(_CLI_VERSION), cpu_target=$(_CPU_TARGET), compress_sysimage=$(_COMPRESS_SYSIMAGE), JULIA_IMAGE_THREADS=$(get(ENV, "JULIA_IMAGE_THREADS", "default"))")
-
-create_app(
-    _BUILD_PROJECT_DIR,
-    _APP_DIR;
-    executables = ["frdc-engine" => "julia_main"],
-    precompile_execution_file = _PRECOMPILE_SCRIPT,
-    incremental = true,
-    filter_stdlibs = false,
-    force = true,
-    c_driver_program = _C_DRIVER_PROGRAM,
-    cpu_target = _CPU_TARGET,
-    include_lazy_artifacts = false,
-    include_transitive_dependencies = false,
-    include_preferences = true,
-    sysimage_build_args = `-O1 --strip-metadata`,
-    compress_sysimage = _COMPRESS_SYSIMAGE,
-)
-
-# --- Step 5: Stage share/mems/{data,assets}, generate FRDCACHE v3, build C99 bin/frdc ---
-_stage_mems_resources(_MEMS_PKG_DIR, _APP_DIR)
-
-const _CACHE_PATH = joinpath(_APP_DIR, "share", "frdc", "cli_cache.bin")
-println("Generating deterministic FRDCACHE v3 metadata pack: $(_CACHE_PATH)...")
-withenv("JULIA_PKG_PRECOMPILE_AUTO" => "0") do
-    run(`$(Base.julia_cmd()) --startup-file=no --project=$(_BUILD_PROJECT_DIR) $(_PACK_GEN_SCRIPT) --output $(_CACHE_PATH) --source-stamp 0`)
-end
-(isfile(_CACHE_PATH) && filesize(_CACHE_PATH) >= 48) || error("Failed to generate cli_cache.bin at $(_CACHE_PATH)")
-
-const _EXE_EXT = Sys.iswindows() ? ".exe" : ""
-const _EXE_PATH = joinpath(_APP_DIR, "bin", "frdc" * _EXE_EXT)
-const _ENGINE_EXE_PATH = joinpath(_APP_DIR, "bin", "frdc-engine" * _EXE_EXT)
-isfile(_ENGINE_EXE_PATH) || error("Expected PackageCompiler engine executable not found at $(_ENGINE_EXE_PATH)")
-
-# Build C99 thin wrapper in an isolated staging dir so tools/build_thin_wrapper.jl
-# never overwrites the compiled standalone bin/frdc-engine(.exe).
 let wrapper_stage = mktempdir(; prefix = "frdc_wrapper_stage_")
     try
+        # Pre-build pack, C99 wrapper, libfrdc_sqlite, and search DB so precompile_app.jl exercises SQLite search.
         stage_cache = joinpath(wrapper_stage, "share", "frdc", "cli_cache.bin")
+        stage_search_db = joinpath(wrapper_stage, "share", "frdc", "frdc_search.sqlite")
+        built_wrapper = joinpath(wrapper_stage, "bin", "frdc" * _EXE_EXT)
+        built_sqlite_lib = joinpath(wrapper_stage, "lib", "libfrdc_sqlite.$(_SYS_EXT)")
         mkpath(dirname(stage_cache))
-        cp(_CACHE_PATH, stage_cache; force = true)
+        println("Generating deterministic FRDCACHE v3 metadata pack (staged): $(stage_cache)...")
+        withenv("JULIA_PKG_PRECOMPILE_AUTO" => "0") do
+            run(`$(Base.julia_cmd()) --startup-file=no --project=$(_BUILD_PROJECT_DIR) $(_PACK_GEN_SCRIPT) --output $(stage_cache) --source-stamp 0`)
+        end
+        (isfile(stage_cache) && filesize(stage_cache) >= 48) || error("Failed to generate cli_cache.bin at $(stage_cache)")
 
         builder_args = String["--output-dir", wrapper_stage, "--strict", "--skip-pack"]
         extra_env = Dict{String,String}("JULIA_PKG_PRECOMPILE_AUTO" => "0")
         if isdefined(PackageCompiler, :get_compiler_cmd)
             cc_cmd = PackageCompiler.get_compiler_cmd()
-            if !isempty(cc_cmd.exec)
-                push!(builder_args, "--cc", cc_cmd.exec[1])
-            end
+            !isempty(cc_cmd.exec) && push!(builder_args, "--cc", cc_cmd.exec[1])
             merge!(extra_env, _parse_cmd_env(cc_cmd))
         end
-
-        println("Building pure C99 thin wrapper via tools/build_thin_wrapper.jl...")
+        println("Building pure C99 thin wrapper & libfrdc_sqlite via tools/build_thin_wrapper.jl...")
         withenv(extra_env...) do
             run(`$(Base.julia_cmd()) --startup-file=no --project=$(_BUILD_PROJECT_DIR) $(_WRAPPER_BUILD_SCRIPT) $builder_args`)
         end
-        built_wrapper = joinpath(wrapper_stage, "bin", "frdc" * _EXE_EXT)
         isfile(built_wrapper) || error("Thin wrapper binary not produced at $(built_wrapper)")
+        isfile(built_sqlite_lib) || error("SQLite shared library not produced at $(built_sqlite_lib)")
+
+        println("Generating deterministic SQLite+FTS5 catalog (staged): $(stage_search_db)...")
+        withenv("JULIA_PKG_PRECOMPILE_AUTO" => "0", "FRDC_SQLITE_LIB" => built_sqlite_lib) do
+            run(`$(Base.julia_cmd()) --startup-file=no --project=$(_BUILD_PROJECT_DIR) $(_SEARCH_DB_GEN_SCRIPT) --output $(stage_search_db) --source-stamp 0`)
+        end
+        (isfile(stage_search_db) && filesize(stage_search_db) > 0) || error("Failed to generate frdc_search.sqlite at $(stage_search_db)")
+
+        println("Building standalone frdc-engine via PackageCompiler.create_app()...")
+        println("  version=$(_CLI_VERSION), cpu_target=$(_CPU_TARGET), compress_sysimage=$(_COMPRESS_SYSIMAGE), JULIA_IMAGE_THREADS=$(get(ENV, "JULIA_IMAGE_THREADS", "default"))")
+        withenv("FRDC_SQLITE_LIB" => built_sqlite_lib, "FRDC_SEARCH_DB" => stage_search_db) do
+            create_app(
+                _BUILD_PROJECT_DIR,
+                _APP_DIR;
+                executables = ["frdc-engine" => "julia_main"],
+                precompile_execution_file = _PRECOMPILE_SCRIPT,
+                incremental = true,
+                filter_stdlibs = false,
+                force = true,
+                c_driver_program = _C_DRIVER_PROGRAM,
+                cpu_target = _CPU_TARGET,
+                include_lazy_artifacts = false,
+                include_transitive_dependencies = false,
+                include_preferences = true,
+                sysimage_build_args = `-O1 --strip-metadata`,
+                compress_sysimage = _COMPRESS_SYSIMAGE,
+            )
+        end
+
+        # --- Step 5: Stage share/mems/{data,assets} and copy prebuilt C99/SQLite/pack artifacts ---
+        isfile(_ENGINE_EXE_PATH) || error("Expected PackageCompiler engine executable not found at $(_ENGINE_EXE_PATH)")
+        _stage_mems_resources(_MEMS_PKG_DIR, _APP_DIR)
+        mkpath(dirname(_CACHE_PATH)); mkpath(dirname(_SQLITE_LIB_PATH))
+        cp(stage_cache, _CACHE_PATH; force = true)
         cp(built_wrapper, _EXE_PATH; force = true)
+        cp(built_sqlite_lib, _SQLITE_LIB_PATH; force = true)
+        cp(stage_search_db, _SEARCH_DB_PATH; force = true)
         Sys.iswindows() || chmod(_EXE_PATH, 0o755)
     finally
         rm(wrapper_stage; force = true, recursive = true)
@@ -775,21 +752,20 @@ cp(joinpath(_APP_DIR, "share", "licenses", "THIRD_PARTY_LICENSES.md"), joinpath(
 cp(joinpath(_APP_DIR, "share", "licenses", "sbom-licenses.json"), joinpath(_BUILD_DIR, "sbom-licenses.json"); force = true)
 cp(joinpath(_APP_DIR, "share", "licenses", "DATA_LICENSES.md"), joinpath(_BUILD_DIR, "DATA_LICENSES.md"); force = true)
 
-const _SYS_EXT = Sys.iswindows() ? "dll" : Sys.isapple() ? "dylib" : "so"
 const _SYS_PATH = joinpath(_APP_DIR, "lib", "julia", "sys.$(_SYS_EXT)")
-isfile(_EXE_PATH) || error("Expected standalone thin wrapper not found at $(_EXE_PATH)")
-isfile(_ENGINE_EXE_PATH) || error("Expected standalone engine executable not found at $(_ENGINE_EXE_PATH)")
-isfile(_CACHE_PATH) || error("Expected FRDCACHE v3 pack not found at $(_CACHE_PATH)")
-isfile(_SYS_PATH) || error("Expected standalone sysimage not found at $(_SYS_PATH)")
+for req_out in (_EXE_PATH, _ENGINE_EXE_PATH, _CACHE_PATH, _SEARCH_DB_PATH, _SQLITE_LIB_PATH, _SYS_PATH)
+    (isfile(req_out) && filesize(req_out) > 0) || error("Missing/empty standalone output: $(req_out)")
+end
 
 rm(_BUILD_PROJECT_DIR; force = true, recursive = true)
 
 # --- Step 7: Relocated EMPTY_DEPOT offline smoke test ---
 _verify_relocated_offline_smoke(_APP_DIR, _CLI_VERSION)
 
-println()
-println("Done! Standalone thin wrapper: $(_EXE_PATH) ($(round(filesize(_EXE_PATH) / 1024; digits = 1)) KiB)")
-println("Standalone engine: $(_ENGINE_EXE_PATH) ($(round(filesize(_ENGINE_EXE_PATH) / 1024; digits = 1)) KiB)")
-println("Metadata pack: $(_CACHE_PATH) ($(round(filesize(_CACHE_PATH) / 1024; digits = 1)) KiB)")
-println("Sysimage: $(_SYS_PATH) ($(round(filesize(_SYS_PATH) / 1024^2; digits = 1)) MiB)")
-println("Bundled artifacts: $(_ARTIFACT_COUNT) directories under $(joinpath(_APP_DIR, "share", "julia", "artifacts"))")
+println("\nDone! Wrapper: $(_EXE_PATH) ($(round(filesize(_EXE_PATH) / 1024; digits = 1)) KiB), " *
+        "Engine: $(_ENGINE_EXE_PATH) ($(round(filesize(_ENGINE_EXE_PATH) / 1024; digits = 1)) KiB)")
+println("Pack: $(_CACHE_PATH) ($(round(filesize(_CACHE_PATH) / 1024; digits = 1)) KiB), " *
+        "SearchDB: $(_SEARCH_DB_PATH) ($(round(filesize(_SEARCH_DB_PATH) / 1024; digits = 1)) KiB), " *
+        "SQLiteLib: $(_SQLITE_LIB_PATH) ($(round(filesize(_SQLITE_LIB_PATH) / 1024; digits = 1)) KiB)")
+println("Sysimage: $(_SYS_PATH) ($(round(filesize(_SYS_PATH) / 1024^2; digits = 1)) MiB), " *
+        "Bundled artifacts: $(_ARTIFACT_COUNT)")

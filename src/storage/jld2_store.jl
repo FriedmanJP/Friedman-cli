@@ -145,7 +145,7 @@ function _sniff_jld2(path::String)::Nothing
             field = "handle",
             expected = "JLD2 v2 archive",
             got = path,
-            fix_hint = "Ensure the file was created with Friedman-cli or MacroEconometricModels.save_model.",
+            fix_hint = "Ensure the file is a valid JLD2 v2 handle saved via 'frdc ... --save <path.jld2>'.",
         ))
     end
     return nothing
@@ -461,7 +461,7 @@ function _map_serial_error(ex, ref_raw::String)::FrdcError
             mems_exception = "SerializationError",
             field = "handle",
             got = ref_raw,
-            fix_hint = "Re-save the handle using MacroEconometricModels format_version 2.",
+            fix_hint = "Re-create the handle using 'frdc ... --save <path.jld2>' (JLD2 v2 format) and inspect with 'frdc handle info --handle <path.jld2>'.",
         )
     end
     return FrdcError(
@@ -583,7 +583,7 @@ function _validate_load_header(info::AbstractDict, dest::String, href::HandleRef
             "Bundle '$(dest)' does not contain key '$(href.key)'.";
             exit_code = 3, field = "key",
             expected = isempty(avail) ? nothing : join(avail, ", "), got = href.key,
-            fix_hint = isempty(avail) ? "Inspect bundle keys with `handle keys`." :
+            fix_hint = isempty(avail) ? "Run '$(cli_invocation_hint("handle.keys"))'." :
                 ("Available keys: " * join(avail, ", ")),
         ))
     end

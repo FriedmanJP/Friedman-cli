@@ -59,14 +59,14 @@ function parse_dag_spec(raw)::Dict{String,Any}
         end
     else
         _dag_usage_err(
-            "usage/invalid-dag", "Unsupported DAG specification type: $(typeof(raw)).";
-            field="spec", expected="AbstractDict or JSON String", got=string(typeof(raw)),
+            "usage/invalid-dag", "Unsupported DAG specification type: $(human_json_type(raw)).";
+            field="spec", expected="JSON object or JSON string", got=human_json_type(raw),
         )
     end
 
     parsed isa Dict{String,Any} || _dag_usage_err(
         "usage/invalid-dag", "DAG specification root must be a JSON object.";
-        field="spec", expected="object", got=string(typeof(parsed)),
+        field="spec", expected="object", got=human_json_type(parsed),
     )
 
     for ver_key in ("schema_version", "dag_version")
@@ -105,14 +105,14 @@ function parse_dag_spec(raw)::Dict{String,Any}
     (nodes_raw isa AbstractVector && !isempty(nodes_raw)) || _dag_usage_err(
         "usage/invalid-dag", "DAG specification must include a non-empty 'nodes' array.";
         field="nodes", expected="non-empty array of node objects",
-        got=nodes_raw === nothing ? "missing" : string(typeof(nodes_raw)),
+        got=nodes_raw === nothing ? "missing" : human_json_type(nodes_raw),
     )
 
     norm_nodes = Vector{Dict{String,Any}}(undef, length(nodes_raw))
     for (i, n) in enumerate(nodes_raw)
         n isa AbstractDict || _dag_usage_err(
             "usage/invalid-dag", "DAG node at index $(i) must be an object.";
-            field="nodes[$(i)]", expected="object", got=string(typeof(n)),
+            field="nodes[$(i)]", expected="object", got=human_json_type(n),
         )
         norm_nodes[i] = _dag_materialize(n)
     end
@@ -147,7 +147,7 @@ function _node_dependencies(node::Dict{String,Any})::Vector{String}
     if dep_list !== nothing
         dep_list isa AbstractVector || _dag_usage_err(
             "usage/invalid-dag", "Node '$(get(node, "id", ""))' field 'depends_on' must be an array.";
-            field="depends_on", expected="array of strings", got=string(typeof(dep_list)),
+            field="depends_on", expected="array of strings", got=human_json_type(dep_list),
         )
         for d in dep_list
             (d isa AbstractString && !isempty(strip(String(d)))) || _dag_usage_err(
@@ -229,14 +229,14 @@ function validate_dag(
                 "usage/pillar-denied",
                 "DAG node '$(nid)' operation '$(op_id)' belongs to disabled pillar '$(op_spec.pillar)'.";
                 exit_code=2, retryable=false, field="nodes.$(nid).op", got=op_id,
-                fix_hint="Enable pillar '$(op_spec.pillar)' via --pillars.",
+                fix_hint="Enable pillar '$(op_spec.pillar)' when starting the session (e.g. 'frdc serve --pillars all' or include '$(op_spec.pillar)').",
             ))
         end
 
         params_raw = get(node, "params", Dict{String,Any}())
         params_raw isa AbstractDict || _dag_usage_err(
             "usage/invalid-dag", "DAG node '$(nid)' field 'params' must be an object.";
-            field="nodes.$(nid).params", expected="object", got=string(typeof(params_raw)),
+            field="nodes.$(nid).params", expected="object", got=human_json_type(params_raw),
         )
         node["params"] = _dag_materialize(params_raw)
 
@@ -385,9 +385,13 @@ function _resolve_node_params(
         ks = String(k)
         pt = get(ptype_by_key, ks, :any)
         if pt in (:handle, :path, :handle_or_json) && _is_bare_arena_ref(v)
+            ref_id = String(v)[2:end]
+            av = arena_get(arena, ref_id)
             if pt === :path
-                av = arena_get(arena, String(v)[2:end])
                 resolved[ks] = av isa AbstractString ? String(av) : String(v)
+            elseif av isa MEM.TimeSeriesData && arena_refcount(arena, ref_id) > 1
+                # Copy-on-write guard for mutable TimeSeriesData shared across >=2 DAG consumers (MEM220-06).
+                resolved[ks] = _stash_arena_field!(arena, node_id, ks, deepcopy(av), temp_keys)
             else
                 resolved[ks] = String(v)
             end

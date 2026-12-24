@@ -67,10 +67,14 @@ function _gv_pair_matrix(tbl::AbstractDict, labels::Vector{String}, vcol::String
 end
 
 function _gv_fmt4(x::Float64)::String
+    isnan(x) && return "NaN"
+    isinf(x) && return x > 0 ? "Inf" : "-Inf"
     xf = x == 0.0 ? 0.0 : x
     ax = abs(xf)
-    if xf != 0.0 && (ax < 5e-5 || ax >= 1e6)
-        return Printf.@sprintf("%.3g", xf)
+    if ax < 5e-5
+        return "0.0000"
+    elseif ax >= 1e9
+        return Printf.@sprintf("%.2e", xf)
     end
     s = Printf.@sprintf("%.4f", xf)
     return s == "-0.0000" ? "0.0000" : s

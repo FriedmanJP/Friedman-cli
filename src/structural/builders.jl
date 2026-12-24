@@ -359,18 +359,7 @@ function _parse_json_block_ir(spec::AbstractDict, default_name::Symbol)::MEM.Blo
         push!(cons, MEM.ConstraintIR(Symbol(strip(string(_jget(c, :label, "con_$(i)")))), Symbol(lowercase(strip(string(_jget(c, :kind, "inequality"))))), _parse_json_symexpr(_jget(c, :lhs); field = "constraints[$(i)].lhs"), op, _parse_json_symexpr(_jget(c, :rhs, 0.0); field = "constraints[$(i)].rhs"); target_eq = tgt_raw === nothing ? nothing : Symbol(strip(string(tgt_raw)))))
     end
 
-    ss_exprs = Pair{Symbol,MEM.SymExpr}[]
-    raw_ss = _jget(spec, :steady_state, _jget(spec, :steady_state_exprs, nothing))
-    if raw_ss isa AbstractDict
-        for (k, v) in raw_ss
-            push!(ss_exprs, Symbol(strip(string(k))) => _parse_json_symexpr(v; field = "steady_state.$(k)"))
-        end
-    elseif raw_ss isa AbstractVector
-        for (i, item) in enumerate(raw_ss)
-            item isa AbstractDict || throw(FrdcError("usage/invalid-steady-state", "steady_state[$(i)] must be an object."; exit_code = 2, field = "steady_state[$(i)]"))
-            push!(ss_exprs, _jreq_sym(item, (:var, :name), "steady_state[$(i)].var") => _parse_json_symexpr(_jget(item, :expr, _jget(item, :value)); field = "steady_state[$(i)]"))
-        end
-    end
+    ss_exprs = _parse_json_ss_exprs(_jget(spec, :steady_state, _jget(spec, :steady_state_exprs, nothing)), "steady_state")
 
     cals = MEM.CalibrationTargetIR[]
     for (i, cal) in enumerate(something(_jget(spec, :calibrations, _jget(spec, :calibrate, nothing)), Any[]))
@@ -402,12 +391,79 @@ function _parse_json_block_ir(spec::AbstractDict, default_name::Symbol)::MEM.Blo
     )
 end
 
+function _parse_json_ss_exprs(raw_ss, field::AbstractString = "steady_state")::Vector{Pair{Symbol,MEM.SymExpr}}
+    raw_ss === nothing && return Pair{Symbol,MEM.SymExpr}[]
+    out = Pair{Symbol,MEM.SymExpr}[]
+    if raw_ss isa AbstractDict
+        for (k, v) in raw_ss
+            push!(out, Symbol(strip(string(k))) => _parse_json_symexpr(v; field = "$(field).$(k)"))
+        end
+    elseif raw_ss isa NamedTuple
+        for (k, v) in pairs(raw_ss)
+            push!(out, Symbol(k) => _parse_json_symexpr(v; field = "$(field).$(k)"))
+        end
+    elseif raw_ss isa AbstractVector
+        for (i, item) in enumerate(raw_ss)
+            if item isa Pair
+                push!(out, Symbol(strip(string(item.first))) => _parse_json_symexpr(item.second; field = "$(field)[$(i)]"))
+            elseif item isa AbstractDict
+                push!(out, _jreq_sym(item, (:var, :name), "$(field)[$(i)].var") => _parse_json_symexpr(_jget(item, :expr, _jget(item, :value)); field = "$(field)[$(i)]"))
+            else
+                throw(FrdcError("usage/invalid-steady-state", "$(field)[$(i)] must be an object."; exit_code = 2, field = "$(field)[$(i)]"))
+            end
+        end
+    else
+        throw(FrdcError("usage/invalid-steady-state", "'$(field)' must be a JSON object or array."; exit_code = 2, field = field))
+    end
+    return out
+end
+
+function _parse_json_econ_ge_kwargs(spec::AbstractDict)::Vector{Pair{Symbol,Any}}
+    kws = Pair{Symbol,Any}[]
+    for (k, fld) in ((:unknowns, "unknowns"), (:targets, "targets"), (:ge_shocks, "ge_shocks"))
+        v = _jget(spec, k, nothing)
+        v === nothing && continue
+        v isa AbstractVector || throw(FrdcError("usage/invalid-type", "'$(fld)' must be a JSON array of variable names."; exit_code = 2, field = fld))
+        push!(kws, k => Symbol[Symbol(strip(string(x))) for x in v])
+    end
+    exog = _jget(spec, :exogenous, nothing)
+    if exog !== nothing
+        exog isa AbstractDict || throw(FrdcError("usage/invalid-type", "'exogenous' must be a JSON object mapping symbols to numbers."; exit_code = 2, field = "exogenous"))
+        push!(kws, :exogenous => Dict{Symbol,Float64}(Symbol(strip(string(k))) => _jfloat(v, "exogenous.$(k)") for (k, v) in exog))
+    end
+    bnds = _jget(spec, :bounds, nothing)
+    if bnds !== nothing
+        if bnds isa AbstractDict
+            push!(kws, :bounds => Dict{Symbol,Tuple{Float64,Float64}}(
+                Symbol(strip(string(k))) => _jbounds(v, -Inf, Inf, "bounds.$(k)") for (k, v) in bnds))
+        elseif bnds isa AbstractVector
+            push!(kws, :bounds => Tuple{Float64,Float64}[_jbounds(v, -Inf, Inf, "bounds[$(i)]") for (i, v) in enumerate(bnds)])
+        else
+            throw(FrdcError("usage/invalid-bounds", "'bounds' must be a JSON object or array of [lower, upper] pairs."; exit_code = 2, field = "bounds"))
+        end
+    end
+    ig = _jget(spec, :initial_guess, nothing)
+    if ig !== nothing
+        ig isa AbstractVector || throw(FrdcError("usage/invalid-type", "'initial_guess' must be a numeric JSON array."; exit_code = 2, field = "initial_guess"))
+        push!(kws, :initial_guess => Float64[_jfloat(x, "initial_guess[$(i)]") for (i, x) in enumerate(ig)])
+    end
+    for (k, fld) in ((:shock_rho, "shock_rho"), (:shock_sigma, "shock_sigma"))
+        v = _jget(spec, k, nothing)
+        v === nothing && continue
+        push!(kws, k => _jfloat(v, fld))
+    end
+    raw_ss = _jget(spec, :steady_state, _jget(spec, :steady_state_exprs, nothing))
+    raw_ss !== nothing && push!(kws, :steady_state => _parse_json_ss_exprs(raw_ss, "steady_state"))
+    return kws
+end
+
 """
     build_economy_from_json(spec::AbstractDict) -> MEM.Economy
 
 Build a `MacroEconometricModels.Economy` declaratively from pure JSON (either a
 `"kind": "preset"` specification or a zero-`eval` declarative `"economy"` IR
-supporting Unicode `𝔼[...]` and ASCII `E_expect(...)` expectations).
+supporting Unicode `𝔼[...]` and ASCII `E_expect(...)` expectations, first-class
+GE keywords, and `Dict`/`NamedTuple` `steady_state` specs).
 """
 function build_economy_from_json(spec::AbstractDict)
     if lowercase(strip(string(_jget(spec, :kind, "economy")))) == "preset"
@@ -430,6 +486,7 @@ function build_economy_from_json(spec::AbstractDict)
             push!(corrs, (_jreq_sym(c, (:shock1, :s1), "shock_correlations[$(i)].shock1"), _jreq_sym(c, (:shock2, :s2), "shock_correlations[$(i)].shock2"), raw_v isa Real ? Float64(raw_v) : _parse_json_symexpr(raw_v; field = "shock_correlations[$(i)].value")))
         end
     end
+    ge_kws = _parse_json_econ_ge_kwargs(spec)
 
     return try
         if _jhas(spec, :blocks)
@@ -446,9 +503,9 @@ function build_economy_from_json(spec::AbstractDict)
                     push!(blks, MEM.EquationBlock(_parse_json_block_ir(b, Symbol("block_", i))))
                 end
             end
-            MEM.Economy(blks...; name = ename, shock_correlations = corrs, metadata = meta, compile_now = _jbool(_jget(spec, :compile_now, false), "compile_now"))
+            MEM.Economy(blks...; name = ename, shock_correlations = corrs, metadata = meta, compile_now = _jbool(_jget(spec, :compile_now, false), "compile_now"), ge_kws...)
         else
-            MEM.Economy(MEM.EquationBlock(_parse_json_block_ir(spec, ename)); name = ename, shock_correlations = corrs, metadata = meta, compile_now = _jbool(_jget(spec, :compile_now, true), "compile_now"))
+            MEM.Economy(MEM.EquationBlock(_parse_json_block_ir(spec, ename)); name = ename, shock_correlations = corrs, metadata = meta, compile_now = _jbool(_jget(spec, :compile_now, true), "compile_now"), ge_kws...)
         end
     catch ex
         ex isa FrdcError && rethrow()

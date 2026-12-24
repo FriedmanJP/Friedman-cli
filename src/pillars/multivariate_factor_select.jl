@@ -4,7 +4,7 @@
 # This file is part of Friedman-cli.
 # Licensed under GPL-3.0-only. See LICENSE for details.
 
-const _MVF_FREQ_CHOICES = ["daily", "monthly", "quarterly", "yearly", "mixed", "other"]
+const _MVF_FREQ_CHOICES = ["daily", "weekly", "monthly", "quarterly", "semiannual", "yearly", "mixed", "other"]
 const _MVF_KERNEL_CHOICES = ["bartlett", "parzen", "tukey"]
 
 function _mvf_p(name::Symbol, type::Symbol = :string; required::Bool = false, default = nothing, choices = nothing, desc::String = "", uk::Union{Nothing,Symbol} = nothing)::ParamSpec
@@ -129,6 +129,8 @@ function _handle_est_structural_dfm(params::Dict{Symbol,Any}, ctx::ExecutionCont
     end
     params[:data] === nothing && _mvf_err("usage/missing-required", "Specify --data or --handle for estimate.multivariate.structural-dfm.", "data")
     ts = _mvf_ts(params, ctx)
+    dts = _v220_format_ts_dates(ts)
+    dkw = (dts !== nothing && length(dts) == size(ts.data, 1)) ? (; dates = dts) : (;)
     q_val = _mvf_parse_int_or_auto(params[:dynamic_factors], "dynamic_factors")
     if q_val isa Symbol
         return MEM.estimate_structural_dfm(
@@ -138,7 +140,7 @@ function _handle_est_structural_dfm(params::Dict{Symbol,Any}, ctx::ExecutionCont
             identification = params[:identification], p_max = params[:max_lags],
             check_stability = params[:check_stability], H = params[:horizons], method = params[:method],
             n_perm = params[:n_perm], order = params[:order], units = params[:units], max_draws = params[:max_draws],
-            target_vars = params[:target_vars], varnames = ts.varnames, shock_names = params[:shock_names], rng = ctx.rng,
+            target_vars = params[:target_vars], varnames = ts.varnames, shock_names = params[:shock_names], rng = ctx.rng, dkw...,
         )
     end
     return MEM.estimate_structural_dfm(
@@ -148,7 +150,7 @@ function _handle_est_structural_dfm(params::Dict{Symbol,Any}, ctx::ExecutionCont
         method = params[:method], n_perm = params[:n_perm], order = params[:order], units = params[:units],
         max_draws = params[:max_draws], target_vars = params[:target_vars], standardize = params[:standardize],
         bandwidth = params[:bandwidth], kernel = params[:kernel], varnames = ts.varnames,
-        shock_names = params[:shock_names], rng = ctx.rng,
+        shock_names = params[:shock_names], rng = ctx.rng, dkw...,
     )
 end
 
@@ -434,7 +436,7 @@ function register_multivariate_factor_select_ops!()::Nothing
             _mvf_p(:shock_names, :array_string; desc = "Structural shock labels.", uk = :shock_names),
         ]),
         :estimate_structural_dfm, [:q_method, :q_max, :identification, :p, :p_max, :check_stability, :H, :r, :method, :n_perm,
-            :order, :units, :max_draws, :target_vars, :standardize, :bandwidth, :kernel, :shock_names, :rng],
+            :order, :units, :max_draws, :target_vars, :standardize, :bandwidth, :kernel, :shock_names, :dates, :rng],
         ["structural-dfm", "sdfm", "dfm", "multivariate", "estimate"])
 
     _mvf_reg!("estimate.multivariate.gdfm", _handle_est_gdfm,
@@ -584,7 +586,7 @@ function register_multivariate_factor_select_ops!()::Nothing
             _mvf_p(:max_iter, :int; default = 100, desc = "Maximum EM iterations.", uk = :max_iter),
             _mvf_p(:tol, :float; desc = "EM convergence tolerance.", uk = :tol),
         ]),
-        :estimate_nowcast_dfm, [:r, :p, :idio, :blocks, :max_iter, :tol], ["nowcast", "nowcast-dfm", "dfm", "multivariate", "estimate"]; plot = false)
+        :estimate_nowcast_dfm, [:r, :p, :idio, :blocks, :max_iter, :tol, :dates, :varnames], ["nowcast", "nowcast-dfm", "dfm", "multivariate", "estimate"]; plot = false)
 
     _mvf_reg!("estimate.multivariate.nowcast-bvar", _handle_est_nowcast_bvar,
         "Estimate a mixed-frequency Nowcasting Bayesian VAR.",
@@ -601,7 +603,7 @@ function register_multivariate_factor_select_ops!()::Nothing
             _mvf_p(:prior, :symbol; default = :conjugate, choices = ["conjugate", "litterman"], desc = "Prior family.", uk = :prior),
             _mvf_p(:theta_cross0, :float; desc = "Cross-variable Litterman tightness.", uk = :theta_cross0),
         ]),
-        :estimate_nowcast_bvar, [:lags, :tol, :max_iter, :lambda0, :theta0, :miu0, :alpha0, :prior, :theta_cross0],
+        :estimate_nowcast_bvar, [:lags, :tol, :max_iter, :lambda0, :theta0, :miu0, :alpha0, :prior, :theta_cross0, :dates, :varnames],
         ["nowcast", "nowcast-bvar", "bvar", "multivariate", "estimate"]; plot = false)
 
     _mvf_reg!("estimate.multivariate.nowcast-bridge", _handle_est_nowcast_bridge,
@@ -613,7 +615,7 @@ function register_multivariate_factor_select_ops!()::Nothing
             _mvf_p(:lag_quarterly, :int; default = 1, desc = "Quarterly indicator lag order.", uk = :lagQ),
             _mvf_p(:lag_target, :int; default = 1, desc = "Target autoregressive lag order.", uk = :lagY),
         ]),
-        :estimate_nowcast_bridge, [:lagM, :lagQ, :lagY], ["nowcast", "nowcast-bridge", "bridge", "multivariate", "estimate"]; plot = false)
+        :estimate_nowcast_bridge, [:lagM, :lagQ, :lagY, :dates, :varnames], ["nowcast", "nowcast-bridge", "bridge", "multivariate", "estimate"]; plot = false)
 
     # --- Selection Operations ---
 

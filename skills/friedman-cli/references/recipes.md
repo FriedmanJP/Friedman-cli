@@ -1,6 +1,6 @@
-# Verified Agent Recipes (`frdc` v2.0.2)
+# Verified Agent Recipes (`frdc` v2.1.0)
 
-Copy-paste commands verified against live `Friedman` v2.0.2 (`MacroEconometricModels.jl` `=2.1.4`) across all 11 domain pillars and `control`.
+Copy-paste commands verified against live `Friedman` v2.1.0 (`MacroEconometricModels.jl` `=2.2.0`) across all 11 domain pillars and `control`.
 
 ## 1. Progressive Discovery (`control`)
 
@@ -14,7 +14,7 @@ frdc schema --op estimate.multivariate.var   # frdc-c99-smoke
 ## 2. Data, Simulation & Handle Provenance (`data`, `core`)
 
 ```bash
-# Inspect 13 bundled datasets (bare name on data.example; colon-prefix on compute ops)
+# 23 bundled datasets (bare on data.example; colon on compute; --dgp-params on data.simulate --list)
 frdc data example --list                                                             # frdc-op-smoke
 frdc data example --dataset denmark --save ws.jld2#denmark                           # frdc-op-smoke
 
@@ -92,7 +92,7 @@ frdc io bf hulten --handle net.jld2                                             
 ## 9. Structural Macro, DSL, `--scout` & Policy Counterfactual (`structural`)
 
 ```bash
-# Discover 48 presets/blocks, load and solve first-order perturbation
+# Discover 48 presets/blocks (--overrides keys), load and solve first-order perturbation
 frdc structural preset --list                                                                          # frdc-op-smoke
 frdc structural preset --name smets_wouters_2007 --save sw.jld2                                        # frdc-op-smoke
 frdc structural solve --handle sw.jld2 --solver perturbation --order 1 --save sw_sol.jld2              # frdc-op-smoke
@@ -100,7 +100,7 @@ frdc structural solve --handle sw.jld2 --solver perturbation --order 1 --save sw
 # Inline Mode B zero-eval DSL model (Unicode parameters allowed)
 frdc structural build --code '@model begin @parameters begin β=0.99; ρ=0.9; σ=0.01 end; @variables begin y; a end; @shocks begin ε end; @equations begin y[t]=a[t]; a[t]=ρ*a[t-1]+σ*ε[t] end end' --save tiny.jld2  # frdc-op-smoke
 
-# Fast --scout pilot before full Bayesian SMC estimation with checkpointing (illustrative with local obs.csv/priors.json)
+# Fast --scout pilot + checkpointed SMC (illustrative local obs.csv/priors.json)
 frdc structural estimate --economy sw.jld2 --data obs.csv --observe "y,pinf,robs" \
   --priors priors.json --estimator smc --scout
 frdc structural estimate --economy sw.jld2 --data obs.csv --observe "y,pinf,robs" \
@@ -151,7 +151,7 @@ EOF
 
 ## 11. Homotopy Parameter Sweep (`sweep`) & Async Jobs (`job.*`)
 
-Use valid `woodford_2003` kwargs (`rho`, `r`, `precision`, `sigma`) and **always inspect `tables[1].columns.status` and `warnings[]`** because `sweep` exits `0` even when grid points fail:
+Use valid `woodford_2003` kwargs (`rho`, `r`, `precision`, `sigma`) and **always inspect 0-based `tables[0].columns.status` and `warnings[]`** because `sweep` exits `0` even when grid points fail:
 
 ```bash
 frdc sweep --preset woodford_2003 \
@@ -167,6 +167,7 @@ frdc job wait <job_id> --emit-result
 ## 12. Headless Plotting (`plotting`) & Tri-Backend Reporting (`reporting`)
 
 ```bash
+# v2.2.0: data.{diagnose-missing,impute*,pool-mi}, structural.policy.{optimal,modesty,lucas-wedge,spanning}
 frdc plot --handle ws.jld2#irf --describe                                                              # frdc-op-smoke
 frdc plot --handle ws.jld2#irf --out irf.svg --theme dark                                              # frdc-op-smoke
 frdc --format latex report --handle ws.jld2#var2                                                       # frdc-op-smoke
@@ -182,4 +183,4 @@ frdc --format text report refs --key johansen --format bibtex                   
 | Full default | `["serve","--mcp","--mode","all","--pillars","all"]` | `18` (`7` control + `11` pillar routers) |
 | Direct leaf tools | `["serve","--mcp","--mode","flat","--ops","estimate.multivariate.var,irf,forecast.run"]` | `8` (`5` control + `3` leaf tools; cap `<= 64`) |
 
-Always configure `env` with `"FRDC_DATA_ROOT": "/abs/workspace"` and `"FRDC_MAX_OUTPUT_BYTES": "65536"`.
+Always set `"FRDC_DATA_ROOT"` and `"FRDC_MAX_OUTPUT_BYTES": "65536"`.

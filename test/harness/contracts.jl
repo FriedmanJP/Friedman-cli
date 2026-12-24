@@ -14,11 +14,13 @@ module TestContracts
 using Test
 using JSON3
 using Tables
+using TOML
 using MacroEconometricModels
 using Friedman
 
 export assert_envelope_v2,
        assert_report_parity,
+       assert_refs_catalog_parity,
        assert_tables_stream,
        assert_jld2_roundtrip,
        assert_plot_export,
@@ -340,6 +342,59 @@ function assert_plot_export(
         out[fmt] = art
     end
     return out
+end
+
+const _BIBTEX_KEY_RE = r"^@(?:article|book|incollection|techreport|misc)\{([^,\s]+)\s*,"im
+const _SEARCH_CATALOG_REFS_CACHE = Base.Lockable(Dict{String,Dict{String,Vector{String}}}())
+
+function _load_catalog_ref_keys(catalog_path::AbstractString)::Dict{String,Vector{String}}
+    p = normpath(abspath(String(catalog_path)))
+    return lock(_SEARCH_CATALOG_REFS_CACHE) do cache
+        cached = get(cache, p, nothing)
+        cached !== nothing && return cached
+        parsed = TOML.parsefile(p)
+        ops_tbl = get(parsed, "ops", Dict{String,Any}())
+        out = Dict{String,Vector{String}}()
+        for (op_id, entry) in pairs(ops_tbl)
+            rks = get(entry, "ref_keys", Any[])
+            out[String(op_id)] = String[String(k) for k in rks]
+        end
+        cache[p] = out
+        return out
+    end
+end
+
+"""
+    assert_refs_catalog_parity(op_id::AbstractString, obj; catalog_path=...)
+
+Parse BibTeX citation keys emitted by `MacroEconometricModels.refs(io, obj; format=:bibtex)`
+and assert exact set equality against `schema/search_catalog.toml`'s `[ops.<op_id>].ref_keys`.
+Returns `true` cleanly when `obj` has no `refs` method or produces empty BibTeX output
+(e.g., synthetic DGP containers without `source_refs`).
+"""
+function assert_refs_catalog_parity(
+    op_id::AbstractString,
+    @nospecialize(obj);
+    catalog_path::AbstractString = normpath(joinpath(@__DIR__, "..", "..", "schema", "search_catalog.toml")),
+)
+    hasmethod(_MEM.refs, Tuple{IO,typeof(obj)}) || return true
+    bib = try
+        sprint() do io
+            _MEM.refs(io, obj; format = :bibtex)
+        end
+    catch ex
+        ex isa ArgumentError && return true
+        rethrow()
+    end
+    isempty(strip(bib)) && return true
+    actual_keys = String[String(m.captures[1]) for m in eachmatch(_BIBTEX_KEY_RE, bib)]
+    isempty(actual_keys) && return true
+    catalog_refs = _load_catalog_ref_keys(catalog_path)
+    oid = String(op_id)
+    @test haskey(catalog_refs, oid)
+    expected_keys = get(catalog_refs, oid, String[])
+    @test Set(actual_keys) == Set(expected_keys)
+    return actual_keys
 end
 
 end # module TestContracts

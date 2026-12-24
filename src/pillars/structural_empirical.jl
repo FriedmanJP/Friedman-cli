@@ -415,6 +415,8 @@ function _handle_structural_estimate(params::Dict{Symbol,Any}, ctx::ExecutionCon
         nothing
     end
     econ_obj = load_handle(params[:economy]; ctx = ctx)
+    est_opts_pre = _se_json_dict(params[:estimator_opts], "estimator_opts")
+    _se_should_use_estimate_ri(econ_obj, params, est_opts_pre) && return _se_run_estimate_ri(econ_obj, params, est_opts_pre, ctx)
     mom_arg = _resolve_estimation_moments(params[:moments], ctx)
     mvcov_arg = _resolve_estimation_moments(params[:moments_vcov], ctx; matrix_only = true, field = "moments_vcov")
     prob = if econ_obj isa MEM.EstimationProblem
@@ -698,7 +700,7 @@ function register_structural_empirical_ops!()::Nothing
     _se_reg!("structural.estimate", _handle_structural_estimate,
         "Estimate a structural Economy via MLE, RWMH, HMC, NUTS, SMC, SMC2, DSGE-VAR, IRF-matching, SMM, or analytical GMM.",
         ParamSpec[
-            _se_p(:economy, :handle; required = true, desc = "Economy, EstimationProblem, or RationalInattentionProblem handle."),
+            _se_p(:economy, :handle; required = true, desc = "Economy (including @information Shannon RI economies), EstimationProblem, or RationalInattentionProblem handle."),
             _se_p(:data, :handle; desc = "Observed time-series data (.csv, .tsv, .json, .jld2, :example, or \$node)."),
             _se_p(:cols, :array_string; desc = "Optional ordered subset of data columns."),
             _se_p(:observe, :handle_or_json; desc = "ObservationModel handle, JSON spec, .jl file, or comma-separated variable names."),
