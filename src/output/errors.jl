@@ -284,7 +284,7 @@ function map_exception(ex; op::Union{Nothing,AbstractString} = nothing)::FrdcErr
                 exit_code = 6,
                 retryable = false,
                 got = dep,
-                fix_hint = "Install and load optional extension $(dep) in the active environment, or select a core solver/format.",
+                fix_hint = "Optional solver/format backend '$(dep)' is not bundled in this frdc build; select a built-in core solver or supported file format (CSV, JLD2).",
                 schema_ref = sref,
             )
         end

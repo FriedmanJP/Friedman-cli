@@ -5,7 +5,18 @@
 # Licensed under GPL-3.0-only. See LICENSE for details.
 
 function _handle_info(params::Dict{Symbol,Any}, ctx::ExecutionContext)
-    return inspect_handle(params[:handle]; ctx = ctx)
+    info = inspect_handle(params[:handle]; ctx = ctx)
+    t_str = string(get(info, "type", ""))
+    if (!get(info, "bundle", false) || haskey(info, "key")) && occursin("CrossSectionData", t_str)
+        obj = try load_handle(params[:handle]; ctx = ctx) catch; nothing end
+        if obj isa MEM.CrossSectionData
+            info["has_obs_labels"] = !isempty(obj.obs_labels)
+            info["obs_labels_count"] = length(obj.obs_labels)
+            info["has_weights"] = obj.weights !== nothing
+            info["weights_count"] = obj.weights === nothing ? 0 : length(obj.weights)
+        end
+    end
+    return info
 end
 
 function _handle_keys(params::Dict{Symbol,Any}, ctx::ExecutionContext)
@@ -623,7 +634,7 @@ function register_core_ops!()::Nothing
                 type = :bool,
                 required = false,
                 default = true,
-                description = "Enable MCP JSON-RPC 2.0 protocol mode.",
+                description = "Enable MCP JSON-RPC 2.0 stdio server (pass --no-mcp for dry-run tool-count inspection without starting server).",
             ),
             ParamSpec(
                 :mode;

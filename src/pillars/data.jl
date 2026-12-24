@@ -5,18 +5,28 @@
 # Licensed under GPL-3.0-only. See LICENSE for details.
 
 const _EXAMPLE_CATALOG = (
+    (name = "bea_io", kind = "io", description = "US BEA 15-sector IO accounts (default 2022; supports --year 2017 or 2022) with BLS employment & EPA CO2."),
+    (name = "bea_io_2017", kind = "io", description = "US BEA 15-sector IO accounts for 2017 with BLS employment & EPA CO2 satellites."),
+    (name = "bea_io_2022", kind = "io", description = "US BEA 15-sector IO accounts for 2022 with BLS employment & EPA CO2 satellites."),
     (name = "ddcg", kind = "panel", description = "Acemoglu et al. (2019) Democracy-GDP panel (184 countries x 51 years)."),
     (name = "denmark", kind = "timeseries", description = "Johansen & Juselius (1990) Danish money demand (55 obs x 5 vars)."),
+    (name = "frb_daily", kind = "timeseries", description = "Federal Reserve Board H.10 FX & H.15 Treasury yields (1,743 daily obs, 2019-2025)."),
     (name = "fred_md", kind = "timeseries", description = "FRED-MD monthly macroeconomic database (114 vars x 804 months)."),
     (name = "fred_qd", kind = "timeseries", description = "FRED-QD quarterly macroeconomic database (226 vars x 268 quarters)."),
     (name = "gnp_hamilton", kind = "timeseries", description = "Hamilton (1989) US real GNP growth (135 quarterly obs)."),
     (name = "grunfeld", kind = "panel", description = "Grunfeld (1958) investment panel (10 firms x 20 years)."),
+    (name = "head_start_rd", kind = "cross-section", description = "Ludwig & Miller (2007) Head Start RDD benchmark (639 counties x 10 vars)."),
     (name = "mp_shocks", kind = "timeseries", description = "McKay & Wolf (2023) US monetary panel with policy shocks (240 obs x 8 vars)."),
     (name = "mpdta", kind = "panel", description = "Callaway & Sant'Anna (2021) minimum-wage panel (500 counties x 5 years)."),
     (name = "mroz", kind = "cross-section", description = "Mroz (1987) female labor-supply cross-section (753 obs x 22 vars)."),
     (name = "nile", kind = "timeseries", description = "Annual flow of the river Nile at Aswan, 1871-1970 (100 obs)."),
+    (name = "nls_wages", kind = "panel", description = "BLS NLS Young Women wage panel (320 women x 6 waves, 10 vars, 1980-1988)."),
     (name = "pwt", kind = "panel", description = "Penn World Table 10.01 OECD panel (38 countries x 74 years, 42 vars)."),
     (name = "stackloss", kind = "cross-section", description = "Brownlee (1965) stack-loss plant data (21 obs x 4 vars)."),
+    (name = "us_counties", kind = "cross-section", description = "2022 US county CBP/BEA/BLS spatial cross-section (238 counties x 9 vars)."),
+    (name = "us_nsa", kind = "timeseries", description = "US Census NSA monthly retail & housing (408 obs; supports --frequency quarterly)."),
+    (name = "us_nsa_q", kind = "timeseries", description = "US BEA NIPA Table 8.1.6 NSA quarterly real GDP (96 obs, 2002Q1-2025Q4)."),
+    (name = "wiod_mrio", kind = "io", description = "WIOD 2013 global 5-region x 6-sector MRIO (2009, CC-BY-4.0) with CO2 & employment."),
     (name = "wiot", kind = "io", description = "Miller & Blair (2009) two-sector IO table with employment & CO2 satellites."),
 )
 
@@ -183,9 +193,9 @@ function _handle_data_example(params::Dict{Symbol,Any}, ctx::ExecutionContext)
         expected = join(_EXAMPLE_CHOICES, ", "),
         got = "missing",
         fix_hint = "Example: frdc data example --dataset fred_md (or pass --list).",
-        schema_ref = "frdc schema --op data.example",
+        schema_ref = "frdc://schema/data.example",
     ))
-    return MEM.load_example(Symbol(strip(ds)))
+    return MEM.load_example(Symbol(strip(ds)); year = params[:year], frequency = params[:frequency])
 end
 
 function _handle_data_load(params::Dict{Symbol,Any}, ctx::ExecutionContext)
@@ -244,9 +254,9 @@ function _handle_data_transform(params::Dict{Symbol,Any}, ctx::ExecutionContext)
         end
         return MEM.inverse_tcode(d, tc_vec; x_prev = xp_dict)
     end
-    (tc === nothing || isempty(tc)) && return MEM.apply_tcode(d)
-    length(tc) == 1 && return MEM.apply_tcode(d, tc[1])
-    return MEM.apply_tcode(d, tc)
+    (tc === nothing || isempty(tc)) && return MEM.apply_tcode(d; strict = params[:strict])
+    length(tc) == 1 && return MEM.apply_tcode(d, tc[1]; strict = params[:strict])
+    return MEM.apply_tcode(d, tc; strict = params[:strict])
 end
 
 function _handle_data_diagnose(params::Dict{Symbol,Any}, ctx::ExecutionContext)
@@ -256,7 +266,7 @@ end
 function _handle_data_fix(params::Dict{Symbol,Any}, ctx::ExecutionContext)
     d = _data_load_macro(params[:handle], ctx; kind = params[:kind])
     (d isa MEM.TimeSeriesData || d isa MEM.PanelData || d isa MEM.CrossSectionData) || _data_wrong_kind("data.fix", "TimeSeriesData, PanelData, or CrossSectionData", d)
-    return MEM.fix(d; method = params[:method])
+    return MEM.fix(d; method = params[:method], drop_constant = params[:drop_constant], preserve_binary = params[:preserve_binary])
 end
 
 function _handle_data_dropna(params::Dict{Symbol,Any}, ctx::ExecutionContext)
@@ -265,10 +275,58 @@ function _handle_data_dropna(params::Dict{Symbol,Any}, ctx::ExecutionContext)
     return MEM.dropna(d; vars = params[:vars])
 end
 
+function _data_parse_balance_window(raw)
+    raw === nothing && return nothing
+    raw isa Bool && throw(FrdcError("usage/invalid-type", "Parameter '--window' cannot be Bool.";
+        exit_code = 2, retryable = true, field = "window",
+        expected = "int, int array, 'start:end', or {start,end} object", got = string(raw)))
+    if raw isa Integer
+        return Int[Int(raw)]
+    elseif raw isa AbstractVector
+        isempty(raw) && return nothing
+        if all(x -> x isa Integer && !(x isa Bool), raw)
+            return Int[Int(x) for x in raw]
+        elseif length(raw) == 2 && all(x -> x isa AbstractString, raw)
+            return String(raw[1]) => String(raw[2])
+        end
+    elseif raw isa AbstractDict
+        lo, hi = get(raw, "start", nothing), get(raw, "end", nothing)
+        if lo isa Integer && !(lo isa Bool) && hi isa Integer && !(hi isa Bool)
+            return Int(lo) => Int(hi)
+        elseif lo isa AbstractString && hi isa AbstractString
+            return String(lo) => String(hi)
+        end
+    elseif raw isa AbstractString
+        parts = split(strip(String(raw)), ':'; limit = 2)
+        if length(parts) == 2
+            a, b = strip(parts[1]), strip(parts[2])
+            ai, bi = tryparse(Int, a), tryparse(Int, b)
+            return (ai !== nothing && bi !== nothing) ? (ai => bi) : (String(a) => String(b))
+        end
+    end
+    throw(FrdcError("usage/invalid-type", "Invalid '--window' specification $(repr(raw)).";
+        exit_code = 2, retryable = true, field = "window",
+        expected = "int, int array, 'start:end', or {start,end} object", got = string(raw)))
+end
+
 function _handle_data_balance(params::Dict{Symbol,Any}, ctx::ExecutionContext)
     d = _data_load_macro(params[:handle], ctx; kind = params[:kind])
-    d isa MEM.PanelData && return MEM.balance_panel(d; method = params[:method], r = params[:factors], p = params[:lags])
-    d isa MEM.TimeSeriesData && return MEM.balance_series(d; method = params[:method], r = params[:factors], p = params[:lags])
+    if d isa MEM.PanelData
+        return MEM.balance_panel(
+            d; method = params[:method], scope = params[:scope],
+            window = _data_parse_balance_window(params[:window]),
+            min_periods = params[:min_periods], r = params[:factors], p = params[:lags],
+            preserve_binary = params[:preserve_binary], tol = params[:tol], max_iter = params[:max_iter],
+        )
+    elseif d isa MEM.TimeSeriesData
+        params[:method] === :dfm || throw(FrdcError(
+            "usage/invalid-choice",
+            "TimeSeriesData balancing supports only method='dfm', got '$(params[:method])'.";
+            exit_code = 2, retryable = true, field = "method",
+            expected = "dfm", got = string(params[:method]),
+        ))
+        return MEM.balance_series(d; method = params[:method], r = params[:factors], p = params[:lags], preserve_binary = params[:preserve_binary])
+    end
     _data_wrong_kind("data.balance", "PanelData or TimeSeriesData", d)
 end
 
@@ -290,7 +348,7 @@ function _handle_data_keeprows(params::Dict{Symbol,Any}, ctx::ExecutionContext)
         (1 <= lo <= hi <= n_total) || throw(FrdcError("usage/invalid-choice", "Row range $(lo):$(hi) out of bounds for $(n_total) rows."; exit_code = 2, retryable = true, field = "start_row"))
         collect(lo:hi)
     else
-        throw(FrdcError("usage/missing-required", "Specify --rows or --start-row/--end-row for data.keeprows."; exit_code = 2, retryable = true, field = "rows", schema_ref = "frdc schema --op data.keeprows"))
+        throw(FrdcError("usage/missing-required", "Specify --rows or --start-row/--end-row for data.keeprows."; exit_code = 2, retryable = true, field = "rows", schema_ref = "frdc://schema/data.keeprows"))
     end
     return MEM.keeprows(d, idx)
 end
@@ -300,15 +358,15 @@ function _handle_data_panel_summary(params::Dict{Symbol,Any}, ctx::ExecutionCont
 end
 
 function _handle_data_panel_lag(params::Dict{Symbol,Any}, ctx::ExecutionContext)
-    return MEM.add_panel_lag(_data_load_panel_handle(params[:handle], ctx), _data_parse_var_selector(params[:var]), params[:order])
+    return MEM.add_panel_lag(_data_load_panel_handle(params[:handle], ctx), _data_parse_var_selector(params[:var]), params[:order]; step = params[:step])
 end
 
 function _handle_data_panel_lead(params::Dict{Symbol,Any}, ctx::ExecutionContext)
-    return MEM.add_panel_lead(_data_load_panel_handle(params[:handle], ctx), _data_parse_var_selector(params[:var]), params[:order])
+    return MEM.add_panel_lead(_data_load_panel_handle(params[:handle], ctx), _data_parse_var_selector(params[:var]), params[:order]; step = params[:step])
 end
 
 function _handle_data_panel_diff(params::Dict{Symbol,Any}, ctx::ExecutionContext)
-    return MEM.add_panel_diff(_data_load_panel_handle(params[:handle], ctx), _data_parse_var_selector(params[:var]))
+    return MEM.add_panel_diff(_data_load_panel_handle(params[:handle], ctx), _data_parse_var_selector(params[:var]), params[:order]; step = params[:step])
 end
 
 function _handle_data_export(params::Dict{Symbol,Any}, ctx::ExecutionContext)
@@ -381,16 +439,18 @@ function register_data_ops!()::Nothing
         "data.example",
         _handle_data_example;
         pillar = :data,
-        summary = "Load one of the 13 bundled MacroEconometricModels example datasets or list all available datasets.",
+        summary = "Load one of the 23 bundled MacroEconometricModels example datasets (20 files) or list all available datasets.",
         params = [
             ParamSpec(:dataset; type = :string, default = nothing, choices = _EXAMPLE_CHOICES, description = "Bundled dataset identifier (required unless --list is set)."),
-            ParamSpec(:list; type = :bool, default = false, description = "List all 13 bundled example datasets with container kind and description."),
+            ParamSpec(:list; type = :bool, default = false, description = "List all 23 bundled example datasets with container kind and description."),
+            ParamSpec(:year; type = :int, default = nothing, upstream_kwarg = :year, description = "Reference year for multi-year IO datasets (e.g. 2017 or 2022 for bea_io)."),
+            ParamSpec(:frequency; type = :string, default = nothing, choices = ["daily", "monthly", "quarterly", "yearly"], upstream_kwarg = :frequency, description = "Sampling frequency for multi-frequency datasets (e.g. monthly or quarterly for us_nsa)."),
         ],
         upstream_fn = :load_example,
-        upstream_kwargs = Symbol[],
+        upstream_kwargs = [:year, :frequency],
         produces_handle = true,
         supports_plot = true,
-        tags = ["data", "example", "dataset", "fred", "pwt", "wiot"],
+        tags = ["data", "example", "dataset", "fred", "pwt", "wiot", "bea", "wiod"],
     ))
 
     register_op!(OpSpec(
@@ -402,7 +462,7 @@ function register_data_ops!()::Nothing
             ParamSpec(:path; type = :path, required = true, description = "Source path (.csv, .tsv, .json, .jld2), :example, or \$node."),
             ParamSpec(:kind; type = :string, default = "timeseries", choices = ["timeseries", "panel", "cross-section", "io"], description = "Target MacroEconometricModels data container kind."),
             ParamSpec(:cols; type = :array_string, default = nothing, description = "Optional subset of numeric variable columns."),
-            ParamSpec(:frequency; type = :symbol, default = :quarterly, choices = ["daily", "monthly", "quarterly", "yearly", "mixed", "other"], description = "Observation frequency for time-series or panel data."),
+            ParamSpec(:frequency; type = :symbol, default = :quarterly, choices = ["daily", "weekly", "monthly", "quarterly", "semiannual", "yearly", "mixed", "other"], description = "Observation frequency for time-series or panel data."),
             ParamSpec(:date_col; type = :string, default = nothing, description = "Optional date column name for time-series files."),
             ParamSpec(:id_col; type = :string, default = nothing, description = "Entity/group identifier column name for panel files."),
             ParamSpec(:time_col; type = :string, default = nothing, description = "Time identifier column name for panel files."),
@@ -441,10 +501,11 @@ function register_data_ops!()::Nothing
             ParamSpec(:tcode; type = :array_int, default = nothing, description = "Single FRED code (1..7) or per-variable code list; omit to use stored tcodes."),
             ParamSpec(:inverse; type = :bool, default = false, description = "Invert FRED transformation codes via inverse_tcode."),
             ParamSpec(:x_prev; type = :json, default = nothing, description = "Initial level rows for inverse difference codes (2D array for TS, group map for panel)."),
+            ParamSpec(:strict; type = :bool, default = false, upstream_kwarg = :strict, description = "Throw DataValidationError on domain violations instead of falling back to tcode 2."),
             ParamSpec(:kind; type = :string, default = "timeseries", choices = ["timeseries", "panel"], description = "Container kind when loading a raw tabular file."),
         ],
         upstream_fn = :apply_tcode,
-        upstream_kwargs = Symbol[],
+        upstream_kwargs = [:strict],
         accepts_handle = true,
         produces_handle = true,
         supports_plot = true,
@@ -475,10 +536,12 @@ function register_data_ops!()::Nothing
         params = [
             ParamSpec(:handle; type = :handle, required = true, description = "Data handle or tabular file path."),
             ParamSpec(:method; type = :symbol, default = :listwise, choices = ["listwise", "interpolate", "mean"], description = "Missing-value remediation strategy.", upstream_kwarg = :method),
+            ParamSpec(:drop_constant; type = :bool, default = true, upstream_kwarg = :drop_constant, description = "Drop constant columns after remediation."),
+            ParamSpec(:preserve_binary; type = :bool, default = true, upstream_kwarg = :preserve_binary, description = "Preserve binary {0, 1} column values during imputation."),
             ParamSpec(:kind; type = :string, default = "timeseries", choices = kind_3, description = "Container kind when loading a raw tabular file."),
         ],
         upstream_fn = :fix,
-        upstream_kwargs = [:method],
+        upstream_kwargs = [:method, :drop_constant, :preserve_binary],
         accepts_handle = true,
         produces_handle = true,
         supports_plot = true,
@@ -507,16 +570,22 @@ function register_data_ops!()::Nothing
         "data.balance",
         _handle_data_balance;
         pillar = :data,
-        summary = "Impute missing values in a PanelData or TimeSeriesData container using DFM Kalman smoothing.",
+        summary = "Balance a PanelData or TimeSeriesData container via DFM Kalman smoothing or panel alignment methods.",
         params = [
             ParamSpec(:handle; type = :handle, required = true, description = "PanelData or TimeSeriesData handle."),
-            ParamSpec(:method; type = :symbol, default = :dfm, choices = ["dfm"], description = "Balancing imputation method.", upstream_kwarg = :method),
+            ParamSpec(:method; type = :symbol, default = :dfm, choices = ["dfm", "intersect", "inner", "complete_groups", "pad_nan"], description = "Balancing strategy (TimeSeriesData supports 'dfm' only).", upstream_kwarg = :method),
+            ParamSpec(:scope; type = :symbol, default = :global, choices = ["global", "within_entity"], description = "DFM imputation scope for PanelData.", upstream_kwarg = :scope),
+            ParamSpec(:window; type = :json, default = nothing, description = "Optional PanelData period window (int vector, 'start:end', or {start,end} pair).", upstream_kwarg = :window),
+            ParamSpec(:min_periods; type = :int, default = 1, min_val = 1.0, description = "Minimum overlapping periods per entity for PanelData.", upstream_kwarg = :min_periods),
             ParamSpec(:factors; type = :int, default = 3, description = "Number of latent dynamic factors r.", upstream_kwarg = :r),
             ParamSpec(:lags; type = :int, default = 2, description = "VAR lag order p for factor dynamics.", upstream_kwarg = :p),
+            ParamSpec(:preserve_binary; type = :bool, default = true, description = "Keep imputed binary {0, 1} cells strictly in {0, 1}.", upstream_kwarg = :preserve_binary),
+            ParamSpec(:tol; type = :float, default = 1e-12, description = "Convergence tolerance for global PanelData DFM EM balancing.", upstream_kwarg = :tol),
+            ParamSpec(:max_iter; type = :int, default = 500, description = "Maximum EM iterations for global PanelData DFM balancing.", upstream_kwarg = :max_iter),
             ParamSpec(:kind; type = :string, default = "panel", choices = ["panel", "timeseries"], description = "Container kind when loading a raw tabular file."),
         ],
         upstream_fn = :balance_panel,
-        upstream_kwargs = [:method, :r, :p],
+        upstream_kwargs = [:method, :scope, :window, :min_periods, :r, :p, :preserve_binary, :tol, :max_iter],
         accepts_handle = true,
         produces_handle = true,
         supports_plot = true,
@@ -565,9 +634,10 @@ function register_data_ops!()::Nothing
             ParamSpec(:handle; type = :handle, required = true, description = "PanelData handle or panel file path."),
             ParamSpec(:var; type = :string, required = true, description = "Variable name or 1-based column index to lag."),
             ParamSpec(:order; type = :int, default = 1, description = "Non-negative lag order k."),
+            ParamSpec(:step; type = :symbol, default = :unit, choices = ["unit", "auto"], upstream_kwarg = :step, description = "Cadence mode ('unit' matches exact time_id - k; 'auto' is cadence- and gap-aware)."),
         ],
         upstream_fn = :add_panel_lag,
-        upstream_kwargs = Symbol[],
+        upstream_kwargs = [:step],
         accepts_handle = true,
         produces_handle = true,
         supports_plot = true,
@@ -583,9 +653,10 @@ function register_data_ops!()::Nothing
             ParamSpec(:handle; type = :handle, required = true, description = "PanelData handle or panel file path."),
             ParamSpec(:var; type = :string, required = true, description = "Variable name or 1-based column index to lead."),
             ParamSpec(:order; type = :int, default = 1, description = "Non-negative lead order k."),
+            ParamSpec(:step; type = :symbol, default = :unit, choices = ["unit", "auto"], upstream_kwarg = :step, description = "Cadence mode ('unit' matches exact time_id + k; 'auto' is cadence- and gap-aware)."),
         ],
         upstream_fn = :add_panel_lead,
-        upstream_kwargs = Symbol[],
+        upstream_kwargs = [:step],
         accepts_handle = true,
         produces_handle = true,
         supports_plot = true,
@@ -596,13 +667,15 @@ function register_data_ops!()::Nothing
         "data.panel.diff",
         _handle_data_panel_diff;
         pillar = :data,
-        summary = "Append a within-entity first-differenced variable column to a PanelData container.",
+        summary = "Append a within-entity k-period differenced variable column to a PanelData container.",
         params = [
             ParamSpec(:handle; type = :handle, required = true, description = "PanelData handle or panel file path."),
             ParamSpec(:var; type = :string, required = true, description = "Variable name or 1-based column index to difference."),
+            ParamSpec(:order; type = :int, default = 1, min_val = 1.0, description = "Positive lag span k for differencing."),
+            ParamSpec(:step; type = :symbol, default = :unit, choices = ["unit", "auto"], upstream_kwarg = :step, description = "Cadence mode ('unit' matches exact time_id - k; 'auto' is cadence- and gap-aware)."),
         ],
         upstream_fn = :add_panel_diff,
-        upstream_kwargs = Symbol[],
+        upstream_kwargs = [:step],
         accepts_handle = true,
         produces_handle = true,
         supports_plot = true,

@@ -25,7 +25,73 @@ end
 function _batch_opt_string(job::AbstractDict, key::String, fallback::Union{Nothing,String})::Union{Nothing,String}
     v = get(job, key, nothing)
     v === nothing && return fallback
-    return String(v)
+    v isa AbstractString && return String(v)
+    v isa Symbol && return string(v)
+    throw(FrdcError(
+        "usage/invalid-type",
+        "Invalid string value for batch.$(key).";
+        exit_code = 2,
+        retryable = true,
+        field = "batch.$(key)",
+        expected = "string",
+        got = human_json_type(v),
+    ))
+end
+
+function _batch_opt_index_or_name(job::AbstractDict, key::String, fallback::Union{Nothing,String})::Union{Nothing,String}
+    v = get(job, key, nothing)
+    v === nothing && return fallback
+    v isa AbstractString && return String(v)
+    v isa Symbol && return string(v)
+    (v isa Integer && !(v isa Bool)) && return string(v)
+    throw(FrdcError(
+        "usage/invalid-type",
+        "Invalid selector value for batch.$(key).";
+        exit_code = 2,
+        retryable = true,
+        field = "batch.$(key)",
+        expected = "string or integer",
+        got = human_json_type(v),
+    ))
+end
+
+function _batch_opt_float(job::AbstractDict, key::String, fallback::Union{Nothing,Float64})::Union{Nothing,Float64}
+    v = get(job, key, nothing)
+    v === nothing && return fallback
+    if v isa Bool
+        throw(FrdcError(
+            "usage/invalid-type",
+            "Invalid number '$(v)' for batch.$(key).";
+            exit_code = 2,
+            retryable = true,
+            field = "batch.$(key)",
+            expected = "number",
+            got = "boolean",
+        ))
+    elseif v isa Real
+        return Float64(v)
+    elseif v isa AbstractString
+        parsed = tryparse(Float64, strip(String(v)))
+        parsed === nothing && throw(FrdcError(
+            "usage/invalid-type",
+            "Invalid number '$(v)' for batch.$(key).";
+            exit_code = 2,
+            retryable = true,
+            field = "batch.$(key)",
+            expected = "number",
+            got = String(v),
+        ))
+        return parsed
+    end
+    throw(FrdcError(
+        "usage/invalid-type",
+        "Invalid number for batch.$(key).";
+        exit_code = 2,
+        retryable = true,
+        field = "batch.$(key)",
+        expected = "number",
+        got = human_json_type(v),
+    ))
 end
 
 function _batch_opt_int(job::AbstractDict, key::String, fallback::Union{Nothing,Int})::Union{Nothing,Int}
@@ -109,8 +175,8 @@ function _handle_plot(params::Dict{Symbol,Any}, ctx::ExecutionContext)
                 retryable = true,
                 field = "batch",
                 expected = "JSON array of objects with 'out' path",
-                got = string(typeof(batch_jobs)),
-                fix_hint = "Example: --batch '[{\"out\":\"a.svg\",\"view\":\"irf\"}]'.",
+                got = human_json_type(batch_jobs),
+                fix_hint = "Example: --batch '[{\"out\":\"a.svg\"},{\"out\":\"b.png\",\"title\":\"Alt\"}]'.",
             ))
         end
         artifacts = ArtifactPayload[]
@@ -123,7 +189,7 @@ function _handle_plot(params::Dict{Symbol,Any}, ctx::ExecutionContext)
                     retryable = true,
                     field = "batch[$(i)]",
                     expected = "JSON object",
-                    got = string(typeof(raw_job)),
+                    got = human_json_type(raw_job),
                 ))
             end
             job_out = get(raw_job, "out", nothing)
@@ -134,20 +200,33 @@ function _handle_plot(params::Dict{Symbol,Any}, ctx::ExecutionContext)
                     exit_code = 2,
                     retryable = true,
                     field = "batch[$(i)].out",
-                    expected = "output file path (.svg, .png, .pdf, or .html)",
+                    expected = "output file path (.svg, .png, .pdf, .html, or .htm)",
                     got = string(job_out),
                 ))
             end
+            bx = _batch_opt_index_or_name(raw_job, "x_var", nothing)
+            bx === nothing && (bx = _batch_opt_index_or_name(raw_job, "x", params[:x_var]))
+            by = _batch_opt_index_or_name(raw_job, "y_var", nothing)
+            by === nothing && (by = _batch_opt_index_or_name(raw_job, "y", params[:y_var]))
             art = export_plot(
                 obj,
                 String(job_out);
                 ctx = ctx,
                 theme = _batch_opt_symbol(raw_job, "theme", params[:theme]),
-                var = _batch_opt_string(raw_job, "var", params[:var]),
-                shock = _batch_opt_string(raw_job, "shock", params[:shock]),
+                var = _batch_opt_index_or_name(raw_job, "var", params[:var]),
+                shock = _batch_opt_index_or_name(raw_job, "shock", params[:shock]),
+                x = bx,
+                y = by,
                 vars = _batch_opt_strvec(raw_job, "vars", params[:vars]),
                 var_labels = _batch_opt_strvec(raw_job, "var_labels", params[:var_labels]),
                 view = _batch_opt_string(raw_job, "view", params[:view]),
+                kind = _batch_opt_string(raw_job, "kind", params[:kind]),
+                group = _batch_opt_index_or_name(raw_job, "group", params[:group]),
+                dates = _batch_opt_strvec(raw_job, "dates", params[:dates]),
+                max_rows = _batch_opt_int(raw_job, "max_rows", params[:max_rows]),
+                max_vars = _batch_opt_int(raw_job, "max_vars", params[:max_vars]),
+                ncols = _batch_opt_int(raw_job, "ncols", params[:ncols]),
+                conf_level = _batch_opt_float(raw_job, "conf_level", params[:conf_level]),
                 width = _batch_opt_int(raw_job, "width", params[:width]),
                 height = _batch_opt_int(raw_job, "height", params[:height]),
                 dpi = _batch_opt_int(raw_job, "dpi", params[:dpi]),
@@ -172,10 +251,10 @@ function _handle_plot(params::Dict{Symbol,Any}, ctx::ExecutionContext)
             exit_code = 2,
             retryable = true,
             field = "out",
-            expected = "output path (.svg, .png, .pdf, or .html)",
+            expected = "output path (.svg, .png, .pdf, .html, or .htm)",
             got = "missing",
-            fix_hint = "Pass --out figure.svg (or .png, .pdf, .html), or pass --describe to inspect plot capabilities.",
-            schema_ref = "frdc schema --op plot",
+            fix_hint = "Pass --out figure.svg (or .png, .pdf, .html, .htm), or pass --describe to inspect plot capabilities.",
+            schema_ref = schema_uri("plot"),
         ))
     end
 
@@ -186,9 +265,18 @@ function _handle_plot(params::Dict{Symbol,Any}, ctx::ExecutionContext)
         theme = params[:theme],
         var = params[:var],
         shock = params[:shock],
+        x = params[:x_var],
+        y = params[:y_var],
         vars = params[:vars],
         var_labels = params[:var_labels],
         view = params[:view],
+        kind = params[:kind],
+        group = params[:group],
+        dates = params[:dates],
+        max_rows = params[:max_rows],
+        max_vars = params[:max_vars],
+        ncols = params[:ncols],
+        conf_level = params[:conf_level],
         width = params[:width],
         height = params[:height],
         dpi = params[:dpi],
@@ -255,6 +343,22 @@ function register_plotting_ops!()::Nothing
                 upstream_kwarg = :shock,
             ),
             ParamSpec(
+                :x_var;
+                type = :string,
+                required = false,
+                default = nothing,
+                description = "Horizontal-axis variable selector (name or 1-based index, e.g. for binscatter).",
+                upstream_kwarg = :x,
+            ),
+            ParamSpec(
+                :y_var;
+                type = :string,
+                required = false,
+                default = nothing,
+                description = "Vertical-axis variable selector (name or 1-based index, e.g. for binscatter).",
+                upstream_kwarg = :y,
+            ),
+            ParamSpec(
                 :vars;
                 type = :array_string,
                 required = false,
@@ -277,6 +381,65 @@ function register_plotting_ops!()::Nothing
                 default = nothing,
                 description = "Named plot view selector.",
                 upstream_kwarg = :view,
+            ),
+            ParamSpec(
+                :kind;
+                type = :string,
+                required = false,
+                default = nothing,
+                description = "Plot subtype selector for multi-kind results.",
+                upstream_kwarg = :kind,
+            ),
+            ParamSpec(
+                :group;
+                type = :string,
+                required = false,
+                default = nothing,
+                description = "Panel entity selector (group name or 1-based group_id).",
+                upstream_kwarg = :group,
+            ),
+            ParamSpec(
+                :dates;
+                type = :array_string,
+                required = false,
+                default = nothing,
+                description = "Comma-separated or JSON array of calendar date labels for the x-axis.",
+                upstream_kwarg = :dates,
+            ),
+            ParamSpec(
+                :max_rows;
+                type = :int,
+                required = false,
+                default = nothing,
+                min_val = 1,
+                description = "Maximum observation rows or bins displayed before downsampling.",
+                upstream_kwarg = :max_rows,
+            ),
+            ParamSpec(
+                :max_vars;
+                type = :int,
+                required = false,
+                default = nothing,
+                min_val = 1,
+                description = "Maximum variable panels displayed.",
+                upstream_kwarg = :max_vars,
+            ),
+            ParamSpec(
+                :ncols;
+                type = :int,
+                required = false,
+                default = nothing,
+                min_val = 0,
+                description = "Number of panel grid columns (0 for automatic layout).",
+                upstream_kwarg = :ncols,
+            ),
+            ParamSpec(
+                :conf_level;
+                type = :float,
+                required = false,
+                default = nothing,
+                description = "Confidence or credible interval level in (0, 1).",
+                upstream_kwarg = :conf_level,
             ),
             ParamSpec(
                 :width;
@@ -312,18 +475,18 @@ function register_plotting_ops!()::Nothing
                 type = :bool,
                 required = false,
                 default = false,
-                description = "Describe plottability, supported kwargs, and available views without rendering.",
+                description = "Describe plottability, CLI-exposed kwargs/flags, and available views without rendering.",
             ),
             ParamSpec(
                 :batch;
                 type = :json,
                 required = false,
                 default = nothing,
-                description = "JSON array of plot specifications ({out, view, var, shock, vars, var_labels, title, theme, width, height, dpi}).",
+                description = "JSON array of plot specifications ({out, view, kind, group, dates, max_rows, max_vars, ncols, conf_level, var, shock, x_var, y_var, vars, var_labels, title, theme, width, height, dpi}).",
             ),
         ],
         upstream_fn = :plot_result,
-        upstream_kwargs = [:var, :shock, :vars, :var_labels, :view, :title],
+        upstream_kwargs = [:var, :shock, :x, :y, :vars, :var_labels, :view, :kind, :group, :dates, :max_rows, :max_vars, :ncols, :conf_level, :title],
         accepts_handle = true,
         supports_plot = true,
         tags = ["plot", "figure", "svg", "png", "pdf", "html", "headless", "plotting"],

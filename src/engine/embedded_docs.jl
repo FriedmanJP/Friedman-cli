@@ -7,14 +7,14 @@
 const MCP_BOOTSTRAP_INSTRUCTIONS::String = """
 Friedman-cli (frdc) over MacroEconometricModels.jl.
 DISCOVERY: frdc_discover (or frdc schema) -> search -> op schema. Read guides via frdc://docs/{quickref,footguns,recipes,skill} and schemas via frdc://schema/{op_id}.
-HANDLES: JLD2 v2: m.jld2 (no #key), ws.jld2#key (needs #key), \$step_id (DAG). Built-ins need ':' in --data/--handle (:denmark, :mpdta, :wiot); bare ONLY in data.example --dataset. Confine all paths (incl. --params @file) to FRDC_DATA_ROOT.
+HANDLES: JLD2 v2: m.jld2 (no #key), ws.jld2#key (needs #key), \$step_id (DAG). 23 built-ins need ':' in --data/--handle (:denmark, :mpdta, :wiot); bare ONLY in data.example --dataset. Confine paths (incl. --params @file) to FRDC_DATA_ROOT.
 TOP FOOTGUNS:
-1. Shadowing & IRF: put colliding globals BEFORE <op> or use --out-format/--slice-*/--caller-agent-id; VAR irf --horizons H indexes 0..H-1 (JSON & text). Regressions require --depvar; frequentist CIs default to 95%.
+1. Shadowing & IRF: put colliding globals BEFORE <op> or use --out-format/--slice-*/--caller-agent-id; VAR irf --horizons H is 0..H-1. Regressions need --depvar; reg/VAR/LP CIs default 95% (did/rdd 90%, spectral/bai-perron 68%).
 2. array_string rejects JSON ints: pass ["1"], never [1].
-3. Silent sweep exit 0: check tables[1].columns.status and warnings[].
-4. Bayesian: run structural.estimate --scout first (--economy prob.jld2; priors/observe accept handles/JSON); keep --parallel auto on <32 GiB.
-5. MCP 64 KiB spill: narrow via select/max_rows/slice_*, set max_output_bytes=0, or inspect spill .jld2 via handle.show.
-6. Never --save CompiledEconomy/LeontiefModel/GhoshModel/PlotOutput; pair --view with --select (handle.show --view parameters works on all presets/economies).
+3. Silent sweep exit 0: check tables[0].columns.status (0-based) and warnings[].
+4. Bayesian: run structural.estimate --scout first (--economy prob.jld2; priors/observe take handles/JSON); keep --parallel auto on <32 GiB.
+5. MCP 64 KiB spill: narrow select/max_rows/slice_*, max_output_bytes=0, or handle.show spill .jld2.
+6. Never --save CompiledEconomy/LeontiefModel/GhoshModel/PlotOutput; pair --view with --select (presets: handle.show --view parameters).
 SELF-HEAL: On retryable=true, apply /params/... RFC 6902 suggested_patch or read frdc://schema/{op_id} and retry (max 2x)."""
 
 const DOC_RESOURCE_SPECS = (
@@ -229,7 +229,10 @@ list_doc_resource_templates()::Vector{Dict{String,Any}} = Dict{String,Any}[
 ]
 
 """Resolve an MCP `resources/read` URI (`frdc://docs/*` or `frdc://schema/<op_id>`)."""
-function read_doc_resource(uri::AbstractString)::Union{Nothing,Dict{String,Any}}
+function read_doc_resource(
+    uri::AbstractString;
+    pillar_mask::UInt16 = PILLAR_ALL_MASK,
+)::Union{Nothing,Dict{String,Any}}
     u = String(uri)
     for (spec_uri, _, _, relpath) in DOC_RESOURCE_SPECS
         if u == spec_uri
@@ -240,8 +243,24 @@ function read_doc_resource(uri::AbstractString)::Union{Nothing,Dict{String,Any}}
     end
     if startswith(u, "frdc://schema/")
         op_id = String(u[15:end])
-        (isempty(op_id) || get_op(op_id) === nothing) && return nothing
-        schema_dict = try build_schema_response(Dict{Symbol,Any}(:op => op_id), ExecutionContext()) catch; return nothing end
+        spec = isempty(op_id) ? nothing : get_op(op_id)
+        spec === nothing && return nothing
+        if !pillar_enabled(spec.pillar, pillar_mask)
+            throw(FrdcError(
+                "usage/pillar-denied",
+                "Operation '$(spec.id)' belongs to disabled pillar '$(spec.pillar)'.";
+                exit_code = 2,
+                retryable = false,
+                field = "uri",
+                got = u,
+                fix_hint = "Enable pillar '$(spec.pillar)' when starting the MCP session (e.g. 'frdc serve --pillars all' or include '$(spec.pillar)').",
+            ))
+        end
+        schema_dict = try
+            build_schema_response(Dict{Symbol,Any}(:op => op_id), ExecutionContext(; pillar_mask = pillar_mask))
+        catch
+            return nothing
+        end
         return Dict{String,Any}("contents" => Dict{String,Any}[Dict{String,Any}("uri" => u, "mimeType" => "application/json", "text" => JSON3.write(schema_dict))])
     end
     return nothing

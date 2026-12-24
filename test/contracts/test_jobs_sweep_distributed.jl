@@ -345,8 +345,14 @@ end
             )
             @test !isempty(p_resume["tables"])
 
-            # Verify --budget-wall-ms 0 triggers env/budget-exceeded (exit_code == 6)
-            b_code, b_out = Friedman.dispatch(String["--budget-wall-ms", "0", "estimate", "multivariate", "var", "--data", ":denmark", "--lags", "2"])
+            # Verify --budget-wall-ms 0 fails positive-integer validation (usage/out-of-range, exit_code == 2)
+            b0_code, b0_out = Friedman.dispatch(String["--budget-wall-ms", "0", "estimate", "multivariate", "var", "--data", ":denmark", "--lags", "2"])
+            b0_env = assert_envelope_v2(b0_out)
+            @test b0_code == 2 && b0_env["status"] == "error" && b0_env["error"] !== nothing
+            @test String(b0_env["error"]["code"]) == "usage/out-of-range" && Int(b0_env["error"]["exit_code"]) == 2
+
+            # Verify --budget-ram-mb 1 triggers env/budget-exceeded (exit_code == 6) deterministically (RSS >> 1 MiB)
+            b_code, b_out = Friedman.dispatch(String["--budget-ram-mb", "1", "estimate", "multivariate", "var", "--data", ":denmark", "--lags", "2"])
             b_env = assert_envelope_v2(b_out)
             @test b_code == 6 && b_env["status"] == "error" && b_env["error"] !== nothing
             @test String(b_env["error"]["code"]) == "env/budget-exceeded" && Int(b_env["error"]["exit_code"]) == 6

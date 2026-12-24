@@ -1,4 +1,4 @@
-CORRESPONDING SOURCE OFFER — Friedman-cli (frdc) v2.0.2
+CORRESPONDING SOURCE OFFER — Friedman-cli (frdc) v2.1.0
 =======================================================
 
 License: GNU General Public License, version 3 (GPL-3.0-only)
@@ -8,15 +8,16 @@ License: GNU General Public License, version 3 (GPL-3.0-only)
 Complete Corresponding Source for Friedman-cli (frdc) — including the
 Julia source tree, JSON schemas (schema/), build and verification scripts
 (build_release.jl, tools/, packaging/), pure C99 thin wrapper
-(packaging/thin_wrapper/ with yyjson and miniz_tinfl), C embedding driver
-(packaging/c_driver/), Windows MSIX packaging scripts (packaging/msix/),
-exact resolved Manifest.toml, and third-party license SBOM — is publicly
-hosted at:
+(packaging/thin_wrapper/ with yyjson, miniz_tinfl, and Public-Domain
+SQLite 3.55.0 amalgamation), C embedding driver (packaging/c_driver/),
+Microsoft Store Windows x64 / ARM64 MSIX packaging scripts
+(packaging/msix/), exact resolved Manifest.toml, and third-party license
+SBOM — is publicly hosted at:
 
   - Friedman-cli:
       https://github.com/FriedmanJP/Friedman-cli
       https://github.com/FriedmanJP/Friedman-cli/releases
-  - MacroEconometricModels.jl v2.1.4 (GPL-3.0-only):
+  - MacroEconometricModels.jl v2.2.0 (GPL-3.0-only):
       https://github.com/FriedmanJP/MacroEconometricModels.jl
   - Julia runtime (1.13+):
       https://github.com/JuliaLang/julia
@@ -48,7 +49,8 @@ at least three (3) years from the date of distribution by contacting:
   Wookyung Chung <chung@friedman.jp>
   https://github.com/FriedmanJP/Friedman-cli/issues
 
-Standalone release bundles (Linux x86_64, Linux ARM64, and Windows x86_64
-/ MSIX) include a release-stamped copy of this offer with the exact release
-tag, git commit SHA, Julia version, resolved Manifest.toml, and complete
-package/artifact license SBOM.
+Standalone release bundles (Linux x86_64, Linux ARM64, and
+Microsoft Store Windows x64 / ARM64 .msix) include a
+release-stamped copy of this offer with the exact release tag, git commit
+SHA, Julia version, resolved Manifest.toml, and complete package/artifact
+license SBOM.

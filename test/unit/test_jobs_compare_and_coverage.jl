@@ -365,7 +365,10 @@ end
 
             ctx = Friedman.ExecutionContext(; request_id = "jcc-disp", cwd = dir, data_root = dir)
             ec_bw, out_bw = Friedman.dispatch(String["data", "example", "--dataset", "denmark", "--budget-wall-ms", "0"]; ctx = ctx)
-            @test ec_bw == 6 && JSON3.read(out_bw)["error"]["code"] == "env/budget-exceeded"
+            @test ec_bw == 2 && JSON3.read(out_bw)["error"]["code"] == "usage/out-of-range"
+
+            ec_jw, out_jw = Friedman.dispatch(String["job.wait", "job-1", "--any", "--all"]; ctx = ctx)
+            @test ec_jw == 2 && JSON3.read(out_jw)["error"]["code"] == "usage/conflicting-options"
 
             ec_br, out_br = Friedman.dispatch(String["data", "example", "--dataset", "denmark", "--budget-ram-mb", "1"]; ctx = ctx)
             @test ec_br == 6 && JSON3.read(out_br)["error"]["code"] == "env/budget-exceeded"

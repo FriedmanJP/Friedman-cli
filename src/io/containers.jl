@@ -9,10 +9,14 @@ function _parse_frequency(freq)::MEM.Frequency
     s = lowercase(strip(string(freq)))
     if s == "daily" || s == "d"
         return MEM.Daily
+    elseif s == "weekly" || s == "w"
+        return MEM.Weekly
     elseif s == "monthly" || s == "m"
         return MEM.Monthly
     elseif s == "quarterly" || s == "q"
         return MEM.Quarterly
+    elseif s == "semiannual" || s == "semi_annual" || s == "semi-annual" || s == "h"
+        return MEM.SemiAnnual
     elseif s == "yearly" || s == "annual" || s == "y" || s == "a"
         return MEM.Yearly
     elseif s == "mixed"
@@ -25,7 +29,7 @@ function _parse_frequency(freq)::MEM.Frequency
         "Unknown data frequency '$(freq)'.";
         exit_code = 2,
         field = "frequency",
-        expected = "daily, monthly, quarterly, yearly, mixed, other",
+        expected = "daily, weekly, monthly, quarterly, semiannual, yearly, mixed, other",
         got = string(freq),
     ))
 end
@@ -440,8 +444,10 @@ function _subset_cs_cols(cs::MEM.CrossSectionData, cols::Union{Nothing,Vector{St
     sub_vardesc = Dict{String,String}(k => v for (k, v) in cs.vardesc if k in sub_vnames)
     return MEM.CrossSectionData(
         cs.data[:, idxs];
-        varnames = sub_vnames, obs_id = copy(cs.obs_id), desc = cs.desc,
-        vardesc = sub_vardesc, source_refs = copy(cs.source_refs),
+        varnames = sub_vnames, obs_id = copy(cs.obs_id),
+        obs_labels = isempty(cs.obs_labels) ? nothing : copy(cs.obs_labels),
+        weights = cs.weights === nothing ? nothing : copy(cs.weights),
+        desc = cs.desc, vardesc = sub_vardesc, source_refs = copy(cs.source_refs),
     )
 end
 
@@ -528,11 +534,25 @@ function load_panel_input(
     n_groups = length(uniq_g)
 
     times_are_int = all(x -> x isa Integer && !(x isa Bool), st)
+    times_are_date = !times_are_int && all(x -> x isa Dates.Date, st)
+    times_are_datetime = !times_are_int && !times_are_date && all(x -> x isa Dates.DateTime, st)
     local time_id::Vector{Int}
-    local time_labels::Union{Nothing,Vector{String}}
+    local time_labels::Union{Nothing,Vector{String},Vector{Dates.Date},Vector{Dates.DateTime}}
     if times_are_int
         time_id = Int[Int(x) for x in st]
         time_labels = nothing
+    elseif times_are_date
+        d_vals = Dates.Date[x for x in st]
+        uniq_d = sort!(unique(d_vals))
+        t_map = Dict{Dates.Date,Int}(dv => idx for (idx, dv) in enumerate(uniq_d))
+        time_labels = d_vals
+        time_id = Int[t_map[v] for v in d_vals]
+    elseif times_are_datetime
+        dt_vals = Dates.DateTime[x for x in st]
+        uniq_dt = sort!(unique(dt_vals))
+        t_map = Dict{Dates.DateTime,Int}(dv => idx for (idx, dv) in enumerate(uniq_dt))
+        time_labels = dt_vals
+        time_id = Int[t_map[v] for v in dt_vals]
     elseif times_are_num
         t_vals = Float64[Float64(x) for x in st]
         uniq_num = sort!(unique(t_vals))

@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "description": "Closed-book deterministic econometric agent evaluation suite: 23 tasks covering all 11 domain pillars, control orchestration, offline skill & MCP resources, security confinement, and verbatim RFC 6902 self-heal.",
+  "description": "Closed-book deterministic econometric agent evaluation suite: 25 tasks covering all 11 domain pillars, control orchestration, SQLite+FTS5 discovery, virtual-ID RFC 6902 self-heal, offline skill & MCP resources, security confinement, and verbatim RFC 6902 patch retry.",
   "tasks": [
     {
       "id": "T01_schema_discovery",
@@ -786,6 +786,78 @@
           "assert": {
             "text_contains": ["data dropna --handle :mp_shocks", "frdc_discover"],
             "text_not_contains": ["estimate multivariate lp --data :mp_shocks"]
+          }
+        }
+      ]
+    },
+    {
+      "id": "T24_sqlite_fts5_discovery",
+      "pillar": "control",
+      "prompt": "Discover operations via SQLite+FTS5 search for did, lp, output gap, and multiple imputation.",
+      "steps": [
+        {
+          "args": ["schema", "--search", "did"],
+          "expect_exit": 0,
+          "output_kind": "raw_json",
+          "assert": { "json_min_len": { "matches": 1 }, "json_first_match_op": "estimate.regression.did" }
+        },
+        {
+          "args": ["schema", "--search", "lp"],
+          "expect_exit": 0,
+          "output_kind": "raw_json",
+          "assert": { "json_min_len": { "matches": 1 }, "json_first_match_op": "estimate.multivariate.lp" }
+        },
+        {
+          "args": ["schema", "--search", "output gap"],
+          "expect_exit": 0,
+          "output_kind": "raw_json",
+          "assert": { "json_min_len": { "matches": 1 }, "json_first_match_op": "filter.hp" }
+        },
+        {
+          "args": ["schema", "--search", "multiple imputation"],
+          "expect_exit": 0,
+          "output_kind": "raw_json",
+          "assert": { "json_min_len": { "matches": 1 }, "json_first_match_op": "data.impute-multiple" }
+        }
+      ]
+    },
+    {
+      "id": "T25_virtual_id_self_heal",
+      "pillar": "control",
+      "prompt": "Query virtual/alias op IDs estimate.regression.ols and test.dm and verify canonical RFC 6902 /op self-heal patches.",
+      "steps": [
+        {
+          "args": ["schema", "--op", "estimate.regression.ols"],
+          "expect_exit": 2,
+          "output_kind": "envelope",
+          "assert": {
+            "status": "error",
+            "mode": "single",
+            "op": "schema",
+            "error": {
+              "code": "usage/unknown-op",
+              "exit_code": 2,
+              "retryable": true,
+              "has_suggested_patch": true,
+              "patch_op_value": "estimate.regression.reg"
+            }
+          }
+        },
+        {
+          "args": ["schema", "--op", "test.dm"],
+          "expect_exit": 2,
+          "output_kind": "envelope",
+          "assert": {
+            "status": "error",
+            "mode": "single",
+            "op": "schema",
+            "error": {
+              "code": "usage/unknown-op",
+              "exit_code": 2,
+              "retryable": true,
+              "has_suggested_patch": true,
+              "patch_op_value": "test.diebold-mariano"
+            }
           }
         }
       ]

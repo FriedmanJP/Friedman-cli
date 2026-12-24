@@ -438,7 +438,9 @@ function _h_tp_factor_break(p::Dict{Symbol,Any}, c::ExecutionContext)
     p[:handle] !== nothing && return MEM.test_factor_break(load_handle(p[:handle]; ctx = c); method = p[:method])
     p[:data] === nothing && _tp_err("usage/missing-required", "Specify --handle (FactorModel) or --data."; field = "data")
     mat = load_matrix_input(p[:data]; ctx = c, cols = p[:cols])[1]
-    return p[:n_factors] === nothing ? MEM.test_factor_break(mat; method = p[:method]) : MEM.test_factor_break(mat, p[:n_factors]; method = p[:method])
+    dts = _v220_extract_ts_dates(p[:data], c)
+    dkw = (dts !== nothing && length(dts) == size(mat, 1)) ? (; dates = dts) : (;)
+    return p[:n_factors] === nothing ? MEM.test_factor_break(mat; method = p[:method], dkw...) : MEM.test_factor_break(mat, p[:n_factors]; method = p[:method], dkw...)
 end
 
 function _h_tp_suff_info(p::Dict{Symbol,Any}, c::ExecutionContext)
@@ -738,7 +740,7 @@ function register_teststat_panel_diag_ops!()::Nothing
     _tp_reg!("test.factor-break", :test_factor_break, _h_tp_factor_break, ParamSpec[
         _tp_p(:handle, :handle; desc = "FactorModel handle."), _tp_p(:data, :path; desc = "Panel matrix."), _tp_p(:cols, :array_string; desc = "Columns."),
         _tp_p(:n_factors, :int; desc = "Factor count r."), _tp_p(:method, :symbol; def = :breitung_eickmeier, ch = ["breitung_eickmeier", "chen_dolado_gonzalo", "han_inoue"], desc = "Break test.", ukw = :method),
-    ], "Test for structural breaks in factor model loadings.", ["test", "factors", "breaks"]; acc = true)
+    ], "Test for structural breaks in factor model loadings.", ["test", "factors", "breaks"]; acc = true, extra_ukw = [:dates])
     _tp_reg!("test.sufficient-information", :test_sufficient_information, _h_tp_suff_info, ParamSpec[
         _tp_p(:handle, :handle; desc = "VAR/SVARMA/SVAR handle."), _tp_p(:data, :path; desc = "Recovered shocks matrix."), _tp_p(:cols, :array_string; desc = "Columns."),
         _tp_p(:panel_data, :path; desc = "Large info panel."), _tp_p(:factor_handle, :handle; desc = "FactorModel handle."),

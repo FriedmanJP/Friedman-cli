@@ -479,4 +479,103 @@ end
             @test reloaded_rbc isa _MEM.Economy
         end
     end
+
+    @testset "Live --view plot round-trips, Hamilton overlay, zero REPL leak & batch int selectors (#415, HALL-15)" begin
+        mktempdir() do dir
+            ctx = Friedman.ExecutionContext(; cwd = dir, data_root = dir)
+            ts = fixture_ts_data()
+            pd = fixture_panel_data()
+            var_fit = fixture_var_fit()
+            pvar_fit = _MEM.estimate_pvar_feols(pd, 1; dependent_vars = ["y", "x1"])
+            reg_fit = _MEM.estimate_reg(ts.data[:, 1], hcat(ones(size(ts.data, 1)), ts.data[:, 2:3]))
+            preg_fit = _MEM.estimate_panel_reg(pd, "y", ["x1", "x2"]; model = :fe)
+
+            # Build real ConstrainedOPPResult via registered ops
+            Friedman.save_handle(var_fit, "v_rt.jld2"; ctx = ctx)
+            e_irf = Friedman.execute_op("irf", Dict{String,Any}("handle" => "v_rt.jld2", "horizons" => 6, "method" => "cholesky"), ctx)
+            @test e_irf.status == "ok"
+            irf_obj = _MEM.irf(var_fit, 6)
+            fc_obj = _MEM.forecast(var_fit, 6)
+            Friedman.save_handle(irf_obj, "irf_rt.jld2"; ctx = ctx)
+            Friedman.save_handle(fc_obj, "fc_rt.jld2"; ctx = ctx)
+            e_ce = Friedman.execute_op("structural.policy.causal-effects", Dict{String,Any}(
+                "handle" => "irf_rt.jld2", "policy_shocks" => ["3"],
+                "outcomes" => ["y1", "y2"], "instruments" => ["y3"], "horizon" => 6,
+            ), ctx; save = "ce_rt.jld2")
+            @test e_ce.status == "ok"
+            e_copp = Friedman.execute_op("structural.policy.opp", Dict{String,Any}(
+                "action" => "constrained", "causal_effects" => "ce_rt.jld2", "forecast" => "fc_rt.jld2",
+                "loss" => Dict("outcomes" => ["y1", "y2"], "lambda" => [1.0, 1.0], "horizon" => 6),
+                "instrument_path" => Dict("y3" => fill(0.02, 6)),
+                "constraints" => Any[Dict("instrument" => "y3", "floor" => -0.5, "horizons" => [1, 6])],
+                "method" => "projection", "n_sim" => 8,
+            ), ctx; save = "copp_rt.jld2")
+            @test e_copp.status == "ok"
+            copp_obj = Friedman.load_handle("copp_rt.jld2"; ctx = ctx)
+            @test copp_obj isa _MEM.ConstrainedOPPResult
+
+            # Round-trip every discovered view via CLI dispatch `plot --view <v>`
+            targets = (
+                ("ts", ts),
+                ("var", var_fit),
+                ("pvar", pvar_fit),
+                ("reg", reg_fit),
+                ("preg", preg_fit),
+                ("copp", copp_obj),
+            )
+            repl_leak_re = r"PlotOutput\(|PanelSpec\(|Dict\{|Vector\{|NamedTuple|Any\[|\b(?:panels|title|ncols|profile|share_y)="
+            for (label, obj) in targets
+                hname = "$(label)_vw.jld2"
+                Friedman.save_handle(obj, hname; ctx = ctx)
+                desc = Friedman.describe_plot_target(obj)
+                views = desc["views"]
+                @test !isempty(views)
+                for vw in views
+                    out_svg = "$(label)_$(vw).svg"
+                    cmd_args = vw == "binscatter" ?
+                        ["plot", "--handle", hname, "--view", vw, "--x-var", "1", "--y-var", "2", "--out", out_svg] :
+                        ["plot", "--handle", hname, "--view", vw, "--out", out_svg]
+                    rc, out_s = Friedman.dispatch(cmd_args; ctx = ctx)
+                    @test rc == 0
+                    env = assert_envelope_v2(out_s)
+                    @test env["status"] == "ok"
+                    @test isfile(joinpath(dir, out_svg))
+                    @test !isempty(env["artifacts"])
+                    if !isempty(env["artifacts"])
+                        fig_txt = JSON3.write(get(env["artifacts"][1]["meta"], "figure", Dict{String,Any}()))
+                        @test !occursin(repl_leak_re, fig_txt)
+                    end
+                    if vw == "binscatter"
+                        rc_bs, out_bs = Friedman.dispatch(["plot", "--handle", hname, "--view", vw, "--out", "$(label)_$(vw)_err.svg"]; ctx = ctx)
+                        @test rc_bs != 0
+                        env_bs = assert_envelope_v2(out_bs)
+                        @test env_bs["status"] == "error"
+                        @test occursin("binscatter", lowercase(String(env_bs["error"]["message"])))
+                    end
+                end
+            end
+
+            # HamiltonFilterResult original-series overlay & zero REPL leak in meta.figure
+            ham = _MEM.filter_hamilton(ts.data[:, 1]; h = 4, p = 2)
+            ham_out = joinpath(dir, "ham.html")
+            ham_art = Friedman.export_plot(ham, ham_out; ctx = ctx)
+            @test isfile(ham_out)
+            ham_html = read(ham_out, String)
+            @test occursin("original", lowercase(ham_html)) || occursin("series", lowercase(ham_html))
+            @test ham_art.meta["figure"] isa AbstractDict && haskey(ham_art.meta["figure"], "panels")
+            ham_fig = JSON3.write(ham_art.meta["figure"])
+            @test !occursin(repl_leak_re, ham_fig)
+
+            # HALL-15: plot --batch with integer var / shock selectors
+            batch_json = JSON3.write(Any[
+                Dict("out" => "batch_1.svg", "var" => 1, "shock" => 2),
+                Dict("out" => "batch_2.svg", "var" => 2, "shock" => 1),
+            ])
+            rc_b, out_b = Friedman.dispatch(["plot", "--handle", "irf_rt.jld2", "--batch", batch_json]; ctx = ctx)
+            @test rc_b == 0
+            env_b = assert_envelope_v2(out_b)
+            @test length(env_b["artifacts"]) == 2
+            @test isfile(joinpath(dir, "batch_1.svg")) && isfile(joinpath(dir, "batch_2.svg"))
+        end
+    end
 end

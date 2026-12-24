@@ -148,6 +148,18 @@ function _repro_call_lines(tname::String, m::AbstractDict)::Vector{String}
         "fc, ce, loss = load_model(\"source_opp_inputs.jld2\")  # (PolicyForecast, PolicyCausalEffects, PolicyLoss)",
         "rep = reproduce(obj, fc, ce, loss)",
     ]
+    tname == "ConstrainedOPPResult" && return String[
+        "fc, ce, loss = load_model(\"source_opp_inputs.jld2\")  # (PolicyForecast, PolicyCausalEffects, PolicyLoss)",
+        "constraints = nothing  # optional Vector{OPPConstraint}; inferred from manifest for PathFloorConstraint",
+        "rep = reproduce(obj, fc, ce, loss, constraints)",
+    ]
+    tname == "PolicyCausalEffects" && return String[
+        "source = load_model(\"source_causal_model.jld2\")  # source model (VAR/LP/SVAR/DSGE/HANK) or (members, probs)",
+        "rep = reproduce(obj, source)",
+    ]
+    tname == "MultipleImputationData" && return String[
+        "rep = reproduce(obj)  # rebuilds from obj.original_data; or pass original container: reproduce(obj, data)",
+    ]
     tname == "BayesianDSGESimulation" && return String[
         "post = load_model(\"source_bayesian_dsge.jld2\")  # source BayesianDSGE",
         "rep = reproduce(obj, post)",

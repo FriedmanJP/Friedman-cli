@@ -5,7 +5,7 @@
 # Licensed under GPL-3.0-only. See LICENSE for details.
 
 # Automated GPL-3.0-only license, Corresponding Source offer, and third-party
-# SBOM bundler for Friedman-cli v2.0.2 standalone releases.
+# SBOM bundler for Friedman-cli v2.1.0 standalone releases.
 #
 # Usage:
 #   julia --startup-file=no --project=. tools/gen_license_bundle.jl \
@@ -82,7 +82,7 @@ end
 
 function _resolve_version(repo_root::String)::String
     p = TOML.parsefile(joinpath(repo_root, "Project.toml"))
-    return string(get(p, "version", "2.0.2"))
+    return string(get(p, "version", "2.1.0"))
 end
 
 function _vendored_components()::Vector{Dict{String,Any}}
@@ -107,6 +107,18 @@ function _vendored_components()::Vector{Dict{String,Any}}
             "license" => "MIT",
             "upstream" => "https://github.com/ibireme/yyjson",
             "notice" => "Copyright (c) 2020 YaoYuan <ibireme@gmail.com>. MIT License.",
+        ),
+        Dict{String,Any}(
+            "name" => "SQLite 3.55.0 amalgamation (FTS5-enabled, Public Domain)",
+            "path" => "packaging/thin_wrapper/sqlite3.c, packaging/thin_wrapper/sqlite3.h",
+            "license" => "Public-Domain",
+            "upstream" => "https://www.sqlite.org/copyright.html",
+            "sha256" => Dict{String,String}(
+                "sqlite3.c" => "d16663a4682aed21b2e595c68d94758b94c1efba655636093cf18f12b4c1df5a",
+                "sqlite3.h" => "40f64c4288bb9ec835d5f8926bfcbb610e715af625d4041a4d82beaaa3945ed6",
+                "archive_zip" => "c3408626159420e3096ff78825648787eb92e3e1250ecbae1ea096cfeb1fd782",
+            ),
+            "notice" => "The author disclaims copyright to this source code. Dedicated to the public domain (https://www.sqlite.org/copyright.html). Compatible with GPL-3.0-only.",
         ),
         Dict{String,Any}(
             "name" => "D3.js 7.8.5 (offline HTML plotting runtime via MacroEconometricModels.jl)",
@@ -343,12 +355,15 @@ libcurl, libssh2, Zlib, etc.) inside `LICENSE.md` in this same directory
         "license" => "GPL-3.0-only",
         "julia_version" => string(VERSION),
         "machine" => string(Sys.MACHINE),
-        "vendored" => [Dict{String,Any}(
+        "vendored" => [let d = Dict{String,Any}(
             "name" => v["name"],
             "path" => v["path"],
             "license" => v["license"],
             "upstream" => v["upstream"],
-        ) for v in vendored],
+        )
+            haskey(v, "sha256") && (d["sha256"] = v["sha256"])
+            d
+        end for v in vendored],
         "packages" => pkg_sbom,
         "artifacts" => art_sbom,
         "data_licenses" => "share/licenses/DATA_LICENSES.md",
@@ -361,7 +376,7 @@ libcurl, libssh2, Zlib, etc.) inside `LICENSE.md` in this same directory
 
     # 8. Write release-stamped SOURCE_OFFER.txt (GPLv3 §6(b)/(d) + MPL-2.0 §3.2(b))
     offer_path = joinpath(app_dir, "SOURCE_OFFER.txt")
-    mems_ver = let found = "2.1.4"
+    mems_ver = let found = "2.2.0"
         for p in pkg_sbom
             p["name"] == "MacroEconometricModels" && (found = p["version"]; break)
         end

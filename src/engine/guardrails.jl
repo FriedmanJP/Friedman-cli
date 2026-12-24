@@ -10,11 +10,9 @@ const _SCRATCH_POOL_OPS = (
     "structural.estimate",
     "estimate.multivariate.tvpvar",
     "estimate.multivariate.mfvar",
-    "forecast",
     "forecast.run",
     "forecast.conditional",
     "estimate.timeseries.threshold",
-    "estimate.multivariate.dfm",
     "estimate.multivariate.dynamic-factors",
 )
 const _HARD_CAP_HORIZONS = 10_000

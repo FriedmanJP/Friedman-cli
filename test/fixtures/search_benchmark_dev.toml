@@ -1,0 +1,497 @@
+# Dev regression benchmark for Friedman-cli v2.1.0 (#422).
+# 80 queries across Tiers A (20), B (25), C (20), D (15).
+# Used strictly for regression checks and tuning; quality gates run on the
+# frozen held-out test/fixtures/search_benchmark_test.toml.
+
+schema_version = 1
+split = "dev"
+frozen = false
+
+# --- Tier A: strict acronyms & virtual IDs (20) ---
+
+[[queries]]
+id = "D_A01"
+tier = "A"
+query = "did"
+expected = ["estimate.regression.did"]
+
+[[queries]]
+id = "D_A02"
+tier = "A"
+query = "lp"
+expected = ["estimate.multivariate.lp"]
+
+[[queries]]
+id = "D_A03"
+tier = "A"
+query = "fe"
+expected = ["estimate.regression.panel-reg"]
+expected_implied_params = { model = "fe" }
+
+[[queries]]
+id = "D_A04"
+tier = "A"
+query = "ols"
+expected = ["estimate.regression.reg"]
+
+[[queries]]
+id = "D_A05"
+tier = "A"
+query = "wls"
+expected = ["estimate.regression.reg"]
+
+[[queries]]
+id = "D_A06"
+tier = "A"
+query = "2sls"
+expected = ["estimate.regression.iv", "estimate.regression.panel-iv"]
+
+[[queries]]
+id = "D_A07"
+tier = "A"
+query = "var"
+expected = ["estimate.multivariate.var"]
+
+[[queries]]
+id = "D_A08"
+tier = "A"
+query = "bvar"
+expected = ["estimate.multivariate.bvar"]
+
+[[queries]]
+id = "D_A09"
+tier = "A"
+query = "svar"
+expected = ["estimate.multivariate.svar"]
+
+[[queries]]
+id = "D_A10"
+tier = "A"
+query = "vecm"
+expected = ["estimate.multivariate.vecm"]
+
+[[queries]]
+id = "D_A11"
+tier = "A"
+query = "irf"
+expected = ["irf"]
+
+[[queries]]
+id = "D_A12"
+tier = "A"
+query = "fevd"
+expected = ["fevd"]
+
+[[queries]]
+id = "D_A13"
+tier = "A"
+query = "hd"
+expected = ["hd"]
+
+[[queries]]
+id = "D_A14"
+tier = "A"
+query = "adf"
+expected = ["test.adf"]
+
+[[queries]]
+id = "D_A15"
+tier = "A"
+query = "kpss"
+expected = ["test.kpss"]
+
+[[queries]]
+id = "D_A16"
+tier = "A"
+query = "pp"
+expected = ["test.pp"]
+
+[[queries]]
+id = "D_A17"
+tier = "A"
+query = "gmm"
+expected = ["estimate.regression.gmm"]
+
+[[queries]]
+id = "D_A18"
+tier = "A"
+query = "vif"
+expected = ["regression.vif"]
+
+[[queries]]
+id = "D_A19"
+tier = "A"
+query = "estimate.regression.ols"
+expected = ["estimate.regression.reg"]
+
+[[queries]]
+id = "D_A20"
+tier = "A"
+query = "test.dm"
+expected = ["test.diebold-mariano"]
+
+# --- Tier B: generic & medium-range concepts (25) ---
+
+[[queries]]
+id = "D_B01"
+tier = "B"
+query = "regression"
+expected = ["estimate.regression.reg"]
+
+[[queries]]
+id = "D_B02"
+tier = "B"
+query = "output gap"
+expected = ["filter.hp", "filter.hamilton", "filter.beveridge-nelson", "filter.boosted-hp", "filter.baxter-king"]
+
+[[queries]]
+id = "D_B03"
+tier = "B"
+query = "kalman filter"
+expected = ["estimate.timeseries.statespace", "estimate.timeseries.sim-smooth", "structural.smoother"]
+
+[[queries]]
+id = "D_B04"
+tier = "B"
+query = "seasonal adjustment"
+expected = ["filter.x13"]
+
+[[queries]]
+id = "D_B05"
+tier = "B"
+query = "impulse response"
+expected = ["irf"]
+
+[[queries]]
+id = "D_B06"
+tier = "B"
+query = "fixed effects"
+expected = ["estimate.regression.panel-reg"]
+
+[[queries]]
+id = "D_B07"
+tier = "B"
+query = "instrumental variables"
+expected = ["estimate.regression.iv", "estimate.regression.panel-iv", "estimate.multivariate.lp-iv"]
+
+[[queries]]
+id = "D_B08"
+tier = "B"
+query = "difference in differences"
+expected = ["estimate.regression.did", "estimate.regression.did-event-study", "estimate.regression.did-lp"]
+
+[[queries]]
+id = "D_B09"
+tier = "B"
+query = "local projections"
+expected = ["estimate.multivariate.lp", "estimate.multivariate.lp-cholesky", "estimate.multivariate.lp-iv", "estimate.multivariate.smooth-lp", "estimate.multivariate.state-lp", "estimate.multivariate.structural-lp"]
+
+[[queries]]
+id = "D_B10"
+tier = "B"
+query = "stochastic volatility"
+expected = ["estimate.timeseries.sv", "estimate.multivariate.sv-svar", "estimate.multivariate.tvpvar"]
+
+[[queries]]
+id = "D_B11"
+tier = "B"
+query = "markov switching"
+expected = ["estimate.timeseries.ms", "estimate.timeseries.ms-ar", "identify.markov-switching"]
+
+[[queries]]
+id = "D_B12"
+tier = "B"
+query = "forecast combination"
+expected = ["forecast.combine"]
+
+[[queries]]
+id = "D_B13"
+tier = "B"
+query = "conditional forecast"
+expected = ["forecast.conditional"]
+
+[[queries]]
+id = "D_B14"
+tier = "B"
+query = "nowcasting"
+expected = ["nowcast.run", "estimate.multivariate.nowcast-dfm", "estimate.multivariate.nowcast-bvar", "estimate.multivariate.nowcast-bridge"]
+
+[[queries]]
+id = "D_B15"
+tier = "B"
+query = "leontief inverse"
+expected = ["io.leontief"]
+
+[[queries]]
+id = "D_B16"
+tier = "B"
+query = "ghosh inverse"
+expected = ["io.ghosh"]
+
+[[queries]]
+id = "D_B17"
+tier = "B"
+query = "structural decomposition"
+expected = ["io.sda"]
+
+[[queries]]
+id = "D_B18"
+tier = "B"
+query = "odds ratio"
+expected = ["regression.odds-ratio"]
+
+[[queries]]
+id = "D_B19"
+tier = "B"
+query = "marginal effects"
+expected = ["regression.marginal-effects"]
+
+[[queries]]
+id = "D_B20"
+tier = "B"
+query = "incidence rate ratio"
+expected = ["regression.irr"]
+
+[[queries]]
+id = "D_B21"
+tier = "B"
+query = "lasso"
+expected = ["estimate.regression.lasso"]
+
+[[queries]]
+id = "D_B22"
+tier = "B"
+query = "ridge"
+expected = ["estimate.regression.ridge"]
+
+[[queries]]
+id = "D_B23"
+tier = "B"
+query = "elastic net"
+expected = ["estimate.regression.elastic-net"]
+
+[[queries]]
+id = "D_B24"
+tier = "B"
+query = "proxy svar"
+expected = ["identify.proxy"]
+
+[[queries]]
+id = "D_B25"
+tier = "B"
+query = "sign restrictions"
+expected = ["identify.sign", "identify.arias", "identify.narrative"]
+
+# --- Tier C: author & paper queries (20) ---
+
+[[queries]]
+id = "D_C01"
+tier = "C"
+query = "bates granger"
+expected = ["forecast.combine"]
+
+[[queries]]
+id = "D_C02"
+tier = "C"
+query = "hodrick prescott"
+expected = ["filter.hp", "filter.boosted-hp"]
+
+[[queries]]
+id = "D_C03"
+tier = "C"
+query = "hamilton filter"
+expected = ["filter.hamilton"]
+
+[[queries]]
+id = "D_C04"
+tier = "C"
+query = "beveridge nelson"
+expected = ["filter.beveridge-nelson"]
+
+[[queries]]
+id = "D_C05"
+tier = "C"
+query = "baxter king"
+expected = ["filter.baxter-king"]
+
+[[queries]]
+id = "D_C06"
+tier = "C"
+query = "phillips shi"
+expected = ["filter.boosted-hp", "test.gsadf"]
+
+[[queries]]
+id = "D_C07"
+tier = "C"
+query = "jorda"
+expected = ["estimate.multivariate.lp", "estimate.multivariate.lp-cholesky", "estimate.multivariate.lp-iv"]
+
+[[queries]]
+id = "D_C08"
+tier = "C"
+query = "callaway santanna"
+expected = ["estimate.regression.did"]
+
+[[queries]]
+id = "D_C09"
+tier = "C"
+query = "johansen"
+expected = ["test.johansen", "select.vecm-rank", "estimate.multivariate.vecm"]
+
+[[queries]]
+id = "D_C10"
+tier = "C"
+query = "pesaran cips"
+expected = ["test.pesaran-cips"]
+
+[[queries]]
+id = "D_C11"
+tier = "C"
+query = "arellano bond"
+expected = ["estimate.multivariate.pvar", "test.arellano-bond-ar", "data.panel.fod"]
+
+[[queries]]
+id = "D_C12"
+tier = "C"
+query = "newey west"
+expected = ["math.vcov", "math.lrvar", "estimate.regression.reg"]
+
+[[queries]]
+id = "D_C13"
+tier = "C"
+query = "zivot andrews"
+expected = ["test.za"]
+
+[[queries]]
+id = "D_C14"
+tier = "C"
+query = "bai perron"
+expected = ["test.bai-perron"]
+
+[[queries]]
+id = "D_C15"
+tier = "C"
+query = "stock yogo"
+expected = ["test.weak-instruments"]
+
+[[queries]]
+id = "D_C16"
+tier = "C"
+query = "waggoner zha"
+expected = ["forecast.conditional"]
+
+[[queries]]
+id = "D_C17"
+tier = "C"
+query = "hansen j"
+expected = ["test.hansen-j", "test.sargan"]
+
+[[queries]]
+id = "D_C18"
+tier = "C"
+query = "dumitrescu hurlin"
+expected = ["test.dh-causality"]
+
+[[queries]]
+id = "D_C19"
+tier = "C"
+query = "chow lin"
+expected = ["data.disaggregate-freq"]
+
+[[queries]]
+id = "D_C20"
+tier = "C"
+query = "rubin rules"
+expected = ["data.pool-mi"]
+
+# --- Tier D: multi-step workflow phrasing (15) ---
+
+[[queries]]
+id = "D_D01"
+tier = "D"
+query = "select optimal lag length for var"
+expected = ["select.lag-order"]
+
+[[queries]]
+id = "D_D02"
+tier = "D"
+query = "export latex publication regression table"
+expected = ["report"]
+
+[[queries]]
+id = "D_D03"
+tier = "D"
+query = "check panel cross sectional dependence"
+expected = ["test.pesaran-cd"]
+
+[[queries]]
+id = "D_D04"
+tier = "D"
+query = "test whether fixed or random effects is appropriate"
+expected = ["test.hausman"]
+
+[[queries]]
+id = "D_D05"
+tier = "D"
+query = "estimate dynamic panel var with gmm"
+expected = ["estimate.multivariate.pvar"]
+
+[[queries]]
+id = "D_D06"
+tier = "D"
+query = "find optimal number of static factors"
+expected = ["select.factors"]
+
+[[queries]]
+id = "D_D07"
+tier = "D"
+query = "render impulse response chart as svg"
+expected = ["plot"]
+
+[[queries]]
+id = "D_D08"
+tier = "D"
+query = "list keys inside jld2 bundle"
+expected = ["handle.keys"]
+
+[[queries]]
+id = "D_D09"
+tier = "D"
+query = "compare fit metrics across saved models"
+expected = ["handle.compare"]
+
+[[queries]]
+id = "D_D10"
+tier = "D"
+query = "drop rows with missing values"
+expected = ["data.dropna", "data.drop-missing"]
+
+[[queries]]
+id = "D_D11"
+tier = "D"
+query = "compute hulten domar weights from production network"
+expected = ["io.bf.hulten", "io.bf.domar"]
+
+[[queries]]
+id = "D_D12"
+tier = "D"
+query = "solve dsge model using perturbation"
+expected = ["structural.solve"]
+
+[[queries]]
+id = "D_D13"
+tier = "D"
+query = "run parameter sweep with homotopy continuation"
+expected = ["sweep"]
+
+[[queries]]
+id = "D_D14"
+tier = "D"
+query = "emit bibliographic citation for model"
+expected = ["report.refs"]
+
+[[queries]]
+id = "D_D15"
+tier = "D"
+query = "balance input output table with ras"
+expected = ["io.balance"]

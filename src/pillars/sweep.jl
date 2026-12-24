@@ -4,7 +4,7 @@
 # This file is part of Friedman-cli.
 # Licensed under GPL-3.0-only. See LICENSE for details.
 
-const _SWEEP_GRID_MODES = ["cartesian", "zip", "sobol"]
+const _SWEEP_GRID_MODES = ["cartesian", "zip", "halton", "sobol"]
 const _SWEEP_SHARD_MODES = ["auto", "local", "broker"]
 const _SWEEP_BUNDLE_MODES = ["merge", "replace"]
 const _SWEEP_PRIMES = (2, 3, 5, 7, 11, 13, 17, 19, 23, 29, 31, 37, 41, 43, 47, 53, 59, 61, 67, 71, 73, 79, 83, 89, 97)
@@ -58,7 +58,7 @@ function _sw_expand_grid(grid_raw, mode::Symbol, homotopy::Bool, max_points::Int
             n_ax = length(ax)
             (n_ax > max_points || total > div(max_points, n_ax)) &&
                 _sw_err("usage/resource-limit-exceeded", "Cartesian sweep exceeds --max-points=$(max_points).", "grid";
-                    expected = "<= $(max_points) points", fix_hint = "Reduce grid size, use --grid-mode sobol/zip, or increase --max-points.")
+                    expected = "<= $(max_points) points", fix_hint = "Reduce grid size, use --grid-mode halton/zip, or increase --max-points.")
             total *= n_ax
         end
         strides, acc = Vector{Int}(undef, nd), 1
@@ -81,8 +81,13 @@ function _sw_expand_grid(grid_raw, mode::Symbol, homotopy::Bool, max_points::Int
         n_pts > max_points && _sw_err("usage/resource-limit-exceeded", "Zip sweep has $(n_pts) points > --max-points=$(max_points).", "grid")
         return (pnames, Vector{Any}[Any[length(axes[d]) == 1 ? axes[d][1] : axes[d][i] for d in 1:nd] for i in 1:n_pts])
     else
+        nd > length(_SWEEP_PRIMES) && _sw_err("usage/out-of-range",
+            "Shifted Halton sequence supports at most $(length(_SWEEP_PRIMES)) dimensions (got $(nd)).", "grid";
+            exit_code = 2, expected = "<= $(length(_SWEEP_PRIMES)) grid dimensions", got = string(nd),
+            fix_hint = "Reduce swept dimensions to <= $(length(_SWEEP_PRIMES)) or use --grid-mode cartesian/zip.")
         n_pts = maximum(length(ax) for ax in axes)
-        n_pts > max_points && _sw_err("usage/resource-limit-exceeded", "Sobol sweep has $(n_pts) points > --max-points=$(max_points).", "grid")
+        mode_lbl = mode === :sobol ? "Sobol (shifted Halton alias)" : "Halton"
+        n_pts > max_points && _sw_err("usage/resource-limit-exceeded", "$(mode_lbl) sweep has $(n_pts) points > --max-points=$(max_points).", "grid")
         rng = Random.Xoshiro(seed)
         shifts = Float64[rand(rng) for _ in 1:nd]
         pts = Vector{Vector{Any}}(undef, n_pts)
@@ -257,8 +262,9 @@ end
 
 function _sw_run_structural(
     params::Dict{Symbol,Any}, pnames::Vector{String}, pts::Vector{Vector{Any}},
-    metrics::Vector{String}, done_cnt::Threads.Atomic{Int}, ctx::ExecutionContext,
+    metrics::Vector{String}, done_cnt::Threads.Atomic{Int}, extra_warns::Vector{String}, ctx::ExecutionContext,
 )::Vector{Any}
+    params[:shard] === :broker && push!(extra_warns, "Broker sharding (--shard broker) is not supported in structural sweep mode; executed locally.")
     base_p = params[:base_params] === nothing ? Dict{String,Any}() :
              (params[:base_params] isa AbstractDict ? Dict{String,Any}(string(k) => v for (k, v) in pairs(params[:base_params])) :
               _sw_err("usage/invalid-type", "Parameter '--base-params' must be a JSON object.", "base_params"))
@@ -586,7 +592,7 @@ function _handle_sweep(params::Dict{Symbol,Any}, ctx::ExecutionContext)
     done_cnt = Threads.Atomic{Int}(0)
     is_struct = !has_op
     extra_warns = String[]
-    results = is_struct ? _sw_run_structural(params, pnames, pts, metrics, done_cnt, ctx) :
+    results = is_struct ? _sw_run_structural(params, pnames, pts, metrics, done_cnt, extra_warns, ctx) :
                           _sw_run_general_op(params, pnames, pts, metrics, done_cnt, extra_warns, ctx)
     for r in results
         st = hasproperty(r, :stderr_text) ? r.stderr_text : ""
@@ -625,13 +631,13 @@ function register_sweep_ops!()::Nothing
             ParamSpec(:op; type = :string, description = "Target econometric operation dot-ID for general op sweeps."),
             ParamSpec(:base_params; type = :json, description = "Base JSON parameter object merged with each grid point in op mode."),
             ParamSpec(:grid; type = :json, required = true, description = "JSON object mapping parameter names to value arrays or {min, max, steps} ranges."),
-            ParamSpec(:grid_mode; type = :symbol, default = :cartesian, choices = _SWEEP_GRID_MODES, description = "Grid expansion mode (cartesian, zip, sobol)."),
+            ParamSpec(:grid_mode; type = :symbol, default = :cartesian, choices = _SWEEP_GRID_MODES, description = "Grid expansion mode: cartesian, zip, or Cranley-Patterson shifted Halton low-discrepancy sequence on first 25 primes ('sobol' accepted as legacy alias)."),
             ParamSpec(:metrics; type = :array_string, default = String[], description = "Dot-path scalar metrics to extract per grid point."),
             ParamSpec(:solve_order; type = :int, default = 1, description = "Perturbation solve order for structural sweeps (>= 1)."),
-            ParamSpec(:homotopy; type = :bool, default = true, description = "Traverse Cartesian grids in snake order chaining steady states as warm starts."),
+            ParamSpec(:homotopy; type = :bool, default = true, description = "Chain steady states as warm starts in structural mode and traverse Cartesian grids in snake order (snake-order traversal only in --op mode)."),
             ParamSpec(:save_bundle; type = :path, description = "Optional .jld2 bundle path saving all succeeded point results in one atomic batch (merges into existing bundles by default)."),
             ParamSpec(:bundle_mode; type = :symbol, default = :merge, choices = _SWEEP_BUNDLE_MODES, description = "Write mode when --save-bundle targets an existing .jld2 archive (merge preserves sibling keys, replace overwrites)."),
-            ParamSpec(:shard; type = :symbol, default = :auto, choices = _SWEEP_SHARD_MODES, description = "Execution sharding policy (auto, local, broker)."),
+            ParamSpec(:shard; type = :symbol, default = :auto, choices = _SWEEP_SHARD_MODES, description = "Execution sharding policy (auto [currently local], local, broker [op mode without --save-bundle only])."),
             ParamSpec(:max_points; type = :int, default = 512, description = "Maximum permitted grid points (>= 1)."),
         ],
         accepts_handle = true, produces_handle = false, pure_compute = false,

@@ -168,13 +168,13 @@ function resolve_parallel_mode(
     if !ext_avail
         throw(FrdcError(
             "env/distributed-unsupported",
-            "MacroEconometricModelsDistributedExt is not available in MEMs $(MEMS_VERSION); upgrade to MEMs v2.1.1+ or use --parallel threads.";
+            "Distributed burst extension is not available in this frdc build; use --parallel threads.";
             exit_code = 6,
             retryable = false,
             field = "parallel",
-            expected = "threads or MEMs v2.1.1+ Distributed extension",
+            expected = "threads",
             got = "distributed (MEMs $(MEMS_VERSION))",
-            fix_hint = "Pass --parallel threads or upgrade MacroEconometricModels.jl to v2.1.1+.",
+            fix_hint = "Pass --parallel threads (or --parallel auto) to run with in-process multithreading.",
         ))
     end
     return (mode = :distributed, workers = eff_workers, mems_ext_available = true)

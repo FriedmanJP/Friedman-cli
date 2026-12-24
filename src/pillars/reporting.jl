@@ -46,7 +46,7 @@ function _handle_report_refs(params::Dict{Symbol,Any}, ctx::ExecutionContext)
             expected = "--handle <path.jld2> or --key <method_symbol>",
             got = "neither",
             fix_hint = "Provide --handle <model.jld2> or --key <method_name> (for example --key johansen).",
-            schema_ref = "frdc schema --op report.refs",
+            schema_ref = "frdc://schema/report.refs",
         ))
     end
     if handle_arg !== nothing && key_arg !== nothing
@@ -57,7 +57,7 @@ function _handle_report_refs(params::Dict{Symbol,Any}, ctx::ExecutionContext)
             retryable = true,
             field = "handle",
             fix_hint = "Remove either --handle or --key.",
-            schema_ref = "frdc schema --op report.refs",
+            schema_ref = "frdc://schema/report.refs",
         ))
     end
 
@@ -83,7 +83,7 @@ function _handle_report_refs(params::Dict{Symbol,Any}, ctx::ExecutionContext)
                 retryable = true,
                 field = handle_arg !== nothing ? "handle" : "key",
                 got = target_label,
-                fix_hint = "Pass a valid model handle or citation key supported by MacroEconometricModels.refs.",
+                fix_hint = "Pass a valid handle or citation key, e.g. 'frdc report refs --handle <model.jld2>' or 'frdc report refs --key johansen'.",
             ))
         end
         rethrow()

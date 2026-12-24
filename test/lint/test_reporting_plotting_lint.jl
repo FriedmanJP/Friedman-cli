@@ -5,6 +5,10 @@
 # Licensed under GPL-3.0-only. See LICENSE for details.
 
 using Test
+using MacroEconometricModels
+using Friedman
+
+const _RPL_MEM = MacroEconometricModels
 
 function _repo_root()::String
     return normpath(joinpath(@__DIR__, "..", ".."))
@@ -130,6 +134,74 @@ function _lint_plot_adapter(raw::String)::Vector{String}
     return hits
 end
 
+function _extract_plot_method_types(m::Method)::Vector{Any}
+    out = Any[]
+    sig = Base.unwrap_unionall(m.sig)
+    (sig isa DataType && length(sig.parameters) >= 2) || return out
+    function _collect!(t)
+        if t isa Union
+            _collect!(t.a)
+            _collect!(t.b)
+        elseif t isa TypeVar
+            return nothing
+        elseif t isa UnionAll
+            tu = Friedman._unwrap_ast_type(t)
+            tu !== Any && push!(out, tu)
+        elseif t isa DataType && t !== Any
+            push!(out, t)
+        end
+        return nothing
+    end
+    _collect!(sig.parameters[2])
+    return out
+end
+
+function _lint_plot_describe_coverage()
+    plot_spec = Friedman.get_op("plot")
+    valid_params = Set{String}(String[string(p.name) for p in plot_spec.params])
+    kwarg_violations = String[]
+    view_violations = String[]
+    seen_types = Set{Any}()
+    n_checked = 0
+    n_with_view = 0
+
+    for m in methods(_RPL_MEM.plot_result)
+        kws = try Base.kwarg_decl(m) catch; Symbol[] end
+        has_view = :view in kws
+        for t in _extract_plot_method_types(m)
+            t in seen_types && continue
+            push!(seen_types, t)
+            n_checked += 1
+            desc = Friedman.describe_plot_target_for_type(t)
+            skws = Set{String}(desc["supported_kwargs"])
+            extra = setdiff(skws, valid_params)
+            if !isempty(extra)
+                push!(kwarg_violations, "$(desc["type"]): non-OpSpec kwargs $(sort!(collect(extra)))")
+            end
+            views = desc["views"]
+            if has_view
+                n_with_view += 1
+                isempty(views) && push!(view_violations, "$(desc["type"]): accepts :view but views == []")
+            else
+                !isempty(views) && push!(view_violations, "$(desc["type"]): lacks :view but views == $(views)")
+            end
+        end
+    end
+
+    # Explicit checks for the 3 delegating types highlighted in #415
+    for dt in (_RPL_MEM.BVARPosterior, _RPL_MEM.BayesianDSGE, _RPL_MEM.ConstrainedOPPResult)
+        desc = Friedman.describe_plot_target_for_type(dt)
+        isempty(desc["views"]) && push!(view_violations, "$(desc["type"]): delegating type missing views")
+    end
+
+    return (
+        n_checked = n_checked,
+        n_with_view = n_with_view,
+        kwarg_violations = kwarg_violations,
+        view_violations = view_violations,
+    )
+end
+
 @testset "Law C4: Zero-DataFrame Reporting & Headless Plotting Delegation Lint" begin
     root = _repo_root()
     src_files = _walk_jl_files(root, "src")
@@ -171,5 +243,13 @@ end
 
         @test !isempty(_lint_render_delegation("function render_report(obj); return \"plain\"; end\n"))
         @test !isempty(_lint_plot_adapter("p = plot_result(obj); display_plot(p); save_plot(p, out)\n"))
+    end
+
+    @testset "5.5 309-type plot --describe kwarg subset & :view completeness gate (#415)" begin
+        res = _lint_plot_describe_coverage()
+        @test res.n_checked >= 290
+        @test res.n_with_view >= 90
+        @test isempty(res.kwarg_violations)
+        @test isempty(res.view_violations)
     end
 end

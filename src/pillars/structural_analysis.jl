@@ -429,9 +429,15 @@ function _handle_structural_smoother(params::Dict{Symbol,Any}, ctx::ExecutionCon
     end
     params[:data] === nothing && _sa_err("usage/missing-required", "Parameter '--data' is required unless --handle is an EstimationProblem.", "data")
     Y_raw, vnames = load_matrix_input(params[:data]; ctx = ctx, cols = params[:cols])
+    ts_dates = params[:data] isa MEM.TimeSeriesData ?
+        _v220_format_ts_dates(params[:data]) :
+        _v220_extract_ts_dates(string(params[:data]), ctx)
+    if ts_dates !== nothing && length(ts_dates) != size(Y_raw, 1)
+        ts_dates = nothing
+    end
     cols_explicit = params[:cols] !== nothing && !isempty(params[:cols])
     if obj isa MEM.DSGEStateSpace
-        return MEM.smoother(obj, Y_raw)
+        return ts_dates === nothing ? MEM.smoother(obj, Y_raw) : MEM.smoother(obj, Y_raw; dates = ts_dates)
     end
     sol = if obj isa MEM.Economy
         slv_name = lowercase(replace(strip(String(params[:solver])), "-" => "_"))
@@ -451,7 +457,9 @@ function _handle_structural_smoother(params::Dict{Symbol,Any}, ctx::ExecutionCon
     )
     obs_syms = _sa_resolve_obs_syms(params, vnames, ctx)
     Y_mat = _sa_align_obs_matrix(Y_raw, vnames, obs_syms, cols_explicit)
-    return MEM.smoother(sol, Y_mat, obs_syms; measurement_error = params[:measurement_error])
+    return ts_dates === nothing ?
+        MEM.smoother(sol, Y_mat, obs_syms; measurement_error = params[:measurement_error]) :
+        MEM.smoother(sol, Y_mat, obs_syms; measurement_error = params[:measurement_error], dates = ts_dates)
 end
 
 function _handle_structural_sovereign_moments(params::Dict{Symbol,Any}, ctx::ExecutionContext)

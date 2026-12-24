@@ -1546,6 +1546,9 @@ static void ipc_emit_job_accepted_envelope(const frdc_ipc_frame_t *reply) {
     const char *state = "queued";
     const char *op_s = "job.submit";
     const char *next_action = "";
+    const char *cli_v = "2.1.0";
+    const char *mems_v = "2.2.0";
+    const char *jl_v = "1.13";
     int64_t lane = 2;
     int64_t queue_pos = 0;
 
@@ -1562,6 +1565,12 @@ static void ipc_emit_job_accepted_envelope(const frdc_ipc_frame_t *reply) {
         if (v && yyjson_is_str(v) && yyjson_get_len(v) > 0U) op_s = yyjson_get_str(v);
         v = yyjson_obj_get(jroot, "next_action");
         if (v && yyjson_is_str(v)) next_action = yyjson_get_str(v);
+        v = yyjson_obj_get(jroot, "cli_version");
+        if (v && yyjson_is_str(v) && yyjson_get_len(v) > 0U) cli_v = yyjson_get_str(v);
+        v = yyjson_obj_get(jroot, "mems_version");
+        if (v && yyjson_is_str(v) && yyjson_get_len(v) > 0U) mems_v = yyjson_get_str(v);
+        v = yyjson_obj_get(jroot, "julia_version");
+        if (v && yyjson_is_str(v) && yyjson_get_len(v) > 0U) jl_v = yyjson_get_str(v);
         v = yyjson_obj_get(jroot, "lane");
         if (v && yyjson_is_int(v)) lane = yyjson_get_sint(v);
         v = yyjson_obj_get(jroot, "queue_position");
@@ -1585,11 +1594,11 @@ static void ipc_emit_job_accepted_envelope(const frdc_ipc_frame_t *reply) {
         yyjson_mut_obj_add_strcpy(doc, root, "op", op_s);
 
         yyjson_mut_val *meta = yyjson_mut_obj(doc);
-        yyjson_mut_obj_add_str(doc, meta, "cli_version", "2.0.2");
+        yyjson_mut_obj_add_strcpy(doc, meta, "cli_version", cli_v);
         yyjson_mut_obj_add_str(doc, meta, "detail", "full");
         yyjson_mut_obj_add_real(doc, meta, "elapsed_ms", 0.0);
-        yyjson_mut_obj_add_str(doc, meta, "julia_version", "1.13");
-        yyjson_mut_obj_add_str(doc, meta, "mems_version", "2.1.4");
+        yyjson_mut_obj_add_strcpy(doc, meta, "julia_version", jl_v);
+        yyjson_mut_obj_add_strcpy(doc, meta, "mems_version", mems_v);
         yyjson_mut_obj_add_str(doc, meta, "request_id", "overwatch");
         yyjson_mut_obj_add_int(doc, meta, "seed", 42);
         yyjson_mut_obj_add_str(doc, meta, "table_layout", "columnar");

@@ -69,7 +69,7 @@ end
 
 function _dm_build_cancel_dag(data_file::String)::Dict{String,Any}
     nodes = Any[]
-    for k in 1:25
+    for k in 1:40
         node = Dict{String,Any}(
             "id" => "wave_$(k)",
             "op" => "estimate.multivariate.bvar",
@@ -77,8 +77,8 @@ function _dm_build_cancel_dag(data_file::String)::Dict{String,Any}
                 "data" => data_file,
                 "lags" => 3,
                 "sampler" => "gibbs",
-                "n_draws" => 250 + k,
-                "burnin" => 50,
+                "n_draws" => 800 + k,
+                "burnin" => 150,
             ),
         )
         k > 1 && (node["depends_on"] = String["wave_$(k - 1)"])
@@ -307,7 +307,7 @@ end
                     @test env["op"] == "estimate.multivariate.bvar"
                 end
 
-                # 1c. MSG_CANCEL_REQ mid-flight cancellation test on a chained 25-wave DAG
+                # 1c. MSG_CANCEL_REQ mid-flight cancellation test on a chained 40-wave DAG
                 cancel_req_id = UInt32(9001)
                 dag_spec_json = JSON3.write(_dm_build_cancel_dag("daemon_ts.jld2"))
                 long_task = Threads.@spawn _dm_exec_via_daemon(

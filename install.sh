@@ -1,10 +1,10 @@
 #!/bin/bash
 set -euo pipefail
 
-# Friedman-cli (frdc) v2.0.2 standalone installer for Linux (x86_64 and ARM64)
+# Friedman-cli (frdc) v2.1.0 standalone installer for Linux (x86_64 and ARM64)
 # Usage:
 #   curl -fsSL https://raw.githubusercontent.com/FriedmanJP/Friedman-cli/master/install.sh | bash
-#   curl -fsSL https://raw.githubusercontent.com/FriedmanJP/Friedman-cli/master/install.sh | bash -s -- --version 2.0.2
+#   curl -fsSL https://raw.githubusercontent.com/FriedmanJP/Friedman-cli/master/install.sh | bash -s -- --version 2.1.0
 
 REPO="FriedmanJP/Friedman-cli"
 INSTALL_DIR="$HOME/.frdc"
@@ -37,7 +37,7 @@ case "$OS" in
     Darwin)
         cat <<'EOF'
 Pre-built standalone binaries are distributed for Linux (x86_64, ARM64) and
-Windows (x86_64 / MSIX). Pre-built macOS binaries are not distributed.
+Windows (x64 & ARM64 via Microsoft Store). Pre-built macOS binaries are not distributed.
 
 Run Friedman-cli from source on macOS (requires Julia 1.13+):
   git clone https://github.com/FriedmanJP/Friedman-cli.git
@@ -53,7 +53,7 @@ EOF
         ;;
     *)
         echo "Error: Unsupported OS: $OS" >&2
-        echo "Pre-built binaries support Linux (x86_64, ARM64) and Windows (x86_64 via install.ps1 or Microsoft Store)." >&2
+        echo "Pre-built binaries support Linux (x86_64, ARM64) and Windows (x64 & ARM64 via Microsoft Store: winget install 9NBBQSNP6W44 --source msstore)." >&2
         exit 1
         ;;
 esac
@@ -92,7 +92,7 @@ if [ -z "$VERSION" ]; then
     RELEASE_JSON=$(curl -fsSL "https://api.github.com/repos/${REPO}/releases/latest" 2>/dev/null) || {
         echo "Error: Failed to fetch latest release from GitHub API." >&2
         echo "You may be rate-limited. Specify a version explicitly:" >&2
-        echo "  curl -fsSL https://raw.githubusercontent.com/${REPO}/master/install.sh | bash -s -- --version 2.0.2" >&2
+        echo "  curl -fsSL https://raw.githubusercontent.com/${REPO}/master/install.sh | bash -s -- --version 2.1.0" >&2
         exit 1
     }
     VERSION=$(echo "$RELEASE_JSON" | grep '"tag_name"' | head -1 | sed 's/.*"tag_name": *"v\{0,1\}\([^"]*\)".*/\1/')

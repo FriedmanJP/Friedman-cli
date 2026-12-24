@@ -70,8 +70,24 @@ end
             @test_throws Friedman.FrdcError Friedman._data_parse_delimiter("::", ',')
 
             ex_list = _dmi_ok("data.example", Dict{String,Any}("list" => true), ctx)
-            @test length(ex_list.tables[1].columns.dataset) == 13
+            @test length(ex_list.tables[1].columns.dataset) == 23
             _dmi_err("data.example", Dict{String,Any}(), ctx, "usage/missing-required")
+
+            # v2.2.0 bundled dataset round-trip smoke checks
+            for (ds_params, save_name, expected_type) in (
+                (Dict{String,Any}("dataset" => "bea_io", "year" => 2017), "ex_bea17.jld2", _DMI_MEM.IOData),
+                (Dict{String,Any}("dataset" => "wiod_mrio"), "ex_wiod.jld2", _DMI_MEM.IOData),
+                (Dict{String,Any}("dataset" => "frb_daily"), "ex_frb.jld2", _DMI_MEM.TimeSeriesData),
+                (Dict{String,Any}("dataset" => "us_nsa", "frequency" => "quarterly"), "ex_nsaq.jld2", _DMI_MEM.TimeSeriesData),
+                (Dict{String,Any}("dataset" => "head_start_rd"), "ex_hs.jld2", _DMI_MEM.CrossSectionData),
+                (Dict{String,Any}("dataset" => "us_counties"), "ex_cnty.jld2", _DMI_MEM.CrossSectionData),
+                (Dict{String,Any}("dataset" => "nls_wages"), "ex_nls.jld2", _DMI_MEM.PanelData),
+            )
+                _dmi_ok("data.example", ds_params, ctx; save = save_name)
+                @test Friedman.load_handle(save_name; ctx = ctx) isa expected_type
+            end
+            @test Friedman.load_handle("ex_bea17.jld2"; ctx = ctx).year == 2017
+            @test Friedman.load_handle("ex_nsaq.jld2"; ctx = ctx).frequency == _DMI_MEM.Quarterly
 
             # IOData JSON loading (with x, with 2D va, auto x, and error paths)
             io_json_x = joinpath(dir, "io_x.json")

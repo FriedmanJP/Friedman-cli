@@ -457,6 +457,8 @@ function _handle_forecast_conditional(params::Dict{Symbol,Any}, ctx::ExecutionCo
         :conf_level => params[:conf_level],
         :n_sim => params[:n_sim],
         :n_draws => params[:n_draws],
+        :driving_shocks => params[:driving_shocks],
+        :shock_names => params[:shock_names],
     ]
     return _pe_invoke_dynamic(MEM.conditional_forecast, (obj, conds, params[:horizons]), cands, ctx; op_id = "forecast.conditional")
 end
@@ -479,14 +481,10 @@ function _handle_forecast_gar(params::Dict{Symbol,Any}, ctx::ExecutionContext)
     obj = load_handle(params[:handle]; ctx = ctx)
     tgt = _pe_parse_int_or_str(params[:target])
     cands = Pair{Symbol,Any}[
-        :r => params[:factors],
-        :taus => params[:taus],
-        :lags => params[:lags],
-        :rearrange => params[:rearrange],
-        :alpha => params[:alpha],
-        :density => params[:density],
-        :standardize => params[:standardize],
-        :oos_split => params[:oos_split],
+        :r => params[:factors], :taus => params[:taus], :lags => params[:lags],
+        :rearrange => params[:rearrange], :alpha => params[:alpha], :density => params[:density],
+        :standardize => params[:standardize], :oos_split => params[:oos_split],
+        :dates => (obj isa MEM.TimeSeriesData ? nothing : _safe_getprop(obj, :dates, nothing)),
     ]
     return _pe_invoke_dynamic(MEM.growth_at_risk, (obj, tgt, params[:horizons]), cands, ctx; op_id = "forecast.gar")
 end
@@ -504,17 +502,32 @@ function _handle_nowcast_run(params::Dict{Symbol,Any}, ctx::ExecutionContext)
     return _pe_invoke_dynamic(MEM.nowcast, (obj,), Pair{Symbol,Any}[:target_var => tvar], ctx; op_id = "nowcast.run")
 end
 
+function _pe_load_news_vintage(ref::String, ctx::ExecutionContext)
+    s = strip(ref)
+    if !isempty(s) && !startswith(s, "[") && !startswith(s, "{")
+        src = try; _load_source_object(s, ctx); catch; nothing; end
+        src isa MEM.TimeSeriesData && return (Matrix{Float64}(src.data), String[String(v) for v in src.varnames], _v220_format_ts_dates(src), true)
+    end
+    mat, names = load_matrix_input(ref; ctx = ctx)
+    return (mat, names, nothing, false)
+end
+
 function _handle_nowcast_news(params::Dict{Symbol,Any}, ctx::ExecutionContext)
     obj = load_handle(params[:handle]; ctx = ctx)
-    X_old, _ = load_matrix_input(params[:old_data]; ctx = ctx)
-    X_new, new_names = load_matrix_input(params[:new_data]; ctx = ctx)
+    X_old, old_names, old_dts, old_ts = _pe_load_news_vintage(params[:old_data], ctx)
+    X_new, new_names, new_dts, new_ts = _pe_load_news_vintage(params[:new_data], ctx)
     tvar = _pe_resolve_target_var(params[:target_var], obj, new_names)
+    tp_raw = strip(params[:target_period])
+    tp_int = tryparse(Int, tp_raw)
+    tp_arg = tp_int === nothing ? String(tp_raw) : tp_int
+    dts_eff = params[:dates] !== nothing ? params[:dates] : (new_dts !== nothing ? new_dts : old_dts)
+    vns_eff = params[:varnames] !== nothing ? params[:varnames] : (new_ts ? new_names : (old_ts ? old_names : nothing))
     cands = Pair{Symbol,Any}[
-        :target_var => tvar,
-        :groups => params[:groups],
-        :group_names => params[:group_names],
+        :target_var => tvar, :groups => params[:groups], :group_names => params[:group_names],
+        :dates => (dts_eff !== nothing && length(dts_eff) == size(X_new, 1) ? dts_eff : nothing),
+        :varnames => (vns_eff !== nothing && length(vns_eff) == size(X_new, 2) ? vns_eff : nothing),
     ]
-    return _pe_invoke_dynamic(MEM.nowcast_news, (obj, X_old, X_new, params[:target_period]), cands, ctx; op_id = "nowcast.news")
+    return _pe_invoke_dynamic(MEM.nowcast_news, (obj, X_old, X_new, tp_arg), cands, ctx; op_id = "nowcast.news")
 end
 
 function _handle_predict(params::Dict{Symbol,Any}, ctx::ExecutionContext)
@@ -670,8 +683,10 @@ function register_post_estimation_ops!()::Nothing
             _pe_p(:conf_level, :float; desc = "Confidence level in (0, 1).", uk = :conf_level),
             _pe_p(:n_sim, :int; desc = "Simulation draws for frequentist VARModel.", uk = :n_sim),
             _pe_p(:n_draws, :int; desc = "Posterior draws for BVARPosterior.", uk = :n_draws),
+            _pe_p(:driving_shocks, :array_int; desc = "Optional 1-based shock indices driving the conditional path.", uk = :driving_shocks),
+            _pe_p(:shock_names, :array_string; desc = "Optional structural shock names for driving_shocks and output diagnostics.", uk = :shock_names),
         ],
-        :conditional_forecast, [:central, :conf_level, :n_sim, :n_draws, :rng],
+        :conditional_forecast, [:central, :conf_level, :n_sim, :n_draws, :driving_shocks, :shock_names, :rng],
         ["forecast", "conditional-forecast", "waggoner-zha", "handle", "multivariate"])
 
     _pe_reg!("forecast.evaluate", _handle_forecast_evaluate,
@@ -717,7 +732,7 @@ function register_post_estimation_ops!()::Nothing
             _pe_p(:standardize, :bool; default = true, desc = "Standardize predictors (TimeSeriesData input).", uk = :standardize),
             _pe_p(:oos_split, :int; desc = "Optional out-of-sample split index.", uk = :oos_split),
         ],
-        :growth_at_risk, [:r, :taus, :lags, :rearrange, :alpha, :density, :standardize, :oos_split, :rng],
+        :growth_at_risk, [:r, :taus, :lags, :rearrange, :alpha, :density, :standardize, :oos_split, :dates, :rng],
         ["forecast", "gar", "growth-at-risk", "quantile", "handle", "multivariate"])
 
     _pe_reg!("nowcast.run", _handle_nowcast_run,
@@ -738,12 +753,14 @@ function register_post_estimation_ops!()::Nothing
             h_model,
             _pe_p(:old_data, :handle; required = true, desc = "Earlier vintage data matrix/TS handle."),
             _pe_p(:new_data, :handle; required = true, desc = "Updated vintage data matrix/TS handle."),
-            _pe_p(:target_period, :int; required = true, desc = "1-based target observation period index."),
+            _pe_p(:target_period, :string; required = true, desc = "1-based target period index or calendar date label (e.g. '2020-03-01', '2020Q1')."),
             _pe_p(:target_var, :string; desc = "Target variable 1-based column index or name.", uk = :target_var),
             _pe_p(:groups, :array_int; desc = "Group assignment vector for series.", uk = :groups),
             _pe_p(:group_names, :array_string; desc = "Human-readable group labels.", uk = :group_names),
+            _pe_p(:dates, :array_string; desc = "Optional calendar date labels overriding model/container dates.", uk = :dates),
+            _pe_p(:varnames, :array_string; desc = "Optional variable names overriding model/container varnames.", uk = :varnames),
         ],
-        :nowcast_news, [:target_var, :groups, :group_names],
+        :nowcast_news, [:target_var, :groups, :group_names, :dates, :varnames],
         ["nowcast", "news", "vintage", "handle", "multivariate"])
 
     _pe_reg!("predict", _handle_predict,

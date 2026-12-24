@@ -192,9 +192,9 @@ end
         end
 
         @testset "Data pillar ops, bundled datasets, deterministic simulation, truth, and export" begin
-            # data.example --list and real bundled datasets (fred_md, mpdta, pwt)
+            # data.example --list and real bundled datasets (fred_md, mpdta, pwt, and v2.2.0 datasets)
             _, env_list = _dmi_exec_ok("data.example", Dict{String,Any}("list" => true), ctx)
-            @test Int(env_list["tables"][1]["nrows_total"]) == 13
+            @test Int(env_list["tables"][1]["nrows_total"]) == 23
 
             _dmi_exec_ok("data.example", Dict{String,Any}("dataset" => "fred_md"), ctx; save = "fred_md.jld2")
             fred_obj = Friedman.load_handle("fred_md.jld2"; ctx = ctx, cache = nothing)
@@ -207,6 +207,34 @@ end
             _dmi_exec_ok("data.example", Dict{String,Any}("dataset" => "pwt"), ctx; save = "pwt.jld2")
             pwt_obj = Friedman.load_handle("pwt.jld2"; ctx = ctx, cache = nothing)
             @test pwt_obj isa _MEM.PanelData
+
+            _dmi_exec_ok("data.example", Dict{String,Any}("dataset" => "bea_io", "year" => 2017), ctx; save = "bea_io_2017.jld2")
+            bea17 = Friedman.load_handle("bea_io_2017.jld2"; ctx = ctx, cache = nothing)
+            @test bea17 isa _MEM.IOData && bea17.year == 2017 && length(bea17.sectors) == 15
+
+            _dmi_exec_ok("data.example", Dict{String,Any}("dataset" => "wiod_mrio"), ctx; save = "wiod_mrio.jld2")
+            wiod_obj = Friedman.load_handle("wiod_mrio.jld2"; ctx = ctx, cache = nothing)
+            @test wiod_obj isa _MEM.IOData && wiod_obj.year == 2009 && length(wiod_obj.sectors) == 30 && length(wiod_obj.regions) == 5
+
+            _dmi_exec_ok("data.example", Dict{String,Any}("dataset" => "frb_daily"), ctx; save = "frb_daily.jld2")
+            frb_obj = Friedman.load_handle("frb_daily.jld2"; ctx = ctx, cache = nothing)
+            @test frb_obj isa _MEM.TimeSeriesData && frb_obj.frequency == _MEM.Daily
+
+            _dmi_exec_ok("data.example", Dict{String,Any}("dataset" => "us_nsa", "frequency" => "quarterly"), ctx; save = "us_nsa_q.jld2")
+            nsaq_obj = Friedman.load_handle("us_nsa_q.jld2"; ctx = ctx, cache = nothing)
+            @test nsaq_obj isa _MEM.TimeSeriesData && nsaq_obj.frequency == _MEM.Quarterly && nsaq_obj.T_obs == 96
+
+            _dmi_exec_ok("data.example", Dict{String,Any}("dataset" => "head_start_rd"), ctx; save = "head_start_rd.jld2")
+            hs_obj = Friedman.load_handle("head_start_rd.jld2"; ctx = ctx, cache = nothing)
+            @test hs_obj isa _MEM.CrossSectionData && hs_obj.N_obs == 639 && hs_obj.n_vars == 10
+
+            _dmi_exec_ok("data.example", Dict{String,Any}("dataset" => "us_counties"), ctx; save = "us_counties.jld2")
+            cnty_obj = Friedman.load_handle("us_counties.jld2"; ctx = ctx, cache = nothing)
+            @test cnty_obj isa _MEM.CrossSectionData && cnty_obj.N_obs == 238 && cnty_obj.n_vars == 9
+
+            _dmi_exec_ok("data.example", Dict{String,Any}("dataset" => "nls_wages"), ctx; save = "nls_wages.jld2")
+            nls_obj = Friedman.load_handle("nls_wages.jld2"; ctx = ctx, cache = nothing)
+            @test nls_obj isa _MEM.PanelData && nls_obj.T_obs == 1920 && nls_obj.n_groups == 320 && nls_obj.n_vars == 10
 
             # data.load from CSV -> TimeSeriesData
             rng_d = Random.Xoshiro(202)

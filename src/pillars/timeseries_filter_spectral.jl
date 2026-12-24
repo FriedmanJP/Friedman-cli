@@ -128,16 +128,22 @@ end
 
 function _handle_filter_hp(params::Dict{Symbol,Any}, ctx::ExecutionContext)
     y, _ = load_vector_input(params[:data]; ctx = ctx, col = params[:col])
-    return MEM.filter_hp(y; lambda = params[:lambda])
+    dts = _v220_extract_ts_dates(params[:data], ctx)
+    dkw = (dts !== nothing && length(dts) == length(y)) ? (; dates = dts) : (;)
+    return MEM.filter_hp(y; lambda = params[:lambda], dkw...)
 end
 
 function _handle_filter_hamilton(params::Dict{Symbol,Any}, ctx::ExecutionContext)
     y, _ = load_vector_input(params[:data]; ctx = ctx, col = params[:col])
-    return MEM.filter_hamilton(y; h = params[:horizon], p = params[:lags])
+    dts = _v220_extract_ts_dates(params[:data], ctx)
+    dkw = (dts !== nothing && length(dts) == length(y)) ? (; dates = dts) : (;)
+    return MEM.filter_hamilton(y; h = params[:horizon], p = params[:lags], dkw...)
 end
 
 function _handle_filter_beveridge_nelson(params::Dict{Symbol,Any}, ctx::ExecutionContext)
     y, _ = load_vector_input(params[:data]; ctx = ctx, col = params[:col])
+    dts = _v220_extract_ts_dates(params[:data], ctx)
+    dkw = (dts !== nothing && length(dts) == length(y)) ? (; dates = dts) : (;)
     p_val = _tsfs_parse_int_or_auto(params[:ar_order], "ar_order", "filter.beveridge-nelson")
     q_val = _tsfs_parse_int_or_auto(params[:ma_order], "ma_order", "filter.beveridge-nelson")
     return MEM.filter_beveridge_nelson(
@@ -147,28 +153,36 @@ function _handle_filter_beveridge_nelson(params::Dict{Symbol,Any}, ctx::Executio
         q = q_val,
         max_terms = params[:max_terms],
         cycle_order = params[:cycle_order],
+        dkw...,
     )
 end
 
 function _handle_filter_baxter_king(params::Dict{Symbol,Any}, ctx::ExecutionContext)
     y, _ = load_vector_input(params[:data]; ctx = ctx, col = params[:col])
-    return MEM.filter_baxter_king(y; pl = params[:pl], pu = params[:pu], K = params[:truncation])
+    dts = _v220_extract_ts_dates(params[:data], ctx)
+    dkw = (dts !== nothing && length(dts) == length(y)) ? (; dates = dts) : (;)
+    return MEM.filter_baxter_king(y; pl = params[:pl], pu = params[:pu], K = params[:truncation], dkw...)
 end
 
 function _handle_filter_boosted_hp(params::Dict{Symbol,Any}, ctx::ExecutionContext)
     y, _ = load_vector_input(params[:data]; ctx = ctx, col = params[:col])
+    dts = _v220_extract_ts_dates(params[:data], ctx)
+    dkw = (dts !== nothing && length(dts) == length(y)) ? (; dates = dts) : (;)
     return MEM.filter_boosted_hp(
         y;
         lambda = params[:lambda],
         stopping = params[:stopping],
         max_iter = params[:max_iter],
         alpha = params[:alpha],
+        dkw...,
     )
 end
 
 function _handle_filter_bandpass(params::Dict{Symbol,Any}, ctx::ExecutionContext)
     y, _ = load_vector_input(params[:data]; ctx = ctx, col = params[:col])
-    return MEM.filter_bandpass(y, params[:f_low], params[:f_high])
+    dts = _v220_extract_ts_dates(params[:data], ctx)
+    dkw = (dts !== nothing && length(dts) == length(y)) ? (; dates = dts) : (;)
+    return MEM.filter_bandpass(y, params[:f_low], params[:f_high]; dkw...)
 end
 
 function _handle_filter_x13(params::Dict{Symbol,Any}, ctx::ExecutionContext)
@@ -329,7 +343,7 @@ function register_timeseries_filter_spectral_ops!()::Nothing
             ParamSpec(:lambda; type = :float, default = 1600.0, upstream_kwarg = :lambda,
                 description = "HP smoothing parameter (1600 quarterly, 14400 monthly, 6.25 annual)."),
         ]),
-        upstream_fn = :filter_hp, upstream_kwargs = [:lambda],
+        upstream_fn = :filter_hp, upstream_kwargs = [:lambda, :dates],
         produces_handle = true, supports_plot = true,
         tags = ["filter", "hp", "hodrick-prescott", "trend", "cycle", "timeseries"],
     ))
@@ -344,7 +358,7 @@ function register_timeseries_filter_spectral_ops!()::Nothing
             ParamSpec(:lags; type = :int, default = 4, upstream_kwarg = :p,
                 description = "Number of autoregressive lags p (default 4)."),
         ]),
-        upstream_fn = :filter_hamilton, upstream_kwargs = [:h, :p],
+        upstream_fn = :filter_hamilton, upstream_kwargs = [:h, :p, :dates],
         produces_handle = true, supports_plot = true,
         tags = ["filter", "hamilton", "trend", "cycle", "timeseries"],
     ))
@@ -366,7 +380,7 @@ function register_timeseries_filter_spectral_ops!()::Nothing
                 description = "AR order for cyclical component under statespace method (1 or 2)."),
         ]),
         upstream_fn = :filter_beveridge_nelson,
-        upstream_kwargs = [:method, :p, :q, :max_terms, :cycle_order],
+        upstream_kwargs = [:method, :p, :q, :max_terms, :cycle_order, :dates],
         produces_handle = true, supports_plot = true,
         tags = ["filter", "beveridge-nelson", "trend", "cycle", "decomposition", "timeseries"],
     ))
@@ -383,7 +397,7 @@ function register_timeseries_filter_spectral_ops!()::Nothing
             ParamSpec(:truncation; type = :int, default = 12, upstream_kwarg = :K,
                 description = "Symmetric MA truncation lag K (default 12)."),
         ]),
-        upstream_fn = :filter_baxter_king, upstream_kwargs = [:pl, :pu, :K],
+        upstream_fn = :filter_baxter_king, upstream_kwargs = [:pl, :pu, :K, :dates],
         produces_handle = true, supports_plot = true,
         tags = ["filter", "baxter-king", "bandpass", "cycle", "timeseries"],
     ))
@@ -402,7 +416,7 @@ function register_timeseries_filter_spectral_ops!()::Nothing
             ParamSpec(:alpha; type = :float, default = 0.05, upstream_kwarg = :alpha,
                 description = "Significance level for ADF stopping rule."),
         ]),
-        upstream_fn = :filter_boosted_hp, upstream_kwargs = [:lambda, :stopping, :max_iter, :alpha],
+        upstream_fn = :filter_boosted_hp, upstream_kwargs = [:lambda, :stopping, :max_iter, :alpha, :dates],
         produces_handle = true, supports_plot = true,
         tags = ["filter", "boosted-hp", "hp", "trend", "cycle", "timeseries"],
     ))
@@ -417,7 +431,7 @@ function register_timeseries_filter_spectral_ops!()::Nothing
             ParamSpec(:f_high; type = :float, default = 2pi / 6,
                 description = "Upper cutoff angular frequency in radians (f_low, pi]."),
         ]),
-        upstream_fn = :filter_bandpass, upstream_kwargs = Symbol[],
+        upstream_fn = :filter_bandpass, upstream_kwargs = [:dates],
         produces_handle = true, supports_plot = true,
         tags = ["filter", "bandpass", "fft", "spectral", "cycle", "timeseries"],
     ))

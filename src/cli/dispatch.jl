@@ -158,23 +158,16 @@ function execute_op(
     try
         spec = get_op(op_str)
         if spec === nothing
-            toks = String[String(t) for t in split(op_str, ".") if !isempty(t)]
-            top_op, suggs = _suggest_unknown_op(op_str, toks; pillar_mask = ctx.pillar_mask)
-            hint = isempty(suggs) ?
-                "Run 'frdc schema' to list available operations." :
-                "Did you mean: " * join(suggs, ", ") * "?"
-            patch = top_op === nothing ? nothing : Dict{String,Any}[
-                Dict{String,Any}("op" => "replace", "path" => "/op", "value" => top_op),
-            ]
+            sug = suggest_unknown_op_error(op_str; pillar_mask = ctx.pillar_mask, op_context = "dispatch")
             throw(FrdcError(
                 "usage/unknown-op",
                 "Unknown operation '$(op_str)'.";
                 exit_code = 2,
-                retryable = true,
+                retryable = sug.retryable,
                 field = "op",
                 got = op_str,
-                fix_hint = hint,
-                suggested_patch = patch,
+                fix_hint = sug.fix_hint,
+                suggested_patch = sug.suggested_patch,
             ))
         end
         if !pillar_enabled(spec.pillar, ctx.pillar_mask)
@@ -185,7 +178,7 @@ function execute_op(
                 retryable = false,
                 field = "op",
                 got = op_str,
-                fix_hint = "Enable pillar '$(spec.pillar)' via --pillars.",
+                fix_hint = "Enable pillar '$(spec.pillar)' when starting the session (e.g. 'frdc serve --pillars all' or include '$(spec.pillar)').",
             ))
         end
 
@@ -312,10 +305,116 @@ function _render_schema_json(schema_dict::Dict{String,Any})::String
     end
 end
 
+const _HELP_PILLAR_SUMMARIES = Dict{Symbol,String}(
+    :core => "Handle inspection, manifest verification, reproducibility, and script export.",
+    :math => "HAC/Conley/wild-cluster covariance, MIDAS weights, news impact, and matrix conditioning.",
+    :data => "Dataset loading, built-in example series, transformations, imputation, and simulation.",
+    :timeseries => "Univariate ARIMA/ARDL/NARDL/MIDAS/state-space, filtering, spectral, volatility, and nonlinear models.",
+    :multivariate => "VAR, BVAR, SVAR, LP, FAVAR, dynamic factor models, and post-estimation IRF/FEVD/HD.",
+    :regression => "Cross-sectional, discrete choice, quantile, panel, IV, DiD, RDD, and GMM regression models.",
+    :teststat => "Unit root, cointegration, structural break, panel, missingness, and residual diagnostic tests.",
+    :structural => "DSGE, heterogeneous-agent economies, presets, steady states, perturbation, and policy analysis.",
+    :io => "Input-output production networks, Leontief/Ghosh multipliers, and shock propagation.",
+    :reporting => "Publication-ready text, LaTeX, and HTML tables, citations, and model summaries.",
+    :plotting => "Headless SVG, PNG, PDF, and interactive HTML econometric visualizations.",
+    :control => "Schema discovery, DAG execution, sweeps, async jobs, cache, skills, daemon, and MCP control.",
+)
+
+function _build_top_help_dict(ctx::ExecutionContext)::Dict{String,Any}
+    mask = ctx.pillar_mask
+    visible = list_ops(; pillar_mask = mask)
+    counts = Dict{Symbol,Int}()
+    roots = Set{String}()
+    for s in visible
+        counts[s.pillar] = get(counts, s.pillar, 0) + 1
+        push!(roots, isempty(s.path) ? first(split(s.id, ".")) : s.path[1])
+    end
+    pillar_rows = Dict{String,Any}[]
+    for p in mask_to_pillars(mask)
+        push!(pillar_rows, Dict{String,Any}(
+            "pillar" => string(p),
+            "name" => string(p),
+            "bit" => Int(PILLAR_BITS[p]),
+            "count" => get(counts, p, 0),
+            "summary" => get(_HELP_PILLAR_SUMMARIES, p, "Econometric operations for $(p)."),
+        ))
+    end
+    if pillar_enabled(:control, mask) && get(counts, :control, 0) > 0
+        push!(pillar_rows, Dict{String,Any}(
+            "pillar" => "control",
+            "name" => "control",
+            "bit" => Int(PILLAR_BITS[:control]),
+            "count" => counts[:control],
+            "summary" => _HELP_PILLAR_SUMMARIES[:control],
+        ))
+    end
+    gflags = sort!(String[
+        collect(_GLOBAL_VALUE_FLAGS)...,
+        collect(_GLOBAL_ALIAS_FLAGS)...,
+        collect(_GLOBAL_BOOL_FLAGS)...,
+    ])
+    return Dict{String,Any}(
+        "depth" => 0,
+        "cli_version" => FRDC_VERSION,
+        "mems_version" => MEMS_VERSION,
+        "julia_version" => string(VERSION),
+        "usage" => "frdc <command> [--<kebab-flag> <value> | --params '{...}']",
+        "total_ops" => length(visible),
+        "commands" => sort!(collect(roots)),
+        "pillars" => pillar_rows,
+        "global_flags" => gflags,
+        "next_hints" => Dict{String,Any}(
+            "inspect_pillar" => "frdc schema --pillar <pillar>",
+            "inspect_op" => "frdc schema --op <op_id>",
+            "search" => "frdc schema --search <query>",
+        ),
+    )
+end
+
+function _build_prefix_help_dict(prefix::String, ctx::ExecutionContext)::Dict{String,Any}
+    pfx = prefix * "."
+    visible = OpSpec[s for s in list_ops(; pillar_mask = ctx.pillar_mask) if startswith(s.id, pfx)]
+    if isempty(visible)
+        all_match = OpSpec[s for s in list_ops() if startswith(s.id, pfx)]
+        if !isempty(all_match)
+            psym = all_match[1].pillar
+            throw(FrdcError(
+                "usage/pillar-denied",
+                "Operations under '$(replace(prefix, "." => " "))' belong to disabled pillar '$(psym)'.";
+                exit_code = 2,
+                retryable = false,
+                field = "command",
+                got = replace(prefix, "." => " "),
+                fix_hint = "Enable pillar '$(psym)' when starting the session (e.g. 'frdc serve --pillars all' or include '$(psym)').",
+            ))
+        end
+    end
+    entries = Dict{String,Any}[
+        Dict{String,Any}(
+            "op" => s.id,
+            "command" => "frdc " * join(s.path, " "),
+            "pillar" => string(s.pillar),
+            "summary" => s.summary,
+        )
+        for s in visible
+    ]
+    return Dict{String,Any}(
+        "depth" => 1,
+        "prefix" => prefix,
+        "count" => length(entries),
+        "operations" => entries,
+        "next_hints" => Dict{String,Any}(
+            "inspect_op" => "frdc schema --op <op_id>",
+            "op_help" => "frdc <command> --help",
+        ),
+    )
+end
+
 function _dispatch_meta_action(
     action::Symbol,
     op::Union{Nothing,OpSpec},
-    ctx::ExecutionContext,
+    ctx::ExecutionContext;
+    raw_params::Dict{String,Any} = Dict{String,Any}(),
 )::Tuple{Int,String}
     if action == :version
         payload = Dict{String,Any}(
@@ -344,16 +443,19 @@ function _dispatch_meta_action(
         env = ok_envelope("conditions", Dict{String,Any}("text" => txt), ctx; reports = Dict("text" => txt))
         return (0, render_output(env, ctx))
     else
-        # :help delegates to progressive schema discovery
-        schema_params = Dict{Symbol,Any}()
-        if op !== nothing
-            schema_params[:op] = op.id
+        help_dict = if op !== nothing
+            build_schema_response(Dict{Symbol,Any}(:op => op.id), ctx)
+        elseif haskey(raw_params, "_help_prefix")
+            _build_prefix_help_dict(String(raw_params["_help_prefix"]), ctx)
+        else
+            _build_top_help_dict(ctx)
         end
-        schema_dict = build_schema_response(schema_params, ctx)
         if ctx.format == :json
-            return (0, _render_schema_json(schema_dict))
+            return (0, _render_schema_json(help_dict))
+        elseif ctx.format == :text
+            return (0, _render_help_text(help_dict))
         end
-        env = ok_envelope("schema", schema_dict, ctx)
+        env = ok_envelope("schema", help_dict, ctx; reports = Dict("text" => _render_help_text(help_dict)))
         return (0, render_output(env, ctx))
     end
 end
@@ -440,7 +542,7 @@ function dispatch(
         op_id = parsed.op_id
 
         if parsed.meta_action !== nothing
-            return _dispatch_meta_action(parsed.meta_action, parsed.op, eff_ctx)
+            return _dispatch_meta_action(parsed.meta_action, parsed.op, eff_ctx; raw_params = parsed.raw_params)
         end
 
         raw_params = if parsed.globals.params_raw !== nothing

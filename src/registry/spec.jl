@@ -73,7 +73,7 @@ function parse_pillar_mask(raw::AbstractString; pointer_path::String = "/pillars
             exit_code = 2,
             retryable = true,
             field = "pillars",
-            expected = "all or comma-separated pillar names: " * join(string.(PILLAR_ORDER), ", "),
+            expected = "all or comma-separated pillar names: " * join(string.(PILLAR_ORDER), ", ") * ", control",
             got = trimmed,
             fix_hint = "Pass --pillars all or a comma-separated list of valid pillar names.",
         ))
@@ -91,7 +91,7 @@ function parse_pillar_mask(raw::AbstractString; pointer_path::String = "/pillars
                 exit_code = 2,
                 retryable = true,
                 field = "pillars",
-                expected = "all or comma-separated pillar names: " * join(string.(PILLAR_ORDER), ", "),
+                expected = "all or comma-separated pillar names: " * join(string.(PILLAR_ORDER), ", ") * ", control",
                 got = String(raw),
                 fix_hint = "Remove extra commas from --pillars.",
             ))
@@ -103,8 +103,9 @@ function parse_pillar_mask(raw::AbstractString; pointer_path::String = "/pillars
         sym = Symbol(tok)
         bit = get(PILLAR_BITS, sym, UInt16(0))
         if bit == UInt16(0)
-            valid_list = join(string.(PILLAR_ORDER), ", ")
-            nearest = _nearest_candidate(tok, String[string(p) for p in PILLAR_ORDER])
+            valid_cands = vcat(String[string(p) for p in PILLAR_ORDER], "control")
+            valid_list = join(valid_cands, ", ")
+            nearest = _nearest_candidate(tok, valid_cands)
             patch = if nearest === nothing
                 nothing
             else
@@ -164,6 +165,7 @@ struct ParamSpec
     max_val::Union{Nothing,Float64}
     exclusive_min::Union{Nothing,Float64}
     exclusive_max::Union{Nothing,Float64}
+    upstream_bag::Bool
 end
 
 @inline _opt_bound_f64(@nospecialize(x))::Union{Nothing,Float64} = x === nothing ? nothing : Float64(x)
@@ -180,7 +182,27 @@ function ParamSpec(
 )
     return ParamSpec(
         name, cli_flag, type, required, default, choices, description, upstream_kwarg,
-        nothing, nothing, nothing, nothing,
+        nothing, nothing, nothing, nothing, false,
+    )
+end
+
+function ParamSpec(
+    name::Symbol,
+    cli_flag::String,
+    type::Symbol,
+    required::Bool,
+    @nospecialize(default::Any),
+    choices::Union{Nothing,Vector{String}},
+    description::String,
+    upstream_kwarg::Union{Nothing,Symbol},
+    min_val::Union{Nothing,Float64},
+    max_val::Union{Nothing,Float64},
+    exclusive_min::Union{Nothing,Float64},
+    exclusive_max::Union{Nothing,Float64},
+)
+    return ParamSpec(
+        name, cli_flag, type, required, default, choices, description, upstream_kwarg,
+        min_val, max_val, exclusive_min, exclusive_max, false,
     )
 end
 
@@ -197,23 +219,24 @@ function ParamSpec(
     max_val::Union{Nothing,Real} = nothing,
     exclusive_min::Union{Nothing,Real} = nothing,
     exclusive_max::Union{Nothing,Real} = nothing,
+    upstream_bag::Bool = false,
 )
     choices_vec = choices === nothing ? nothing : String[String(c) for c in choices]
     return ParamSpec(
         name, cli_flag, type, required, default, choices_vec, String(description), upstream_kwarg,
         _opt_bound_f64(min_val), _opt_bound_f64(max_val),
-        _opt_bound_f64(exclusive_min), _opt_bound_f64(exclusive_max),
+        _opt_bound_f64(exclusive_min), _opt_bound_f64(exclusive_max), upstream_bag,
     )
 end
 
-const _IMPURE_OP_IDS = ("data.import", "data.export", "data.load", "plot", "report", "report.refs", "run", "serve", "schema", "structural.build")
-const _PURE_TOP_OPS = ("irf", "fevd", "hd", "forecast", "nowcast")
+const _IMPURE_OP_IDS = ("data.export", "data.load", "plot", "report", "report.refs", "run", "serve", "schema", "structural.build")
+const _PURE_TOP_OPS = ("irf", "fevd", "hd")
 const _PURE_DATA_OPS = ("data.example", "data.transform", "data.simulate", "data.describe", "data.diagnose", "data.balance", "data.dropna", "data.fix", "data.keeprows", "data.truth")
 const _HEAVY_OP_IDS = ("structural.estimate", "estimate.multivariate.tvpvar", "estimate.multivariate.mfvar", "run")
 const _FAST_EXACT_OPS = (
     "report", "report.refs", "structural.preset", "structural.determinacy",
-    "structural.steady-state", "structural.steady_state",
-    "estimate.regression.ols", "estimate.regression.reg", "estimate.regression.iv",
+    "structural.steady-state",
+    "estimate.regression.reg", "estimate.regression.iv",
     "estimate.regression.logit", "estimate.regression.probit",
 )
 const _PURE_PREFIXES = ("math.", "test.", "filter.", "spectral.", "estimate.", "identify.", "select.", "io.", "forecast.", "nowcast.", "structural.", "data.panel.")
@@ -385,42 +408,6 @@ function op_json_schema(spec::OpSpec)::Dict{String,Any}
     )
 end
 
-function _levenshtein(a::AbstractString, b::AbstractString)::Int
-    sa = collect(a)
-    sb = collect(b)
-    m = length(sa)
-    n = length(sb)
-    m == 0 && return n
-    n == 0 && return m
-    prev = collect(0:n)
-    curr = Vector{Int}(undef, n + 1)
-    for i in 1:m
-        curr[1] = i
-        for j in 1:n
-            cost = sa[i] == sb[j] ? 0 : 1
-            curr[j + 1] = min(curr[j] + 1, prev[j + 1] + 1, prev[j] + cost)
-        end
-        prev, curr = curr, prev
-    end
-    return prev[n + 1]
-end
-
-function _nearest_candidate(target::AbstractString, candidates)::Union{Nothing,String}
-    isempty(candidates) && return nothing
-    t = lowercase(String(target))
-    best_cand = nothing
-    best_dist = typemax(Int)
-    for c in candidates
-        d = _levenshtein(t, lowercase(c))
-        if d < best_dist || (d == best_dist && best_cand !== nothing && c < best_cand)
-            best_dist = d
-            best_cand = c
-        end
-    end
-    max_allowed = max(3, cld(length(t), 2))
-    return best_dist <= max_allowed ? best_cand : nothing
-end
-
 function _placeholder_for_type(t::Symbol)
     t == :int && return 0
     t == :float && return 0.0
@@ -473,19 +460,21 @@ end
 function _throw_type_error(spec::OpSpec, p::ParamSpec, @nospecialize(val))
     sname = string(p.name)
     esc_name = json_pointer_escape(sname)
+    ptype = human_param_type(p)
+    vtype = human_json_type(val)
     throw(FrdcError(
         "usage/invalid-type",
-        "Invalid value for parameter '$(sname)' ($(p.cli_flag)) in '$(spec.id)': expected $(p.type), got $(typeof(val)) ($(repr(val))).";
+        "Invalid value for parameter '$(sname)' ($(p.cli_flag)) in '$(spec.id)': expected $(ptype), got $(vtype) ($(repr(val))).";
         exit_code = 2,
         retryable = true,
         field = sname,
-        expected = string(p.type),
-        got = string(val),
-        fix_hint = "Pass a valid $(p.type) value for $(p.cli_flag).",
+        expected = ptype,
+        got = vtype,
+        fix_hint = "Pass a valid $(ptype) value for $(p.cli_flag).",
         suggested_patch = Dict{String,Any}[
             Dict{String,Any}("op" => "replace", "path" => "/params/$(esc_name)", "value" => _placeholder_for_type(p.type)),
         ],
-        schema_ref = "frdc://schema/$(spec.id)",
+        schema_ref = schema_uri(spec),
     ))
 end
 
@@ -711,12 +700,13 @@ function coerce_and_validate_params(spec::OpSpec, raw::AbstractDict)::Dict{Symbo
     end
 
     normalized = Dict{Symbol,Any}()
-    schema_ref = "frdc://schema/$(spec.id)"
+    schema_ref = schema_uri(spec)
 
     for (raw_k, raw_v) in pairs(raw)
         k_str = string(raw_k)
         p = get(by_key, k_str, nothing)
         if p === nothing
+            _try_throw_bag_param_error(spec, normalized, k_str, raw_v)
             _throw_unknown_param_error(spec, by_key, valid_names, present_canon, k_str, raw_v)
         end
         if haskey(normalized, p.name)
@@ -748,7 +738,7 @@ function coerce_and_validate_params(spec::OpSpec, raw::AbstractDict)::Dict{Symbo
                     exit_code = 2,
                     retryable = true,
                     field = sname,
-                    expected = string(p.type),
+                    expected = human_param_type(p),
                     got = "missing",
                     fix_hint = "Supply $(p.cli_flag) or '\"$(sname)\"' in --params.",
                     suggested_patch = Dict{String,Any}[
