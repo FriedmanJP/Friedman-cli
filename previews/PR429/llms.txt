@@ -1,0 +1,31 @@
+# Friedman-cli (frdc)
+
+> Agent-native econometric and structural macroeconomics CLI/MCP runtime (v2.1.0) over MacroEconometricModels.jl (v2.2.0): 461 operations across 11 pillars + control, pure JLD2 v2 handles, zero-eval structural DSL, single-shot parallel DAGs, homotopy parameter sweeps, durable async jobs, and C99 Overwatch/MCP proxy.
+
+Prefer live 3-depth discovery (`frdc schema`, `frdc schema --search <kw>`, `frdc schema --op <id>`) for leaf parameter schemas rather than guessing flags.
+
+## Core Guides
+
+- [Overview](https://api.friedman.jp/Friedman-cli/stable/index.md): LLM router landing page, 3-step progressive discovery, and 12-pillar operation map.
+- [Agent Quick Reference](https://api.friedman.jp/Friedman-cli/stable/quickref.md): Single-file quick reference: CLI grammar, global flags, handle URIs, 5 golden recipes, and top-16 footguns.
+- [Agent Contract](https://api.friedman.jp/Friedman-cli/stable/agent-contract.md): Normative CLI grammar, flag precedence, Envelope v2, slicing/spill protocol, exit codes 0-6/130, and RFC 6902 self-heal.
+- [Orchestration & MCP](https://api.friedman.jp/Friedman-cli/stable/orchestration.md): Decision tree and specs for single-shot DAG v2 (`frdc run`), async WAL jobs (`frdc job`), homotopy sweeps, and MCP server.
+- [Structural Macro & DSL](https://api.friedman.jp/Friedman-cli/stable/structural-macro.md): Mode A JSON builders and Mode B zero-eval AST DSL sandbox, solvers, Bayesian/moment estimators, checkpoints, and policy OPP.
+- [Recipes](https://api.friedman.jp/Friedman-cli/stable/recipes.md): 13 empirically verified end-to-end recipes spanning all 11 econometric pillars, DAGs, sweeps, async jobs, and MCP.
+- [Footguns & Recovery](https://api.friedman.jp/Friedman-cli/stable/footguns-and-recovery.md): Top-16 LLM agent footguns (including silent sweep exit-0) and symptom-to-RFC-6902 automated recovery playbook.
+
+## Reference
+
+- [Presets & Datasets](https://api.friedman.jp/Friedman-cli/stable/reference/presets-and-datasets.md): Auto-generated catalog of 33 structural presets, 15 blocks, 16 solvers, 10 estimators, 23 datasets, 36 DGPs, and 8 oracles.
+- [Errors & Environment](https://api.friedman.jp/Friedman-cli/stable/reference/errors-and-env.md): Auto-generated index of all 177 canonical error codes across 6 namespaces and all 35 FRDC_* environment variables.
+- [Complete Core Docs (Single File)](https://api.friedman.jp/Friedman-cli/stable/llms-full.txt): Concatenated markdown of all 9 core pages for single-shot LLM context ingestion.
+
+## Schemas
+
+- [Envelope v2 JSON Schema](https://api.friedman.jp/Friedman-cli/stable/schema/envelope-v2.json): Normative Draft 2020-12 contract for stdout result and error envelopes.
+- [DAG v2 JSON Schema](https://api.friedman.jp/Friedman-cli/stable/schema/dag-v2.json): Normative Draft 2020-12 contract for `frdc run` and MCP `frdc_run_dag` pipelines.
+
+## Optional
+
+- [Operation Index](https://api.friedman.jp/Friedman-cli/stable/reference/ops-index.md): Complete 461-operation table grouped by pillar with cost class, capability flags, and 1-line summaries.
+- [Runtime Architecture](https://api.friedman.jp/Friedman-cli/stable/internals/architecture.md): C99 FRDCACHE v3, Overwatch supervisor, FRDIPC v3/v2 framing, thread pools, caches, and standalone packaging.
