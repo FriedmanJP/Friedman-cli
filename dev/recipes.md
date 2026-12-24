@@ -29,7 +29,7 @@ frdc skill print --file recipes                 # frdc-op-smoke
 
 ## 2. Data Loading, Simulation & Multi-Handle Comparison (`data`, `core`)
 
-Use bare dataset names ONLY in `data.example --dataset`; use colon-prefixed `:denmark` in `--data`/`--handle` on all compute operations. See [MEMs data API](https://api.friedman.jp/MacroEconometricModels.jl/stable/api/data/) and [MEMs core API](https://api.friedman.jp/MacroEconometricModels.jl/stable/api/core/).
+Use bare dataset names ONLY in `data.example --dataset`; use colon-prefixed `:denmark` in `--data`/`--handle` on all compute operations (`data.example --list` enumerates all `23` keys across `20` TOMLs; `data.simulate --list` lists DGP kwargs passed via `--dgp-params`). See [MEMs data API](https://api.friedman.jp/MacroEconometricModels.jl/stable/api/data/) and [MEMs core API](https://api.friedman.jp/MacroEconometricModels.jl/stable/api/core/).
 
 ```bash
 frdc data example --dataset denmark --save den.jld2                                                                # frdc-op-smoke
@@ -102,7 +102,7 @@ frdc io bf hulten --handle net.jld2                                             
 
 ## 9. Structural Macro Preset, Solve, Policy Causal Effects & `--scout` (`structural`)
 
-Inspect presets, solve `woodford_2003`, and extract McKay–Wolf policy causal effects from `ws.jld2#irf` (note: in JSON `--params`, `--policy-shocks` MUST be string array `["1"]`, never `[1]`). See [MEMs structural API](https://api.friedman.jp/MacroEconometricModels.jl/stable/api/structural/):
+Inspect presets (`structural.preset --list` reports `--overrides` keys), solve `woodford_2003`, and extract McKay–Wolf policy causal effects from `ws.jld2#irf` (note: in JSON `--params`, `--policy-shocks` MUST be string array `["1"]`, never `[1]`). For `v2.2.0` policy extensions (`structural.policy.{optimal,modesty,lucas-wedge,spanning}`, `counterfactual-rule --action behavioral --cognitive-discount`), see [Structural Macro & DSL](https://api.friedman.jp/Friedman-cli/stable/structural-macro.md) and [MEMs structural API](https://api.friedman.jp/MacroEconometricModels.jl/stable/api/structural/):
 
 ```bash
 frdc structural preset --list                                                                                      # frdc-op-smoke
@@ -160,7 +160,7 @@ Run from file, inline, or stdin: `frdc run @pipeline.json`.
 
 ## 11. Homotopy Parameter Sweep & Overwatch Async Jobs (`sweep`, `job.*`, `control`)
 
-Sweep valid `woodford_2003` kwargs (`rho`, `r`) with homotopy warm-starting and single-lock atomic bundle persistence. **Always verify every row in `tables[1].columns.status == "ok"` and empty `warnings[]`** (see Footgun #16 in [Footguns & Automated Recovery](https://api.friedman.jp/Friedman-cli/stable/footguns-and-recovery.md)):
+Sweep valid `woodford_2003` kwargs (`rho`, `r`) with homotopy warm-starting and single-lock atomic bundle persistence. **Always verify every row in 0-based `tables[0].columns.status == "ok"` and empty `warnings[]`** (see Footgun #16 in [Footguns & Automated Recovery](https://api.friedman.jp/Friedman-cli/stable/footguns-and-recovery.md)):
 
 ```bash
 frdc sweep --preset woodford_2003 --grid '{"rho":[0.7,0.8,0.9],"r":{"min":0.7,"max":0.9,"steps":3}}' --metrics determined,residual_norm --homotopy --save-bundle sweep.jld2  # frdc-op-smoke
@@ -180,7 +180,7 @@ frdc --wait-ms 5000 --async-fallback estimate multivariate bvar --data :denmark 
 
 ## 12. Headless Plotting & Tri-Backend Reporting (`plotting`, `reporting`)
 
-Inspect plottability with `--describe`, render dark-theme `.svg`, emit LaTeX report verbatim via leading `--format latex`, and emit BibTeX citations via leading `--format text` + trailing `--format bibtex` ([MEMs plotting API](https://api.friedman.jp/MacroEconometricModels.jl/stable/api/plotting/), [MEMs reporting API](https://api.friedman.jp/MacroEconometricModels.jl/stable/api/reporting/)):
+Inspect plottability (`supported_kwargs`, `supported_flags`, and AST-extracted `views`) with `--describe`, render dark-theme `.svg`, emit LaTeX report verbatim via leading `--format latex`, and emit BibTeX citations via leading `--format text` + trailing `--format bibtex` ([MEMs plotting API](https://api.friedman.jp/MacroEconometricModels.jl/stable/api/plotting/), [MEMs reporting API](https://api.friedman.jp/MacroEconometricModels.jl/stable/api/reporting/)):
 
 ```bash
 frdc plot --handle ws.jld2#irf --describe                                                                          # frdc-op-smoke

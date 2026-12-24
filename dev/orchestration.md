@@ -35,7 +35,7 @@ cat pipeline.json | frdc run -    # Standard input
 
 | Top-Level Field | Type / Values | Default | Semantics |
 |:---|:---|:---|:---|
-| `schema_version` | `2` *(const)* | *(required)* | Normative DAG v2 schema version |
+| `schema_version` | `2` *(const)* | *(required)* | Normative DAG v2 schema version (`dag_version: 2` also accepted) |
 | `seed` | `integer \| null` | `42` | Root RNG seed; each node gets `Xoshiro(hash(seed, hash(node_id)))` |
 | `on_error` | `"fail_fast" \| "continue_independent"` | `"fail_fast"` | Cross-branch failure policy (CLI override: `--on-error`) |
 | `defaults` | `DagDefaults` | *(optional)* | Inherited `table_layout`, `detail`, `wire_precision`, `format` |
@@ -43,13 +43,13 @@ cat pipeline.json | frdc run -    # Standard input
 
 | Node Field | Required | Semantics |
 |:---|:---|:---|
-| `id` | Yes | Unique ID (`^[A-Za-z][A-Za-z0-9_.-]*$`), referenced downstream as `"$id"` or `"$id.field"` |
+| `id` | Yes | Unique dot-free ID (`^[A-Za-z][A-Za-z0-9_-]*$`), referenced downstream as `"$id"` or `"$id.field"` |
 | `op` | Yes | Canonical dot-ID of any enabled operation (subject to active 12-bit `--pillars` mask) |
 | `params` | No (`{}`) | Parameter object; `"$step_id"` resolves zero-copy handle from `ObjectArena`; `"$step_id.field"` extracts scalar/array fields |
 | `depends_on` | No (`[]`) | Explicit ordering edges beyond implicit `"$step_id"` refs |
-| `emit` | No (`true`) | `false` suppresses intermediate tables; or `{view, select, horizons, shocks, vars, max_rows, detail, table_layout}` |
+| `emit` | No (`true`) | `false` suppresses intermediate tables; or `{view, select, horizons, shocks, vars, max_rows >= 0, detail, table_layout}` |
 | `persist` | No (`null`) | Explicit JLD2 v2 target (`file.jld2` or `workspace.jld2#key`); no implicit temp files |
-| `plot` | No (`null`) | Path string or `{out, theme, var, shock, vars, var_labels, view, width, height, dpi, title}` |
+| `plot` | No (`null`) | Path string or `{out|path, theme, var, shock, vars, var_labels, view, width, height, dpi, title}` |
 | `report` | No (`null`) | `true`, `"text"\|"latex"\|"html"`, or `{backend, conf_level, repro, max_rows}` |
 
 ### Execution Guarantees
@@ -97,16 +97,16 @@ Long-running MCMC, SMC, HANK, or sweep jobs execute asynchronously under Overwat
 
 - **Targets**: Structural (`--preset`, `--dsl`, or `--handle`, reusing `GLOBAL_COMPILED_CACHE` 64-entry LRU IR cache) OR general op (`--op <dot.id>` + `--base-params '{...}'`, loading shared datasets once in `ObjectArena`).
 - **Grid Expansion (`--grid-mode`)**:
-  - `cartesian` (default): Full product; traverses in **boustrophedon snake order** when `--homotopy true` so each structural point warm-starts from its neighbor's steady state.
+  - `cartesian` (default): Full product; traverses in **boustrophedon snake order** when `--homotopy true` (chains steady states as warm starts in structural mode; snake-order traversal only in `--op` mode).
   - `zip`: Element-wise pairing across equal-length parameter lists.
-  - `sobol`: Deterministic low-discrepancy sequence seeded by `--seed`.
+  - `halton`: Cranley–Patterson randomly shifted Halton low-discrepancy sequence on the first 25 primes seeded by `--seed` (`sobol` accepted as legacy alias).
   - Numeric ranges accept explicit arrays (`[0.7, 0.8, 0.9]`) or range objects (`{"min": 0.7, "max": 0.9, "steps": 3}`). Default cap: `--max-points 512`.
-- **Sharding (`--shard auto|local|broker`)**: `--shard broker` distributes general `--op` sweep points across Overwatch workers ONLY when `--save-bundle` is **omitted**. Passing `--save-bundle out.jld2` **disables broker sharding** and runs locally so all succeeded point handles (`pt_0001`, ...) commit under one exclusive lock and one atomic `save_bundle_batch!` rename.
-- **CRITICAL Silent Exit-0 Trap**: `frdc sweep` returns exit `0` and envelope `status = "ok"` even if **100% of grid points fail** (for example, invalid preset kwargs or solver divergence). Agents MUST inspect `tables[1].columns.status` (`"ok"` vs `"error"`) and `warnings[]` (`"point i: ..."`), never exit code alone!
+- **Sharding (`--shard auto|local|broker`)**: `auto` currently runs locally. `--shard broker` distributes general `--op` sweep points across Overwatch workers ONLY when `--save-bundle` is **omitted**; passing `--save-bundle out.jld2` (for atomic single-lock `save_bundle_batch!`) or using structural mode emits a warning and runs locally.
+- **CRITICAL Silent Exit-0 Trap**: `frdc sweep` returns exit `0` and envelope `status = "ok"` even if **100% of grid points fail** (for example, invalid preset kwargs or solver divergence). Agents MUST inspect 0-based `tables[0].columns.status` (`"ok"` vs `"error"`) and `warnings[]` (`"point i: ..."`), never exit code alone!
 
 ## Multiplexed Pillar-Scoped MCP Server (`frdc serve --mcp`)
 
-`frdc serve --mcp` serves Model Context Protocol **`protocolVersion: "2024-11-05"`** over newline-delimited JSON-RPC 2.0 on stdio. In standalone C99 builds (`bin/frdc`), `mcp_proxy.c` loads `FRDCACHE v3` once at proxy start and answers `initialize`, `ping`, `tools/list`, `resources/list`, `resources/templates/list`, `resources/read`, `frdc_discover`, and `frdc_schema` in `< 1 ms` in-process with zero Julia spawn, multiplexing up to **`128`** concurrent out-of-order `tools/call` streams over `FRDIPC v3` to Overwatch.
+`frdc serve --mcp` serves Model Context Protocol **`protocolVersion: "2024-11-05"`** over newline-delimited JSON-RPC 2.0 on stdio. In standalone C99 builds (`bin/frdc`), `mcp_proxy.c` loads `FRDCACHE v3` and `share/frdc/frdc_search.sqlite` once at proxy start and answers `initialize`, `ping`, `tools/list`, `resources/list`, `resources/templates/list`, `resources/read`, `frdc_discover`, and `frdc_schema` (progressive operation schema discovery with optional pillar mask filter, mirroring `frdc_discover`) in `< 2 ms` in-process with zero Julia spawn, multiplexing up to **`128`** concurrent out-of-order `tools/call` streams over `FRDIPC v3` to Overwatch.
 
 ### Orthogonal Mode × Pillar Tool Exposure
 
@@ -115,7 +115,7 @@ Long-running MCMC, SMC, HANK, or sweep jobs execute asynchronously under Overwat
 | `all` *(default)* | `all` *(default)* | **`18`** | `7` control (`frdc_discover`, `frdc_exec`, `frdc_run_dag`, `frdc_handle`, `frdc_schema`, `frdc_job`, `frdc_sweep`) + `11` pillar routers (`frdc_core`..`frdc_plotting`) |
 | `all` | Scoped `k < 11` pillars | **`5 + k`** | `5` control (omits `frdc_exec`, `frdc_schema`) + `k` pillar routers (e.g., `multivariate,structural` = **`7`** tools) |
 | `minimal` | `all` or subset | **`6`** | `frdc_discover`, `frdc_exec`, `frdc_run_dag`, `frdc_handle`, `frdc_job`, `frdc_sweep` (enforces active `pillar_mask`) |
-| `flat` | Subset / `--ops` | **`<= 64`** | `5` control + direct leaf `frdc_<op_id_underscored>` tools (`--pillars structural` = `39` tools). Exceeding `64` returns JSON-RPC `-32602` (`usage/mcp-flat-cap`) |
+| `flat` | Subset / `--ops` | **`<= 64`** | `5` control + direct leaf `frdc_<op_id_underscored>` tools (`--pillars structural` = `43` tools). Exceeding `64` returns JSON-RPC `-32602` in C99 MCP (`usage/mcp-flat-cap`, Envelope v2 exit `2` in Julia CLI) |
 
 ### Self-Teaching Instructions & MCP Resources
 
@@ -131,8 +131,8 @@ Long-running MCMC, SMC, HANK, or sweep jobs execute asynchronously under Overwat
 | `frdc://docs/recipes` | `text/markdown` | Verified copy-paste CLI, DAG, sweep, async job, and MCP recipes across all 11 pillars |
 | `frdc://docs/skill` | `text/markdown` | Portable `agentskills.io` `SKILL.md` operational playbook for driving `frdc` |
 
-- **`resources/templates/list`**: Exposes `frdc://schema/{op_id}` (`application/json`), making every `ErrorPayload.schema_ref` live-dereferenceable via `resources/read` with full Draft 2020-12 `json_schema` and `cli_flags`.
-- **`resources/read`**: Returns `{"contents": [{"uri": ..., "mimeType": ..., "text": ...}]}` for any `frdc://docs/*` URI or registered `frdc://schema/<op_id>`. Unknown URIs or unregistered `op_id`s return JSON-RPC error **`-32002`** (`Resource not found`); missing or non-string `params.uri` returns **`-32602`**.
+- **`resources/templates/list`**: Exposes `frdc://schema/{op_id}` (`application/json`), making every canonical `ErrorPayload.schema_ref` live-dereferenceable via `resources/read` (enforcing the session `--pillars` mask) with full Draft 2020-12 `json_schema` and `cli_flags`.
+- **`resources/read`**: Returns `{"contents": [{"uri": ..., "mimeType": ..., "text": ...}]}` for any `frdc://docs/*` URI or permitted `frdc://schema/<op_id>`. Unknown URIs or unregistered `op_id`s return JSON-RPC error **`-32002`** (`Resource not found`); schemas outside `--pillars` return **`-32602`**; missing or non-string `params.uri` returns **`-32602`**.
 
 ### Progress, Cancellation, Detached Calls & Precedence
 

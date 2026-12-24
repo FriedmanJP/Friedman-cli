@@ -4,10 +4,14 @@
   "title": "Friedman-cli DAG Specification v2",
   "description": "Normative JSON Schema for single-shot in-memory multi-step econometric DAG pipelines executed via `frdc run` or MCP `frdc_run_dag`.",
   "type": "object",
-  "required": ["schema_version", "nodes"],
+  "required": ["nodes"],
   "additionalProperties": false,
   "properties": {
     "schema_version": {
+      "const": 2
+    },
+    "dag_version": {
+      "type": "integer",
       "const": 2
     },
     "seed": {
@@ -62,7 +66,7 @@
             "backend": { "type": "string", "enum": ["text", "latex", "html"], "default": "text" },
             "conf_level": { "type": ["number", "null"], "exclusiveMinimum": 0, "exclusiveMaximum": 1 },
             "repro": { "type": ["boolean", "null"] },
-            "max_rows": { "type": ["integer", "null"], "minimum": 1 }
+            "max_rows": { "type": ["integer", "null"], "minimum": 0 }
           }
         }
       ]
@@ -74,10 +78,14 @@
         { "type": "string", "minLength": 1 },
         {
           "type": "object",
-          "required": ["out"],
+          "anyOf": [
+            { "required": ["out"] },
+            { "required": ["path"] }
+          ],
           "additionalProperties": false,
           "properties": {
             "out": { "type": "string", "minLength": 1 },
+            "path": { "type": "string", "minLength": 1 },
             "theme": { "type": "string", "enum": ["default", "dark"], "default": "default" },
             "var": { "type": ["string", "integer", "null"] },
             "shock": { "type": ["string", "integer", "null"] },
@@ -135,7 +143,7 @@
                 { "type": "array", "items": { "type": "string" } }
               ]
             },
-            "max_rows": { "type": ["integer", "null"], "minimum": 1 },
+            "max_rows": { "type": ["integer", "null"], "minimum": 0 },
             "detail": { "type": "string", "enum": ["full", "summary"] },
             "table_layout": { "type": "string", "enum": ["columnar", "rows"] }
           }
@@ -149,7 +157,7 @@
       "properties": {
         "id": {
           "type": "string",
-          "pattern": "^[A-Za-z][A-Za-z0-9_.-]*$",
+          "pattern": "^[A-Za-z][A-Za-z0-9_-]*$",
           "description": "Unique step identifier referenced downstream as \"$id\"."
         },
         "op": {
@@ -165,7 +173,7 @@
         },
         "depends_on": {
           "type": "array",
-          "items": { "type": "string", "pattern": "^[A-Za-z][A-Za-z0-9_.-]*$" },
+          "items": { "type": "string", "pattern": "^[A-Za-z][A-Za-z0-9_-]*$" },
           "uniqueItems": true,
           "description": "Optional explicit ordering edges in addition to implicit \"$node_id\" parameter references."
         },
