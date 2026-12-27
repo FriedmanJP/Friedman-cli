@@ -1,0 +1,197 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://api.friedman.jp/Friedman-cli/stable/schema/dag-v2.json",
+  "title": "Friedman-cli DAG Specification v2",
+  "description": "Normative JSON Schema for single-shot in-memory multi-step econometric DAG pipelines executed via `frdc run` or MCP `frdc_run_dag`.",
+  "type": "object",
+  "required": ["nodes"],
+  "additionalProperties": false,
+  "properties": {
+    "schema_version": {
+      "const": 2
+    },
+    "dag_version": {
+      "type": "integer",
+      "const": 2
+    },
+    "seed": {
+      "type": ["integer", "null"],
+      "description": "Root deterministic RNG seed; each node derives an isolated Xoshiro stream via hash(seed, node_id)."
+    },
+    "on_error": {
+      "type": "string",
+      "enum": ["fail_fast", "continue_independent"],
+      "default": "fail_fast",
+      "description": "Error propagation policy across independent branches of the DAG."
+    },
+    "defaults": {
+      "$ref": "#/$defs/DagDefaults"
+    },
+    "nodes": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "$ref": "#/$defs/DagNode"
+      }
+    }
+  },
+  "$defs": {
+    "DagDefaults": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "table_layout": { "type": "string", "enum": ["columnar", "rows"] },
+        "detail": { "type": "string", "enum": ["full", "summary"] },
+        "wire_precision": {
+          "oneOf": [
+            { "const": "exact" },
+            { "type": "integer", "minimum": 0, "maximum": 16 }
+          ]
+        },
+        "format": {
+          "type": "string",
+          "enum": ["json", "ndjson", "csv", "text", "latex", "html"]
+        }
+      }
+    },
+    "ReportSpec": {
+      "oneOf": [
+        { "type": "null" },
+        { "type": "boolean" },
+        { "type": "string", "enum": ["text", "latex", "html"] },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "backend": { "type": "string", "enum": ["text", "latex", "html"], "default": "text" },
+            "conf_level": { "type": ["number", "null"], "exclusiveMinimum": 0, "exclusiveMaximum": 1 },
+            "repro": { "type": ["boolean", "null"] },
+            "max_rows": { "type": ["integer", "null"], "minimum": 0 }
+          }
+        }
+      ]
+    },
+    "PlotSpec": {
+      "oneOf": [
+        { "type": "null" },
+        { "type": "boolean" },
+        { "type": "string", "minLength": 1 },
+        {
+          "type": "object",
+          "anyOf": [
+            { "required": ["out"] },
+            { "required": ["path"] }
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "out": { "type": "string", "minLength": 1 },
+            "path": { "type": "string", "minLength": 1 },
+            "theme": { "type": "string", "enum": ["default", "dark"], "default": "default" },
+            "var": { "type": ["string", "integer", "null"] },
+            "shock": { "type": ["string", "integer", "null"] },
+            "vars": {
+              "oneOf": [
+                { "type": "null" },
+                { "type": "array", "items": { "type": "string" } }
+              ]
+            },
+            "var_labels": {
+              "oneOf": [
+                { "type": "null" },
+                { "type": "string" },
+                { "type": "array", "items": { "type": "string" } }
+              ]
+            },
+            "view": { "type": ["string", "null"] },
+            "width": { "type": ["integer", "null"], "minimum": 1 },
+            "height": { "type": ["integer", "null"], "minimum": 1 },
+            "dpi": { "type": ["integer", "null"], "minimum": 10, "maximum": 2400 },
+            "title": { "type": ["string", "null"] }
+          }
+        }
+      ]
+    },
+    "EmitSpec": {
+      "oneOf": [
+        { "type": "boolean" },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "view": { "type": ["string", "null"] },
+            "select": {
+              "oneOf": [
+                { "type": "null" },
+                { "type": "array", "items": { "type": "string" } }
+              ]
+            },
+            "horizons": {
+              "oneOf": [
+                { "type": "null" },
+                { "type": "array", "items": { "type": "integer", "minimum": 0 } }
+              ]
+            },
+            "shocks": {
+              "oneOf": [
+                { "type": "null" },
+                { "type": "array", "items": { "type": "string" } }
+              ]
+            },
+            "vars": {
+              "oneOf": [
+                { "type": "null" },
+                { "type": "array", "items": { "type": "string" } }
+              ]
+            },
+            "max_rows": { "type": ["integer", "null"], "minimum": 0 },
+            "detail": { "type": "string", "enum": ["full", "summary"] },
+            "table_layout": { "type": "string", "enum": ["columnar", "rows"] }
+          }
+        }
+      ]
+    },
+    "DagNode": {
+      "type": "object",
+      "required": ["id", "op"],
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "type": "string",
+          "pattern": "^[A-Za-z][A-Za-z0-9_-]*$",
+          "description": "Unique step identifier referenced downstream as \"$id\"."
+        },
+        "op": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Canonical operation dot-identifier (e.g. \"estimate.multivariate.var\")."
+        },
+        "params": {
+          "type": "object",
+          "additionalProperties": true,
+          "default": {},
+          "description": "Operation parameters; string values of the form \"$node_id\" resolve zero-copy from the DAG ObjectArena."
+        },
+        "depends_on": {
+          "type": "array",
+          "items": { "type": "string", "pattern": "^[A-Za-z][A-Za-z0-9_-]*$" },
+          "uniqueItems": true,
+          "description": "Optional explicit ordering edges in addition to implicit \"$node_id\" parameter references."
+        },
+        "persist": {
+          "type": ["string", "null"],
+          "description": "Optional destination .jld2 or workspace.jld2#key checkpoint path."
+        },
+        "report": {
+          "$ref": "#/$defs/ReportSpec"
+        },
+        "plot": {
+          "$ref": "#/$defs/PlotSpec"
+        },
+        "emit": {
+          "$ref": "#/$defs/EmitSpec",
+          "default": true
+        }
+      }
+    }
+  }
+}
