@@ -223,7 +223,6 @@ end
 
 function _handle_bounds(params::Dict{Symbol,Any}, ctx::ExecutionContext)
     obj = load_handle(params[:handle]; ctx = ctx)
-    obj isa MEM.NARDLModel && return MEM.test_bounds(obj)
     kw = Pair{Symbol,Any}[:alpha => params[:alpha], :cv_source => params[:cv_source]]
     params[:case] !== nothing && push!(kw, :case => params[:case])
     return MEM.test_bounds(obj; kw...)
@@ -429,7 +428,7 @@ function register_teststat_unitroot_coint_ops!()::Nothing
         _tu_p(:handle, :handle; req = true, desc = "Estimated ARDLModel or NARDLModel handle."),
         _tu_p(:case, :int; desc = "Pesaran-Shin-Smith deterministics case (1..5; defaults to model case).", ukw = :case),
         _tu_p(:alpha, :float; def = 0.05, desc = "Significance level (0.10, 0.05, 0.025, or 0.01).", ukw = :alpha),
-        _tu_p(:cv_source, :symbol; def = :pss, ch = ["pss"], desc = "Critical value table source.", ukw = :cv_source),
+        _tu_p(:cv_source, :symbol; def = :pss, ch = ["pss", "narayan"], desc = "Critical value table source (pss or narayan).", ukw = :cv_source),
     ], "Pesaran-Shin-Smith (2001) ARDL bounds test for level cointegration.", ["test", "cointegration", "bounds", "ardl"]; acc = true)
 
     _tu_reg!("test.andrews", :test_andrews, _handle_andrews, ParamSpec[

@@ -14,7 +14,7 @@ TOP FOOTGUNS:
 3. Silent sweep exit 0: check tables[0].columns.status (0-based) and warnings[].
 4. Bayesian: run structural.estimate --scout first (--economy prob.jld2; priors/observe take handles/JSON); keep --parallel auto on <32 GiB.
 5. MCP 64 KiB spill: narrow select/max_rows/slice_*, max_output_bytes=0, or handle.show spill .jld2.
-6. Never --save CompiledEconomy/LeontiefModel/GhoshModel/PlotOutput; pair --view with --select (presets: handle.show --view parameters).
+6. Never --save CompiledEconomy/PlotOutput; pair --view with --select (presets: handle.show --view parameters).
 SELF-HEAL: On retryable=true, apply /params/... RFC 6902 suggested_patch or read frdc://schema/{op_id} and retry (max 2x)."""
 
 const DOC_RESOURCE_SPECS = (
@@ -218,7 +218,7 @@ list_doc_resources()::Vector{Dict{String,Any}} = Dict{String,Any}[
     for (u, n, d, _) in DOC_RESOURCE_SPECS
 ]
 
-"""Return MCP `resources/templates/list` entries for live `frdc://schema/{op_id}` lookup."""
+"""Return MCP `resources/templates/list` entries for live `frdc://schema/{op_id}` and `frdc://okf/{concept_id}` lookup."""
 list_doc_resource_templates()::Vector{Dict{String,Any}} = Dict{String,Any}[
     Dict{String,Any}(
         "uriTemplate" => "frdc://schema/{op_id}",
@@ -226,9 +226,15 @@ list_doc_resource_templates()::Vector{Dict{String,Any}} = Dict{String,Any}[
         "description" => "Draft 2020-12 schema and CLI flags for any registered frdc operation.",
         "mimeType" => "application/json",
     ),
+    Dict{String,Any}(
+        "uriTemplate" => "frdc://okf/{concept_id}",
+        "name" => "OKF Concept Guide",
+        "description" => "Optional Open Knowledge Format v0.3 concept card (when frdc_search.sqlite includes okf_concepts).",
+        "mimeType" => "text/markdown",
+    ),
 ]
 
-"""Resolve an MCP `resources/read` URI (`frdc://docs/*` or `frdc://schema/<op_id>`)."""
+"""Resolve an MCP `resources/read` URI (`frdc://docs/*`, `frdc://schema/<op_id>`, or `frdc://okf/<concept_id>`)."""
 function read_doc_resource(
     uri::AbstractString;
     pillar_mask::UInt16 = PILLAR_ALL_MASK,
@@ -263,7 +269,52 @@ function read_doc_resource(
         end
         return Dict{String,Any}("contents" => Dict{String,Any}[Dict{String,Any}("uri" => u, "mimeType" => "application/json", "text" => JSON3.write(schema_dict))])
     end
+    if startswith(u, "frdc://okf/")
+        okf_id = strip(String(u[12:end]))
+        isempty(okf_id) && return nothing
+        rec = try
+            sqlite_read_okf(okf_id)
+        catch
+            nothing
+        end
+        if rec !== nothing && get(rec, "found", false) === true
+            body = String(get(rec, "body_md", ""))
+            return Dict{String,Any}("contents" => Dict{String,Any}[Dict{String,Any}("uri" => u, "mimeType" => "text/markdown", "text" => body)])
+        end
+        body_fs = _read_okf_from_dir(okf_id)
+        body_fs === nothing && return nothing
+        return Dict{String,Any}("contents" => Dict{String,Any}[Dict{String,Any}("uri" => u, "mimeType" => "text/markdown", "text" => body_fs)])
+    end
     return nothing
+end
+
+function _strip_okf_frontmatter(raw::AbstractString)::String
+    text = replace(String(raw), "\r\n" => "\n")
+    startswith(text, "---\n") || return text
+    rest = text[5:end]
+    m = match(r"(?m)^---\s*$", rest)
+    m === nothing && return text
+    body_start = nextind(rest, m.offset + ncodeunits(m.match) - 1)
+    return body_start <= ncodeunits(rest) ? String(lstrip(rest[body_start:end])) : ""
+end
+
+function _read_okf_from_dir(okf_id::AbstractString)::Union{Nothing,String}
+    norm_id = replace(strip(String(okf_id)), '\\' => '/')
+    (isempty(norm_id) || startswith(norm_id, "/") || occursin(':', norm_id) || occursin('\0', norm_id)) && return nothing
+    parts = split(norm_id, '/')
+    any(p -> isempty(p) || p == "." || p == "..", parts) && return nothing
+    eff_env = (ctx = ACTIVE_CTX[]; ctx !== nothing ? ctx.env : ENV)
+    okf_dir = strip(String(get(eff_env, "FRDC_OKF_DIR", "")))
+    (isempty(okf_dir) || !isdir(okf_dir)) && return nothing
+    base = try realpath(abspath(okf_dir)) catch; return nothing end
+    rel_file = endswith(lowercase(norm_id), ".md") ? parts : vcat(parts[1:(end - 1)], [parts[end] * ".md"])
+    cand = normpath(joinpath(base, rel_file...))
+    isfile(cand) || return nothing
+    real_cand = try realpath(cand) catch; return nothing end
+    sep = Sys.iswindows() ? "\\" : "/"
+    prefix = endswith(base, sep) ? base : (base * sep)
+    startswith(real_cand, prefix) || return nothing
+    return try _strip_okf_frontmatter(read(real_cand, String)) catch; nothing end
 end
 
 function _missing_skill_err(rel::String)::FrdcError

@@ -603,3 +603,119 @@ function _ss_parse_constraint(item, econ, ss_obj)
     end
     return ss_obj === nothing ? MEM.parse_constraint(expr, econ) : MEM.parse_constraint(expr, econ; ss = ss_obj)
 end
+
+const _SS_LINEAR_DET_BOOL_OPTS = ("allow_indeterminate", "check_determinacy", "strict", "silent")
+const _SS_CAPITAL_TIMING_CHOICES = ("auto", "end_of_period", "predetermined")
+
+function _ss_compatible_solvers(obj)::Tuple{Vector{String},String}
+    if obj isa MEM.Economy
+        if any(b -> b isa MEM.EndogenousPricingBlock, obj.blocks)
+            return (String["howard_vfi"], "howard_vfi")
+        elseif any(b -> b isa MEM.AbstractAgentBlock, obj.blocks)
+            return (String["ssj", "reiter", "krusell_smith"], "ssj")
+        elseif _se_is_ri_econ(obj)
+            return (String["rational_inattention"], "rational_inattention")
+        elseif (try MEM._has_sticky_info_spec(obj) catch; false end)
+            return (String["sticky_info"], "sticky_info")
+        elseif (try MEM._has_dispersed_info_spec(obj) catch; false end)
+            return (String["dispersed_info"], "dispersed_info")
+        elseif (try MEM._has_ge_ri_spec(obj) catch; false end)
+            return (String["rational_inattention"], "rational_inattention")
+        end
+        return (String["gensys", "klein", "blanchard_kahn", "perturbation", "projection", "pfi", "vfi"], "perturbation")
+    end
+    return (String["auto"], "auto")
+end
+
+function _ss_check_solver_compat(obj, slv_raw::AbstractString, solver::MEM.AbstractSolver)::Nothing
+    hasmethod(MEM.solve, Tuple{typeof(obj),typeof(solver)}) && return nothing
+    valid_solvers, rec = _ss_compatible_solvers(obj)
+    expected_str = join(valid_solvers, ", ")
+    tname = string(nameof(typeof(obj)))
+    throw(FrdcError(
+        "spec/invalid",
+        "Solver '$(slv_raw)' is not compatible with $(tname).";
+        exit_code = 4,
+        retryable = true,
+        field = "solver",
+        expected = expected_str,
+        got = String(slv_raw),
+        fix_hint = "Use a compatible solver for $(tname) (recommended: --solver $(rec); valid: $(expected_str)).",
+        suggested_patch = Dict{String,Any}[
+            Dict{String,Any}("op" => "replace", "path" => "/params/solver", "value" => rec),
+        ],
+        schema_ref = "frdc://schema/structural.solve",
+    ))
+end
+
+const _SS_PERTURBATION_ALIASES = ("perturbation", "gensys", "klein", "blanchard_kahn", "bk", "sparse_klein")
+
+function _ss_extract_solve_extra!(
+    slv_opts::Dict{String,Any}, slv_raw::AbstractString, obj, sc_val, params::Dict{Symbol,Any},
+)::Dict{String,Any}
+    extra = Dict{String,Any}()
+    if slv_raw in _SS_PERTURBATION_ALIASES
+        slv_raw == "perturbation" && !haskey(slv_opts, "order") && (slv_opts["order"] = params[:order])
+        eff_order = haskey(slv_opts, "order") ? _jint(slv_opts["order"], "solver_opts.order") : 1
+        if eff_order == 1
+            for k in _SS_LINEAR_DET_BOOL_OPTS
+                haskey(slv_opts, k) && (extra[k] = _jbool(pop!(slv_opts, k), "solver_opts.$(k)"))
+            end
+        end
+    elseif slv_raw in ("reiter", "winberry")
+        if haskey(slv_opts, "capital_timing")
+            ct_raw = pop!(slv_opts, "capital_timing")
+            if !(ct_raw isa AbstractString || ct_raw isa Symbol)
+                throw(FrdcError(
+                    "usage/invalid-solver-option",
+                    "Option ':capital_timing' must be one of: $(join(_SS_CAPITAL_TIMING_CHOICES, ", ")).";
+                    exit_code = 2, retryable = true, field = "solver_opts.capital_timing",
+                    expected = join(_SS_CAPITAL_TIMING_CHOICES, ", "), got = human_json_type(ct_raw),
+                    schema_ref = "frdc://schema/structural.solve",
+                ))
+            end
+            ct_str = lowercase(replace(strip(string(ct_raw)), "-" => "_"))
+            if !(ct_str in _SS_CAPITAL_TIMING_CHOICES)
+                best = _closest_candidate(ct_str, _SS_CAPITAL_TIMING_CHOICES)
+                patch = best === nothing ? nothing : Dict{String,Any}[
+                    Dict{String,Any}("op" => "replace", "path" => "/params/solver_opts/capital_timing", "value" => best),
+                ]
+                throw(FrdcError(
+                    "usage/invalid-solver-option",
+                    "Invalid 'capital_timing' value '$(ct_raw)' for Reiter solver.";
+                    exit_code = 2, retryable = true, field = "solver_opts.capital_timing",
+                    expected = join(_SS_CAPITAL_TIMING_CHOICES, ", "), got = string(ct_raw),
+                    fix_hint = best === nothing ?
+                        "Valid capital_timing values: $(join(_SS_CAPITAL_TIMING_CHOICES, ", "))." :
+                        "Did you mean '$(best)'? Valid values: $(join(_SS_CAPITAL_TIMING_CHOICES, ", ")).",
+                    suggested_patch = patch,
+                    schema_ref = "frdc://schema/structural.solve",
+                ))
+            end
+            extra["capital_timing"] = Symbol(ct_str)
+        end
+    elseif slv_raw in ("rational_inattention", "ri")
+        sc_val !== nothing && !haskey(slv_opts, "strategic_complementarity") && (slv_opts["strategic_complementarity"] = sc_val)
+        params[:horizon] !== nothing && !haskey(slv_opts, "horizon") && (slv_opts["horizon"] = params[:horizon])
+    elseif slv_raw == "ssj"
+        params[:horizon] !== nothing && !haskey(slv_opts, "T_horizon") && (slv_opts["T_horizon"] = params[:horizon])
+        for k in ("observables", "exogenous", "params", "rho", "sigma")
+            haskey(slv_opts, k) && (extra[k] = pop!(slv_opts, k))
+        end
+    elseif obj isa MEM.Economy && any(b -> b isa MEM.EndogenousPricingBlock, obj.blocks) && slv_raw == "howard_vfi"
+        for k in ("mode", "damping", "init_horizon", "threaded")
+            haskey(slv_opts, k) && (extra[k] = pop!(slv_opts, k))
+        end
+    end
+    return extra
+end
+
+function _ss_solve_with_builder(obj, slv_raw::AbstractString, opts::Dict{String,Any}, sc_val, ss_obj, params::Dict{Symbol,Any})
+    slv_opts = copy(opts)
+    extra = _ss_extract_solve_extra!(slv_opts, slv_raw, obj, sc_val, params)
+    solver = build_solver(slv_raw, slv_opts)
+    _ss_check_solver_compat(obj, slv_raw, solver)
+    kws = ss_obj === nothing ? Pair{Symbol,Any}[] : Pair{Symbol,Any}[:ss => ss_obj]
+    !isempty(extra) && _ss_append_opts!(kws, extra)
+    return MEM.solve(obj, solver; kws...)
+end

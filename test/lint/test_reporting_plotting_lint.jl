@@ -194,6 +194,17 @@ function _lint_plot_describe_coverage()
         isempty(desc["views"]) && push!(view_violations, "$(desc["type"]): delegating type missing views")
     end
 
+    # Explicit checks for Nowcast wrapper view discovery (M222-04)
+    for (nt, exp_views) in (
+        (_RPL_MEM.NowcastDFM, Set(["contributions", "heatmap", "overview"])),
+        (_RPL_MEM.NowcastBVAR, Set(["heatmap", "overview"])),
+        (_RPL_MEM.NowcastBridge, Set(["heatmap", "overview"])),
+    )
+        desc = Friedman.describe_plot_target_for_type(nt)
+        got = Set{String}(String.(desc["views"]))
+        got != exp_views && push!(view_violations, "$(desc["type"]): expected views $(sort!(collect(exp_views))), got $(sort!(collect(got)))")
+    end
+
     return (
         n_checked = n_checked,
         n_with_view = n_with_view,
@@ -245,9 +256,9 @@ end
         @test !isempty(_lint_plot_adapter("p = plot_result(obj); display_plot(p); save_plot(p, out)\n"))
     end
 
-    @testset "5.5 309-type plot --describe kwarg subset & :view completeness gate (#415)" begin
+    @testset "5.5 348-type plot --describe kwarg subset & :view completeness gate (#415, M222-04)" begin
         res = _lint_plot_describe_coverage()
-        @test res.n_checked >= 290
+        @test res.n_checked >= 340
         @test res.n_with_view >= 90
         @test isempty(res.kwarg_violations)
         @test isempty(res.view_violations)

@@ -49,10 +49,10 @@
 #include "search_sqlite.h"
 
 #ifndef FRDC_CLI_VERSION
-#  define FRDC_CLI_VERSION "2.1.0"
+#  define FRDC_CLI_VERSION "2.1.1"
 #endif
 #ifndef FRDC_MEMS_VERSION
-#  define FRDC_MEMS_VERSION "2.2.0"
+#  define FRDC_MEMS_VERSION "2.2.2"
 #endif
 #ifndef FRDC_JULIA_VERSION
 #  define FRDC_JULIA_VERSION "1.13"
@@ -1185,6 +1185,15 @@ static void mcp_handle_resource_templates_list(mcp_state_t *st, yyjson_val *id_v
     yyjson_mut_obj_add_str(doc, tpl, "mimeType", "application/json");
     yyjson_mut_arr_append(arr, tpl);
 
+    yyjson_mut_val *okf_tpl = yyjson_mut_obj(doc);
+    yyjson_mut_obj_add_str(doc, okf_tpl, "uriTemplate", "frdc://okf/{concept_id}");
+    yyjson_mut_obj_add_str(doc, okf_tpl, "name", "OKF Concept Guide");
+    yyjson_mut_obj_add_str(
+        doc, okf_tpl, "description",
+        "Optional Open Knowledge Format v0.3 concept card (when frdc_search.sqlite includes okf_concepts).");
+    yyjson_mut_obj_add_str(doc, okf_tpl, "mimeType", "text/markdown");
+    yyjson_mut_arr_append(arr, okf_tpl);
+
     yyjson_mut_val *res = yyjson_mut_obj(doc);
     yyjson_mut_obj_add_val(doc, res, "resourceTemplates", arr);
     mcp_emit_ok_result(st, id_val, doc, res);
@@ -1327,6 +1336,79 @@ static void mcp_handle_resources_read(
                     "usage/pillar-denied",
                     err_hint[0] ? err_hint : NULL);
                 return;
+            }
+        }
+    }
+
+    if (strncmp(uri, "frdc://okf/", 11U) == 0) {
+        const char *okf_id = uri + 11;
+        if (okf_id[0] != '\0' && strlen(okf_id) < 256U) {
+            char db_path[FRDC_PATH_MAX];
+            db_path[0] = '\0';
+            int have_db = 0;
+            const char *env_db = getenv("FRDC_SEARCH_DB");
+            if (env_db && env_db[0] != '\0') {
+                FILE *tf = fopen(env_db, "rb");
+                if (tf) {
+                    fclose(tf);
+                    snprintf(db_path, sizeof(db_path), "%s", env_db);
+                    have_db = 1;
+                }
+            }
+            if (!have_db) {
+                char exe_dir[FRDC_PATH_MAX];
+                if (frdc_get_exe_dir(exe_dir, sizeof(exe_dir)) == 0) {
+                    static const char *const rels[2] = {
+                        "/../share/frdc/frdc_search.sqlite",
+                        "/share/frdc/frdc_search.sqlite"
+                    };
+                    for (size_t ri = 0U; ri < 2U; ri++) {
+                        snprintf(db_path, sizeof(db_path), "%s%s", exe_dir, rels[ri]);
+                        FILE *tf = fopen(db_path, "rb");
+                        if (tf) {
+                            fclose(tf);
+                            have_db = 1;
+                            break;
+                        }
+                    }
+                }
+            }
+            if (have_db) {
+                char *ojson = NULL;
+                size_t olen = 0U;
+                int orc = frdc_search_read_okf_json(db_path, okf_id, &ojson, &olen);
+                if (orc == FRDC_SEARCH_OK && ojson) {
+                    yyjson_doc *odoc = yyjson_read(ojson, olen, 0);
+                    frdc_search_free(ojson);
+                    yyjson_val *oroot = odoc ? yyjson_doc_get_root(odoc) : NULL;
+                    yyjson_val *vfound = oroot ? yyjson_obj_get(oroot, "found") : NULL;
+                    if (vfound && yyjson_is_bool(vfound) && yyjson_get_bool(vfound)) {
+                        yyjson_val *vbody = yyjson_obj_get(oroot, "body_md");
+                        const char *body = (vbody && yyjson_is_str(vbody)) ? yyjson_get_str(vbody) : "";
+                        size_t blen = (vbody && yyjson_is_str(vbody)) ? yyjson_get_len(vbody) : 0U;
+                        yyjson_mut_doc *rdoc = yyjson_mut_doc_new(NULL);
+                        if (!rdoc) {
+                            yyjson_doc_free(odoc);
+                            mcp_emit_error(st, id_val, -32603, "Internal error: out of memory", NULL, NULL);
+                            return;
+                        }
+                        yyjson_mut_val *contents = yyjson_mut_arr(rdoc);
+                        yyjson_mut_val *entry = yyjson_mut_obj(rdoc);
+                        yyjson_mut_obj_add_strcpy(rdoc, entry, "uri", uri);
+                        yyjson_mut_obj_add_str(rdoc, entry, "mimeType", "text/markdown");
+                        yyjson_mut_obj_add_strn(rdoc, entry, "text", body, blen);
+                        yyjson_mut_arr_append(contents, entry);
+                        yyjson_mut_val *res = yyjson_mut_obj(rdoc);
+                        yyjson_mut_obj_add_val(rdoc, res, "contents", contents);
+                        mcp_emit_ok_result(st, id_val, rdoc, res);
+                        yyjson_mut_doc_free(rdoc);
+                        yyjson_doc_free(odoc);
+                        return;
+                    }
+                    if (odoc) yyjson_doc_free(odoc);
+                } else {
+                    frdc_search_free(ojson);
+                }
             }
         }
     }
@@ -3162,8 +3244,67 @@ static int mcp_run_posix(mcp_state_t *st) {
  * Public MCP proxy entrypoint
  * ------------------------------------------------------------------------- */
 
+static int mcp_validate_flat_cap(const frdc_pack_t *pack, const frdc_mcp_opts_t *opts) {
+    if (!pack || !opts || opts->mode != FRDC_MCP_MODE_FLAT) return 0;
+
+    char seen_names[FRDC_MCP_FLAT_CAP][128];
+    size_t seen_count = 0U;
+    snprintf(seen_names[seen_count++], sizeof(seen_names[0]), "frdc_discover");
+    snprintf(seen_names[seen_count++], sizeof(seen_names[0]), "frdc_run_dag");
+    snprintf(seen_names[seen_count++], sizeof(seen_names[0]), "frdc_handle");
+    snprintf(seen_names[seen_count++], sizeof(seen_names[0]), "frdc_job");
+    snprintf(seen_names[seen_count++], sizeof(seen_names[0]), "frdc_sweep");
+
+    if (pack->ops && yyjson_is_arr(pack->ops)) {
+        size_t idx = 0U, max = 0U;
+        yyjson_val *op_obj = NULL;
+        yyjson_arr_foreach(pack->ops, idx, max, op_obj) {
+            yyjson_val *v_id = yyjson_obj_get(op_obj, "id");
+            yyjson_val *v_bit = yyjson_obj_get(op_obj, "bit");
+            if (!v_id || !yyjson_is_str(v_id) || !v_bit || !yyjson_is_int(v_bit)) continue;
+
+            uint16_t bit = (uint16_t)yyjson_get_uint(v_bit);
+            if (bit == FRDC_PILLAR_CONTROL) continue;
+            yyjson_val *v_pil = yyjson_obj_get(op_obj, "pillar");
+            if (v_pil && yyjson_is_str(v_pil) && strcmp(yyjson_get_str(v_pil), "control") == 0) {
+                continue;
+            }
+            if ((bit & opts->pillar_mask) == 0U) continue;
+
+            const char *op_id = yyjson_get_str(v_id);
+            if (!frdc_ops_filter_matches(op_id, opts->ops_filter)) continue;
+
+            char leaf_name[128];
+            mcp_make_flat_leaf_name(op_id, leaf_name, sizeof(leaf_name));
+            int dup = 0;
+            for (size_t s = 0U; s < seen_count; s++) {
+                if (strcmp(seen_names[s], leaf_name) == 0) {
+                    dup = 1;
+                    break;
+                }
+            }
+            if (dup) continue;
+            if (seen_count >= FRDC_MCP_FLAT_CAP) {
+                return -1;
+            }
+            snprintf(seen_names[seen_count++], sizeof(seen_names[0]), "%s", leaf_name);
+        }
+    }
+    return 0;
+}
+
 int frdc_mcp_serve(const frdc_pack_t *pack, const frdc_mcp_opts_t *opts) {
     if (!pack || !opts) return 1;
+
+    if (mcp_validate_flat_cap(pack, opts) != 0) {
+        frdc_emit_error_envelope(
+            pack, "serve", "usage/mcp-flat-cap", 2, 1,
+            "MCP flat mode exceeded the hard cap of 64 tools.",
+            "mode", "<= 64 tools", "> 64 tools",
+            "Scope flat mode with --pillars <p1,p2> or --ops, or switch to --mode all or --mode minimal.",
+            0.0);
+        return 2;
+    }
 
     mcp_state_t st;
     memset(&st, 0, sizeof(st));

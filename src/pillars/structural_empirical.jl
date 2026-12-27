@@ -160,6 +160,12 @@ function _se_bayes_solver(prob::MEM.EstimationProblem)
         return slv.order > 1 ? (:perturbation, (order = slv.order,)) : (slv.method, NamedTuple())
     elseif slv isa MEM.Projection
         return (:projection, (degree = slv.degree, max_iter = slv.max_iter, tol = slv.tol))
+    elseif slv isa MEM.PFI
+        return (:pfi, (degree = slv.degree, damping = slv.damping, max_iter = slv.max_iter, tol = slv.tol))
+    elseif slv isa MEM.VFI
+        return (:vfi, (max_iter = slv.max_iter, tol = slv.tol, howard_steps = slv.howard_steps))
+    elseif slv isa MEM.SSJ
+        return (:ssj, (T_horizon = slv.T_horizon, n_reduced = slv.n_reduced))
     end
     return (:gensys, NamedTuple())
 end

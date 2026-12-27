@@ -247,11 +247,12 @@ end
             @test any(v -> v.name == "entries", binfo_views)
         end
 
-        # 3. Non-Gaussian SVAR (ICASVARResult) extracts impact_matrix, W, Q cleanly
+        # 3. Non-Gaussian SVAR (ICASVARResult) preserves "result" view #1 + impact_matrix, W, Q cleanly
         ica_res = _MEM.identify_fastica(var_fit; seed = 42)
         ica_views = Friedman.extract_tables(ica_res)
         @test !_has_type_stringification(ica_views)
         ica_names = Set(String[v.name for v in ica_views])
+        @test ica_views[1].name == "result"
         @test "impact_matrix" in ica_names && "W" in ica_names && "Q" in ica_names
 
         # 4. Single-vector, multi-length, matrix, vector-of-matrix, and dict structs
@@ -261,7 +262,7 @@ end
 
         nw = _MEM.NegativeWeightResult{Float64}(true, 1, -0.25, [0.75, 0.5, -0.25], [(2000, 2001), (2000, 2002), (2001, 2002)])
         nw_views = Friedman.extract_tables(nw)
-        @test !_has_type_stringification(nw_views) && any(v -> v.name == "weights", nw_views)
+        @test !_has_type_stringification(nw_views) && nw_views[1].name == "result" && any(v -> v.name == "weights", nw_views)
 
         id_diag = _MEM.IdentificationDiagnostics{Float64}([:alpha, :beta], [0.36, 0.99], 2, 2, 4, 2, [1.2, 0.4, 0.1], 1e-8, zeros(2, 1), true)
         id_views = Friedman.extract_tables(id_diag)
@@ -285,6 +286,7 @@ end
         brant = _MEM.BrantTestResult{Float64}(2.5, 0.28, 2, [1.1, 1.4], [0.2 0.3; 0.4 0.5])
         brant_views = Friedman.extract_tables(brant)
         @test !_has_type_stringification(brant_views)
+        @test brant_views[1].name == "result"
         @test any(v -> v.name == "test", brant_views) && any(v -> v.name == "per_variable", brant_views) && any(v -> v.name == "binary_coefs", brant_views)
 
         dss = _MEM.DSGEStateSpace{Float64}([0.5 0.0; 0.1 0.4], reshape([1.0, 0.0], 2, 1), [1.0 0.0], [0.0], fill(0.01, 1, 1), fill(1.0, 1, 1))

@@ -45,24 +45,6 @@ function _pe_method_kwargs(fn, argtypes::DataType)::Tuple{Set{Symbol},Bool}
     return entry
 end
 
-function _pe_supports_rng(fn, obj, argtypes::DataType, explicit::Set{Symbol}, has_slurp::Bool)::Bool
-    :rng in explicit && return true
-    has_slurp || return false
-    if fn === MEM.irf
-        return obj isa Union{MEM.FAVARModel,MEM.BayesianFAVARPosterior,MEM.MFVARPosterior,MEM.VECMModel,MEM.LPModel,MEM.SVARModel,MEM.SVECResult,MEM.LanneLuotoGMMResult,MEM.DSGEVARPosterior}
-    elseif fn === MEM.fevd
-        return obj isa Union{MEM.FAVARModel,MEM.BayesianFAVARPosterior,MEM.VECMModel,MEM.SVARModel,MEM.SVECResult,MEM.LanneLuotoGMMResult,MEM.DSGEVARPosterior}
-    elseif fn === MEM.historical_decomposition
-        return obj isa Union{MEM.FAVARModel,MEM.BayesianFAVARPosterior,MEM.VECMModel,MEM.SVARModel,MEM.SVECResult,MEM.LanneLuotoGMMResult}
-    elseif fn === MEM.forecast
-        return obj isa Union{MEM.FAVARModel,MEM.QuantileFactorGrid,MEM.MFVARPosterior}
-    end
-    return false
-end
-
-_pe_q_kw_ok(method::Symbol, k::Symbol, is_bayes::Bool)::Bool =
-    method === :arias ? (!is_bayes && k === :n_draws) : (method === :proxy && k === :normalize)
-
 function _pe_slurp_accepts_kw(fn, obj, k::Symbol, eff_method::Union{Nothing,Symbol})::Bool
     if fn === MEM.irf || fn === MEM.fevd || fn === MEM.historical_decomposition
         m = eff_method === nothing ? :cholesky : eff_method
@@ -318,6 +300,7 @@ function _handle_irf(params::Dict{Symbol,Any}, ctx::ExecutionContext)
         :normalize => params[:normalize],
         :from => params[:from],
         :sss_method => params[:sss_method],
+        :allow_indeterminate => _pe_indet_kw(obj, params),
     ]
     extra_keys = Set{Symbol}()
     _pe_append_extra!(cands, params[:extra], extra_keys)
@@ -370,6 +353,7 @@ function _handle_fevd(params::Dict{Symbol,Any}, ctx::ExecutionContext)
         :shock_names => params[:shock_names],
         :space => params[:space],
         :include_idiosyncratic => params[:include_idiosyncratic],
+        :allow_indeterminate => _pe_indet_kw(obj, params),
     ]
     return _pe_invoke_dynamic(fn, args, cands, ctx; op_id = "fevd")
 end
@@ -540,7 +524,9 @@ function _handle_predict(params::Dict{Symbol,Any}, ctx::ExecutionContext)
             fix_hint = "Provide an estimated model handle that supports fitted(), or omit --fitted.")
         return MEM.fitted(obj)
     elseif params[:newdata] !== nothing
-        X_new, _ = load_matrix_input(params[:newdata]; ctx = ctx)
+        X_new = obj isa Union{MEM.SURModel,MEM.ThreeSLSModel} ?
+            _pe_load_system_newdata(params[:newdata], ctx) :
+            load_matrix_input(params[:newdata]; ctx = ctx)[1]
         return _pe_invoke_dynamic(MEM.predict, (obj, X_new), Pair{Symbol,Any}[:kind => params[:kind]], ctx; op_id = "predict")
     elseif params[:horizons] !== nothing
         hasmethod(MEM.predict, Tuple{typeof(obj),Int}) || _pe_err(
@@ -589,7 +575,7 @@ function register_post_estimation_ops!()::Nothing
         "Compute structural or reduced-form impulse response functions for any supported model handle.",
         ParamSpec[
             h_model,
-            _pe_p(:horizons, :int; desc = "Forecast horizon H >= 1 (defaults to 20 when required by model; covers horizons 0..H-1 for VAR/SVAR/BVAR/VECM IRFs and 0..H for LP IRFs)."),
+            _pe_p(:horizons, :int; desc = "Forecast horizon H >= 1 (defaults to 20 when required by model; 0..H-1 (H rows) for VAR/SVAR/BVAR/MF-VAR/FAVAR/VECM/PVAR vs 0..H (H + 1 rows) for LP)."),
             _pe_p(:method, :symbol; desc = "Structural identification method (e.g. cholesky, long_run, sign, fastica, oirf, girf).", uk = :method),
             _pe_p(:shock, :string; desc = "Shock index or name (used by QVAR and single-shock models).", uk = :shock),
             _pe_p(:central, :symbol; choices = ["mean", "median"], desc = "Posterior central tendency for Bayesian handles.", uk = :central),
@@ -604,11 +590,12 @@ function register_post_estimation_ops!()::Nothing
             _pe_p(:normalize, :symbol; choices = ["unit_variance", "unit_effect"], desc = "Shock impact normalization.", uk = :normalize),
             _pe_p(:from, :symbol; choices = ["deterministic_ss", "stochastic_ss"], desc = "Starting point for higher-order perturbation IRFs (deterministic_ss or stochastic_ss).", uk = :from),
             _pe_p(:sss_method, :symbol; choices = ["pruned", "fixed_point"], desc = "Stochastic steady-state method when --from stochastic_ss (pruned or fixed_point).", uk = :sss_method),
+            _pe_p(:allow_indeterminate, :bool; default = false, desc = "Allow indeterminate DSGESolution IRFs instead of throwing DSGESolveError.", uk = :allow_indeterminate),
             _pe_p(:cumulative, :bool; default = false, desc = "Accumulate impulse responses via cumulative_irf."),
             _pe_p(:orth, :bool; desc = "Orthogonalized (true) vs generalized (false) IRF where supported."),
             _pe_p(:extra, :json; desc = "Optional model-specific keyword overrides forwarded via Base.kwarg_decl."),
         ],
-        :irf, [:method, :shock, :central, :ci_method, :n_boot, :n_draws, :conf_level, :quantiles, :shock_names, :space, :regime, :normalize, :from, :sss_method, :rng],
+        :irf, [:method, :shock, :central, :ci_method, :n_boot, :n_draws, :conf_level, :quantiles, :shock_names, :space, :regime, :normalize, :from, :sss_method, :allow_indeterminate, :rng],
         ["irf", "impulse-response", "post-estimation", "handle", "multivariate"])
 
     _pe_reg!("fevd", _handle_fevd,
@@ -629,8 +616,9 @@ function register_post_estimation_ops!()::Nothing
             _pe_p(:shock_names, :array_string; desc = "Structural shock labels.", uk = :shock_names),
             _pe_p(:space, :symbol; choices = ["factor", "panel"], desc = "Output space for StructuralDFM.", uk = :space),
             _pe_p(:include_idiosyncratic, :bool; desc = "Include idiosyncratic share for factor models.", uk = :include_idiosyncratic),
+            _pe_p(:allow_indeterminate, :bool; default = false, desc = "Allow indeterminate DSGESolution FEVD instead of throwing DSGESolveError.", uk = :allow_indeterminate),
         ],
-        :fevd, [:method, :central, :conf_level, :n_boot, :n_draws, :quantiles, :shock_names, :space, :include_idiosyncratic, :rng],
+        :fevd, [:method, :central, :conf_level, :n_boot, :n_draws, :quantiles, :shock_names, :space, :include_idiosyncratic, :allow_indeterminate, :rng],
         ["fevd", "variance-decomposition", "generalized-fevd", "post-estimation", "handle", "multivariate"])
 
     _pe_reg!("hd", _handle_hd,
@@ -653,7 +641,7 @@ function register_post_estimation_ops!()::Nothing
         ["hd", "historical-decomposition", "post-estimation", "handle", "multivariate"])
 
     _pe_reg!("forecast.run", _handle_forecast_run,
-        "Compute multi-step unconditional forecasts with uncertainty bands for any supported model handle.",
+        "Compute multi-step unconditional forecasts with uncertainty bands for any supported model handle (including VAR, BVAR, FAVAR, BayesianFAVARPosterior, MF-VAR, ARIMA, GARCH, and state-space models).",
         ParamSpec[
             h_model,
             _pe_p(:horizons, :int; default = 12, desc = "Forecast horizon H >= 1."),

@@ -10,12 +10,15 @@
 #
 # Usage:
 #   julia --startup-file=no --project=. tools/gen_search_db.jl \
-#       --output <path> [--source-stamp <uint64>]
+#       --output <path> [--source-stamp <uint64>] [--okf-dir <path>]
 
 using Friedman
 
 if !isdefined(@__MODULE__, :CatalogHarvest)
     include(joinpath(@__DIR__, "catalog_harvest.jl"))
+end
+if !isdefined(@__MODULE__, :OKFIngest)
+    include(joinpath(@__DIR__, "okf_ingest.jl"))
 end
 
 const _SEARCH_DB_SCHEMA_VERSION = 210
@@ -377,6 +380,23 @@ CREATE VIRTUAL TABLE ops_prose_fts USING fts5(
 );
 """
 
+const _OKF_SCHEMA_SQL = """
+CREATE TABLE okf_concepts (
+    okf_row INTEGER PRIMARY KEY,
+    okf_id TEXT NOT NULL UNIQUE,
+    title TEXT NOT NULL,
+    summary TEXT NOT NULL,
+    domain TEXT NOT NULL,
+    primary_ops_json TEXT NOT NULL,
+    body_md TEXT NOT NULL,
+    source_url TEXT NOT NULL
+);
+CREATE VIRTUAL TABLE okf_fts USING fts5(
+    okf_id, title, summary, domain, tags, body_md,
+    tokenize = 'porter unicode61 remove_diacritics 2'
+);
+"""
+
 function _exec_row!(st::Friedman.SqliteWriterStmt, vals...)::Nothing
     for (i, v) in enumerate(vals)
         Friedman.sqlite_build_bind!(st, i, v)
@@ -416,23 +436,30 @@ function _extra_meta_facets(spec::Friedman.OpSpec, harvest)
 end
 
 """
-    generate_search_db(output_path; source_stamp=0, repo_root=..., catalog_path=...)
+    generate_search_db(output_path; source_stamp=0, repo_root=..., catalog_path=..., okf_dir=nothing)
 
 Validate `schema/search_catalog.toml` against the live registry and
 `MacroEconometricModels/data/references.toml`, then write a deterministic
-`frdc_search.sqlite` catalog using `libfrdc_sqlite`.
+`frdc_search.sqlite` catalog using `libfrdc_sqlite`. When `okf_dir` (or
+`FRDC_OKF_DIR`) points to an OKF v0.3 bundle directory, optionally populates
+`okf_concepts` and `okf_fts`; otherwise omits both tables cleanly.
 """
 function generate_search_db(
     output_path::AbstractString;
     source_stamp::UInt64 = UInt64(0),
     repo_root::AbstractString = normpath(joinpath(@__DIR__, "..")),
     catalog_path::AbstractString = joinpath(repo_root, "schema", "search_catalog.toml"),
+    okf_dir::Union{Nothing,AbstractString} = nothing,
 )
     harvest = CatalogHarvest.harvest_catalog(;
         repo_root = repo_root, catalog_path = catalog_path,
         include_mcp = false, require_search_toml = true,
     )
     recs = _validate_and_collect_records(harvest)
+    resolved_okf = OKFIngest.resolve_okf_dir(; cli_dir = okf_dir)
+    real_op_ids = Set{String}(s.id for s in harvest.ops_raw)
+    okf_rows = resolved_okf === nothing ? NamedTuple[] : OKFIngest.ingest_okf_bundle(resolved_okf, real_op_ids)
+    has_okf = !isempty(okf_rows)
 
     abs_out = abspath(String(output_path))
     isdir(dirname(abs_out)) || mkpath(dirname(abs_out))
@@ -443,9 +470,10 @@ function generate_search_db(
         Friedman.sqlite_build_open(tmp_path) do db
             Friedman.sqlite_build_exec!(db, "PRAGMA journal_mode = OFF; PRAGMA synchronous = OFF;")
             Friedman.sqlite_build_exec!(db, _SCHEMA_SQL)
+            has_okf && Friedman.sqlite_build_exec!(db, _OKF_SCHEMA_SQL)
             Friedman.sqlite_build_exec!(db, "BEGIN IMMEDIATE;")
 
-            meta_pairs = sort!(Tuple{String,String}[
+            meta_pairs = Tuple{String,String}[
                 ("cli_version", harvest.cli_version), ("concept_count", string(length(recs.concept_rows))),
                 ("dataset_count", string(length(harvest.datasets))), ("dgp_count", string(length(harvest.dgps))),
                 ("mems_version", harvest.mems_version), ("op_count", string(length(harvest.ops_raw))),
@@ -453,7 +481,9 @@ function generate_search_db(
                 ("schema_version", string(_SEARCH_DB_SCHEMA_VERSION)), ("source_stamp", string(source_stamp)),
                 ("strict_alias_count", string(length(recs.alias_rows))),
                 ("workflow_edge_count", string(length(recs.edge_rows))),
-            ]; by = first)
+            ]
+            has_okf && push!(meta_pairs, ("okf_concept_count", string(length(okf_rows))))
+            sort!(meta_pairs; by = first)
             Friedman.sqlite_build_prepare(db, "INSERT INTO meta(key, value) VALUES (?1, ?2);") do st
                 for (k, v) in meta_pairs; _exec_row!(st, k, v); end
             end
@@ -525,9 +555,27 @@ function generate_search_db(
                 end
             end
 
+            if has_okf
+                sql_oc = "INSERT INTO okf_concepts(okf_row, okf_id, title, summary, domain, " *
+                         "primary_ops_json, body_md, source_url) VALUES (?1,?2,?3,?4,?5,?6,?7,?8);"
+                sql_of = "INSERT INTO okf_fts(rowid, okf_id, title, summary, domain, tags, body_md) " *
+                         "VALUES (?1,?2,?3,?4,?5,?6,?7);"
+                Friedman.sqlite_build_prepare(db, sql_oc) do st_oc
+                    Friedman.sqlite_build_prepare(db, sql_of) do st_of
+                        for (oidx, r) in enumerate(okf_rows)
+                            _exec_row!(st_oc, oidx, r.okf_id, r.title, r.summary, r.domain,
+                                       _stable_json_str(r.primary_ops), r.body_md, r.source_url)
+                            _exec_row!(st_of, oidx, replace(r.okf_id, r"[/_-]" => " ") * " " * r.okf_id,
+                                       r.title, r.summary, r.domain, r.tags, r.body_md)
+                        end
+                    end
+                end
+            end
+
             Friedman.sqlite_build_exec!(db, "COMMIT;")
             Friedman.sqlite_build_exec!(db, "INSERT INTO ops_exact_fts(ops_exact_fts) VALUES('optimize');")
             Friedman.sqlite_build_exec!(db, "INSERT INTO ops_prose_fts(ops_prose_fts) VALUES('optimize');")
+            has_okf && Friedman.sqlite_build_exec!(db, "INSERT INTO okf_fts(okf_fts) VALUES('optimize');")
             Friedman.sqlite_build_exec!(db, "PRAGMA user_version = $(_SEARCH_DB_SCHEMA_VERSION);")
             Friedman.sqlite_build_exec!(db, "VACUUM;")
         end
@@ -540,12 +588,13 @@ function generate_search_db(
     return (
         path = abs_out, bytes = filesize(abs_out), op_count = length(harvest.ops_raw),
         concept_count = length(recs.concept_rows), alias_count = length(recs.alias_rows),
-        edge_count = length(recs.edge_rows), source_stamp = source_stamp,
+        edge_count = length(recs.edge_rows), okf_count = length(okf_rows),
+        source_stamp = source_stamp,
     )
 end
 
 function _parse_cli_args(args::Vector{String})
-    out, stamp, i = "", UInt64(0), 1
+    out, stamp, okf_dir, i = "", UInt64(0), nothing, 1
     while i <= length(args)
         a = args[i]
         if a == "--output"
@@ -558,18 +607,23 @@ function _parse_cli_args(args::Vector{String})
             stamp = parse(UInt64, args[i + 1]); i += 2
         elseif startswith(a, "--source-stamp=")
             stamp = parse(UInt64, a[16:end]); i += 1
+        elseif a == "--okf-dir"
+            i + 1 <= length(args) || error("--okf-dir requires a directory path")
+            okf_dir = args[i + 1]; i += 2
+        elseif startswith(a, "--okf-dir=")
+            okf_dir = a[11:end]; i += 1
         else
             error("Unknown argument: $(a)")
         end
     end
-    isempty(out) && error("Usage: julia --startup-file=no --project=. tools/gen_search_db.jl --output <path> [--source-stamp <uint64>]")
-    return (output = out, source_stamp = stamp)
+    isempty(out) && error("Usage: julia --startup-file=no --project=. tools/gen_search_db.jl --output <path> [--source-stamp <uint64>] [--okf-dir <path>]")
+    return (output = out, source_stamp = stamp, okf_dir = okf_dir)
 end
 
 if abspath(PROGRAM_FILE) == @__FILE__
     opts = _parse_cli_args(ARGS)
-    stats = generate_search_db(opts.output; source_stamp = opts.source_stamp)
+    stats = generate_search_db(opts.output; source_stamp = opts.source_stamp, okf_dir = opts.okf_dir)
     println("Generated frdc_search.sqlite: $(stats.path) ($(round(stats.bytes / 1024; digits = 1)) KiB, " *
             "ops=$(stats.op_count), concepts=$(stats.concept_count), aliases=$(stats.alias_count), " *
-            "edges=$(stats.edge_count), stamp=$(stats.source_stamp))")
+            "edges=$(stats.edge_count), okf=$(stats.okf_count), stamp=$(stats.source_stamp))")
 end

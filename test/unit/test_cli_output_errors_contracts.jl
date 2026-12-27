@@ -361,4 +361,142 @@ using Friedman
             @test fe.schema_ref == "frdc://schema/estimate.multivariate.var"
         end
     end
+
+    @testset "6. v2.1.1 Regression Gates (UX-05/06/09..12, UX-15, UX-17, M222-06/07)" begin
+        mktempdir() do dir
+            ctx = Friedman.ExecutionContext(; request_id = "v211", cwd = dir, data_root = dir, format = :json)
+            ctx_t = Friedman.ExecutionContext(; request_id = "v211-t", cwd = dir, data_root = dir, format = :text)
+
+            # UX-05: JSON-array CLI flags preserve native types & reject malformed bracketed JSON
+            pc_th = Friedman.parse_cli_args(String["data", "truth", "--truth", "arma_spectrum", "--theta", "[0.1,-0.05]"]; ctx = ctx)
+            @test pc_th.raw_params["theta"] == Any[0.1, -0.05]
+            pc_tc = Friedman.parse_cli_args(String["data", "transform-tcode", "--data", ":fred_md", "--tcodes", "[5,5,1,1]"]; ctx = ctx)
+            @test pc_tc.raw_params["tcodes"] == Any[5, 5, 1, 1]
+            pc_cl = Friedman.parse_cli_args(String["estimate", "multivariate", "var", "--data", ":denmark", "--cols", "[\"LRM\",\"LRY\"]"]; ctx = ctx)
+            @test pc_cl.raw_params["cols"] == String["LRM", "LRY"]
+            err_bad_arr = try Friedman.parse_cli_args(String["data", "truth", "--truth", "arma_spectrum", "--theta", "[bad]"]; ctx = ctx); nothing catch ex; ex end
+            @test err_bad_arr isa Friedman.FrdcError && err_bad_arr.code == "usage/invalid-type"
+
+            # UX-06: -h hint, root text help global-flag choices & FRDC_FORMAT via ctx.env (zero ENV mutation)
+            err_h = try Friedman.parse_cli_args(String["-h"]; ctx = ctx); nothing catch ex; ex end
+            @test err_h isa Friedman.FrdcError && occursin("--help --out-format text", something(err_h.fix_hint, ""))
+            ec_rh, out_rh = Friedman.dispatch(String["--help"]; ctx = ctx_t)
+            @test ec_rh == 0 && occursin("{json|ndjson|csv|text|latex|html}", out_rh)
+            ctx_ef = Friedman.ExecutionContext(; request_id = "ef", cwd = dir, data_root = dir, env = Dict{String,String}("FRDC_FORMAT" => "text"))
+            @test Friedman.parse_cli_args(String["data", "example", "--dataset", "denmark"]; ctx = ctx_ef).globals.format === :text
+            @test Friedman.parse_cli_args(String["data", "example", "--dataset", "denmark", "--out-format", "json"]; ctx = ctx_ef).globals.format === :json
+            ctx_ef_bad = Friedman.ExecutionContext(; request_id = "efb", cwd = dir, data_root = dir, env = Dict{String,String}("FRDC_FORMAT" => "bogus"))
+            err_ef = try Friedman.parse_cli_args(String["data", "example"]; ctx = ctx_ef_bad); nothing catch ex; ex end
+            @test err_ef isa Friedman.FrdcError && err_ef.code == "usage/invalid-choice"
+
+            # UX-09: 2D numeric JSON matrix on math.safe-cholesky
+            ec_chol, out_chol = Friedman.dispatch(String[
+                "math", "safe-cholesky", "--matrix", "[[2.0,0.5],[0.5,1.0]]",
+            ]; ctx = ctx)
+            @test ec_chol == 0 && JSON3.read(out_chol)["status"] == "ok"
+
+            # UX-10: --out-format text report --backend latex|html emits full body (matching report.refs)
+            vfit = fixture_var_fit()
+            Friedman.save_handle(vfit, "var_ux.jld2"; ctx = ctx)
+            for bk in ("latex", "html")
+                ec_r, out_r = Friedman.dispatch(String[
+                    "--out-format", "text", "report", "--handle", "var_ux.jld2", "--backend", bk,
+                ]; ctx = ctx)
+                @test ec_r == 0 && length(out_r) > 200
+                @test (bk == "latex" ? occursin("\\begin", out_r) : occursin("<", out_r))
+            end
+            ec_rr, out_rr = Friedman.dispatch(String[
+                "--out-format", "text", "report", "refs", "--key", "johansen", "--format", "bibtex",
+            ]; ctx = ctx)
+            @test ec_rr == 0 && occursin("@article", lowercase(out_rr))
+
+            # UX-11: columnar NamedTuple row-oriented text tables (zero Bool[1], zero >6-row '…' truncation)
+            big_nt = (id = collect(1:10), status = [i <= 8 ? "ok" : "error" for i in 1:10], flag = [isodd(i) for i in 1:10])
+            big_txt, _ = Friedman.render_report(big_nt; backend = :text, max_rows = 20)
+            @test !occursin("…", big_txt) && occursin("10", big_txt)
+            one_nt = (ok = [true], kernel = ["bartlett"])
+            one_txt, _ = Friedman.render_report(one_nt; backend = :text)
+            @test occursin("true", one_txt) && !occursin("Bool[", one_txt) && occursin("bartlett", one_txt)
+
+            # UX-11: >=7-point sweep with failing + indeterminate phi_pi points emits warnings[] and error column
+            nk_dsl = """
+            @model TinySweepNK begin
+                @parameters begin
+                    beta = 0.99; kappa = 0.15; sigma = 1.0; phi_pi = 1.5; rho_a = 0.8
+                end
+                @variables y, pi_inf, r, a
+                @shocks eps_a
+                @equations begin
+                    :is => y[t] = 𝔼[y[t + 1]] - (1 / sigma) * (r[t] - 𝔼[pi_inf[t + 1]]) + a[t]
+                    :nkpc => pi_inf[t] = beta * 𝔼[pi_inf[t + 1]] + kappa * y[t]
+                    :tr => r[t] = phi_pi * pi_inf[t]
+                    :ex => a[t] = rho_a * a[t - 1] + eps_a[t]
+                end
+                @steady_state begin y = 0.0; pi_inf = 0.0; r = 0.0; a = 0.0 end
+            end
+            """
+            env_nk = Friedman.execute_op("structural.build", Dict{String,Any}("code" => nk_dsl), ctx; save = "nk_sw.jld2")
+            @test env_nk.status == "ok"
+            env_sw = Friedman.execute_op("sweep", Dict{String,Any}(
+                "handle" => "nk_sw.jld2",
+                "grid" => Dict("phi_pi" => Any[0.5, 0.7, 0.9, 1.2, 1.5, 2.0, "bad"]),
+                "metrics" => ["determined", "irf.y.0"],
+            ), ctx)
+            @test env_sw.status == "ok" && !isempty(env_sw.warnings)
+            @test hasproperty(env_sw.tables[1].columns, :error)
+            @test count(!=("ok"), env_sw.tables[1].columns[:status]) >= 1
+
+            # UX-12: export_julia_script normalizes "unknown" -> MEMS_VERSION, live BLAS config & seed=none (deterministic)
+            sc_norm = Friedman.export_julia_script(Dict{String,Any}(
+                "type" => "VARModel", "path" => "var_ux.jld2",
+                "manifest" => Dict{String,Any}("package_version" => "unknown", "blas_config" => "unknown", "seed" => nothing),
+            ))
+            @test occursin("v$(Friedman.MEMS_VERSION)", sc_norm) && !occursin("(unknown)", sc_norm) && occursin("seed=none (deterministic)", sc_norm)
+
+            # UX-15, M222-07: bare example dataset patch, @parameters comma hint, E_expect hint, VARModel residuals hint
+            env_bare = Friedman.execute_op("estimate.multivariate.var", Dict{String,Any}("data" => "denmark", "lags" => 2), ctx)
+            @test env_bare.status == "error" && env_bare.error.code == "data/not-found" && env_bare.error.retryable === true
+            @test env_bare.error.suggested_patch !== nothing && env_bare.error.suggested_patch[1]["value"] == ":denmark"
+
+            bad_comma_dsl = "@model BadC begin\n@parameters a = 1.0, b = 2.0\n@variables y\n@shocks e\n@equations begin y[t] = a * b + e[t] end\nend"
+            env_cm = Friedman.execute_op("structural.build", Dict{String,Any}("code" => bad_comma_dsl), ctx)
+            @test env_cm.status == "error" && env_cm.error.exit_code in (2, 4)
+            @test occursin("begin", something(env_cm.error.fix_hint, ""))
+
+            bad_eexp_dsl = "@model BadE begin\n@parameters rho = 0.5\n@variables y\n@shocks e\n@equations begin y[t] = E_expect(y[t+1]) + e[t] end\nend"
+            env_ee = Friedman.execute_op("structural.build", Dict{String,Any}("code" => bad_eexp_dsl), ctx)
+            @test env_ee.status == "error" && env_ee.error.code == "spec/invalid" && env_ee.error.exit_code == 4
+            @test occursin("𝔼", something(env_ee.error.fix_hint, ""))
+
+            env_lb = Friedman.execute_op("test.ljung-box", Dict{String,Any}("data" => "var_ux.jld2"), ctx)
+            @test env_lb.status == "error" && occursin("residuals", something(env_lb.error.fix_hint, ""))
+
+            # UX-17: cross-pillar synonyms (--depvar on did, --horizons on hamilton)
+            env_syn_did = Friedman.execute_op("estimate.regression.did", Dict{String,Any}("data" => ":mpdta", "depvar" => "lemp", "treatment" => "first_treat"), ctx)
+            @test env_syn_did.status == "error" && env_syn_did.error.retryable === true && env_syn_did.error.suggested_patch !== nothing
+            @test any(p -> p["path"] == "/params/outcome", env_syn_did.error.suggested_patch)
+            env_syn_ham = Friedman.execute_op("filter.hamilton", Dict{String,Any}("data" => ":gnp_hamilton", "horizons" => 8), ctx)
+            @test env_syn_ham.status == "error" && env_syn_ham.error.retryable === true && env_syn_ham.error.suggested_patch !== nothing
+            @test any(p -> p["path"] == "/params/horizon", env_syn_ham.error.suggested_patch)
+
+            # M222-06: indeterminate DSGESolution fails irf/fevd/structural.simulate without --allow-indeterminate, succeeds with it
+            env_nk_u = Friedman.execute_op("structural.update-params", Dict{String,Any}(
+                "handle" => "nk_sw.jld2", "overrides" => Dict("phi_pi" => 0.8),
+            ), ctx; save = "nk_ind_econ.jld2")
+            @test env_nk_u.status == "ok"
+            env_ind = Friedman.execute_op("structural.solve", Dict{String,Any}(
+                "handle" => "nk_ind_econ.jld2", "solver" => "perturbation", "order" => 1,
+                "solver_opts" => Dict("allow_indeterminate" => true, "silent" => true),
+            ), ctx; save = "nk_ind.jld2")
+            @test env_ind.status == "ok"
+            for op_ind in ("irf", "fevd", "structural.simulate")
+                kw_ind = op_ind == "structural.simulate" ? Dict{String,Any}("handle" => "nk_ind.jld2", "periods" => 10) : Dict{String,Any}("handle" => "nk_ind.jld2", "horizons" => 4)
+                e_fail = Friedman.execute_op(op_ind, kw_ind, ctx)
+                @test e_fail.status == "error" && e_fail.error.code == "model/dsge-solve"
+                @test occursin("allow-indeterminate", something(e_fail.error.fix_hint, ""))
+                kw_ok = merge(kw_ind, Dict{String,Any}("allow_indeterminate" => true))
+                @test Friedman.execute_op(op_ind, kw_ok, ctx).status == "ok"
+            end
+        end
+    end
 end

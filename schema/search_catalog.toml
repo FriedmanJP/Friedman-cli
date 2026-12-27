@@ -1,4 +1,4 @@
-# Declarative search catalog for Friedman-cli v2.1.0 (461 operations).
+# Declarative search catalog for Friedman-cli v2.1.1 (461 operations).
 # Consumed at build time by tools/catalog_harvest.jl and tools/gen_search_db.jl.
 # Verified at test time by assert_refs_catalog_parity(op_id, obj).
 

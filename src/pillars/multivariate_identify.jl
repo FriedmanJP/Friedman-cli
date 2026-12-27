@@ -491,11 +491,11 @@ function register_multivariate_identify_ops!()::Nothing
     h_bvar = _mvi_p(:handle, :handle; required = true, desc = "Estimated BVARPosterior handle.")
 
     _mvi_reg!("identify.cholesky", _handle_id_cholesky,
-        "Identify structural shocks via recursive lower-triangular Cholesky decomposition.",
+        "Identify structural shocks via recursive lower-triangular Cholesky decomposition (returns Q/B0 rotation tables; use estimate.multivariate.svar with recursive pattern for persisted SVARModel handles).",
         ParamSpec[h_var], :identify_cholesky, Symbol[], ["identify", "cholesky", "svar", "multivariate"]; produces = false, plot = false)
 
     _mvi_reg!("identify.long-run", _handle_id_long_run,
-        "Identify structural shocks via Blanchard-Quah long-run triangular restrictions.",
+        "Identify structural shocks via Blanchard-Quah long-run restrictions (returns Q/B0 rotation tables; use estimate.multivariate.svar with blanchard_quah pattern for persisted SVARModel handles).",
         ParamSpec[h_var], :identify_long_run, Symbol[], ["identify", "long-run", "blanchard-quah", "svar", "multivariate"]; produces = false, plot = false)
 
     _mvi_reg!("identify.sign", _handle_id_sign,

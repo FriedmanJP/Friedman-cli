@@ -550,7 +550,7 @@ function register_multivariate_factor_select_ops!()::Nothing
             _mvf_p(:factors, :int; default = 2, desc = "Number of latent factors r >= 1."),
             _mvf_p(:lags, :int; default = 2, desc = "VAR lag order p >= 1."),
             _mvf_p(:method, :symbol; default = :two_step, choices = ["two_step", "bayesian"], desc = "Estimation method.", uk = :method),
-            _mvf_p(:slow_indices, :array_int; desc = "Optional 1-based slow-moving variable indices for two-step factor rotation.", uk = :slow_indices),
+            _mvf_p(:slow_indices, :array_int; desc = "Optional 1-based slow-moving variable indices for factor rotation (two-step and Bayesian FAVAR).", uk = :slow_indices),
             _mvf_p(:n_draws, :int; default = 5000, desc = "Posterior draws for Bayesian FAVAR.", uk = :n_draws),
             _mvf_p(:burnin, :int; default = 1000, desc = "Burn-in draws for Bayesian FAVAR.", uk = :burnin),
         ]),
@@ -586,7 +586,7 @@ function register_multivariate_factor_select_ops!()::Nothing
             _mvf_p(:max_iter, :int; default = 100, desc = "Maximum EM iterations.", uk = :max_iter),
             _mvf_p(:tol, :float; desc = "EM convergence tolerance.", uk = :tol),
         ]),
-        :estimate_nowcast_dfm, [:r, :p, :idio, :blocks, :max_iter, :tol, :dates, :varnames], ["nowcast", "nowcast-dfm", "dfm", "multivariate", "estimate"]; plot = false)
+        :estimate_nowcast_dfm, [:r, :p, :idio, :blocks, :max_iter, :tol, :dates, :varnames], ["nowcast", "nowcast-dfm", "dfm", "multivariate", "estimate"])
 
     _mvf_reg!("estimate.multivariate.nowcast-bvar", _handle_est_nowcast_bvar,
         "Estimate a mixed-frequency Nowcasting Bayesian VAR.",
@@ -604,7 +604,7 @@ function register_multivariate_factor_select_ops!()::Nothing
             _mvf_p(:theta_cross0, :float; desc = "Cross-variable Litterman tightness.", uk = :theta_cross0),
         ]),
         :estimate_nowcast_bvar, [:lags, :tol, :max_iter, :lambda0, :theta0, :miu0, :alpha0, :prior, :theta_cross0, :dates, :varnames],
-        ["nowcast", "nowcast-bvar", "bvar", "multivariate", "estimate"]; plot = false)
+        ["nowcast", "nowcast-bvar", "bvar", "multivariate", "estimate"])
 
     _mvf_reg!("estimate.multivariate.nowcast-bridge", _handle_est_nowcast_bridge,
         "Estimate a Bridge Equation Nowcasting model linking monthly indicators to quarterly targets.",
@@ -615,7 +615,7 @@ function register_multivariate_factor_select_ops!()::Nothing
             _mvf_p(:lag_quarterly, :int; default = 1, desc = "Quarterly indicator lag order.", uk = :lagQ),
             _mvf_p(:lag_target, :int; default = 1, desc = "Target autoregressive lag order.", uk = :lagY),
         ]),
-        :estimate_nowcast_bridge, [:lagM, :lagQ, :lagY, :dates, :varnames], ["nowcast", "nowcast-bridge", "bridge", "multivariate", "estimate"]; plot = false)
+        :estimate_nowcast_bridge, [:lagM, :lagQ, :lagY, :dates, :varnames], ["nowcast", "nowcast-bridge", "bridge", "multivariate", "estimate"])
 
     # --- Selection Operations ---
 
@@ -652,7 +652,7 @@ function register_multivariate_factor_select_ops!()::Nothing
             _mvf_p(:method, :symbol; default = :bai_ng, choices = ["bai_ng", "ahn_horenstein", "onatski_ed"], desc = "Selection method.", uk = :method),
             _mvf_p(:standardize, :bool; default = true, desc = "Standardize columns.", uk = :standardize),
         ]),
-        :select_factors, [:method, :standardize], ["select", "factors", "bai-ng", "multivariate"]; produces = false, plot = false)
+        :select_factors, [:method, :standardize], ["select", "factors", "bai-ng", "multivariate"]; produces = false)
 
     _mvf_reg!("select.dynamic-factors", _handle_sel_dynamic_factors,
         "Jointly select Dynamic Factor Model factor count r and lag order p via AIC/BIC.",
@@ -670,7 +670,7 @@ function register_multivariate_factor_select_ops!()::Nothing
             _mvf_p(:max_factors, :int; desc = "Maximum candidate dynamic factors (default min(8, N-2))."),
             _mvf_p(:method, :symbol; default = :hallin_liska, choices = ["hallin_liska", "onatski", "bai_ng", "amengual_watson", "eigenvalue_ratio"], desc = "Selection criterion.", uk = :method),
         ]),
-        :select_gdfm_factors, [:method], ["select", "gdfm", "factors", "multivariate"]; produces = false, plot = false)
+        :select_gdfm_factors, [:method], ["select", "gdfm", "factors", "multivariate"]; produces = false)
 
     _mvf_reg!("select.qfm-factors", _handle_sel_qfm_factors,
         "Select number of quantile factors at quantile tau via rank-minimization and IC1-IC3.",
@@ -681,7 +681,7 @@ function register_multivariate_factor_select_ops!()::Nothing
             _mvf_p(:threshold_scale, :float; default = 1.0, desc = "Rank-minimization threshold multiplier.", uk = :threshold_scale),
             _mvf_p(:warn_boundary, :bool; default = true, desc = "Warn when selected rank hits boundary.", uk = :warn_boundary),
         ]),
-        :select_qfm_factors, [:method, :threshold_scale, :warn_boundary], ["select", "qfm", "quantile", "factors", "multivariate"]; produces = false, plot = false)
+        :select_qfm_factors, [:method, :threshold_scale, :warn_boundary], ["select", "qfm", "quantile", "factors", "multivariate"]; produces = false)
 
     return nothing
 end

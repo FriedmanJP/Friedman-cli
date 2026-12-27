@@ -1546,8 +1546,8 @@ static void ipc_emit_job_accepted_envelope(const frdc_ipc_frame_t *reply) {
     const char *state = "queued";
     const char *op_s = "job.submit";
     const char *next_action = "";
-    const char *cli_v = "2.1.0";
-    const char *mems_v = "2.2.0";
+    const char *cli_v = "2.1.1";
+    const char *mems_v = "2.2.2";
     const char *jl_v = "1.13";
     int64_t lane = 2;
     int64_t queue_pos = 0;

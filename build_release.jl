@@ -4,7 +4,7 @@
 # This file is part of Friedman-cli.
 # Licensed under GPL-3.0-only. See LICENSE for details.
 
-# Cross-platform standalone release builder for Friedman-cli (frdc) v2.1.0.
+# Cross-platform standalone release builder for Friedman-cli (frdc) v2.1.1.
 #
 # Supported release targets:
 #   - Linux x86_64 (.tar.gz via GitHub Releases)
@@ -578,7 +578,7 @@ for f in ("quickref.md", "footguns-and-recovery.md", "recipes.md"); cp(joinpath(
 cp(joinpath(_PROJECT_DIR, "skills", "friedman-cli"), joinpath(_BUILD_PROJECT_DIR, "skills", "friedman-cli"))
 
 const _ORIGINAL_TOML = TOML.parsefile(joinpath(_PROJECT_DIR, "Project.toml"))
-const _CLI_VERSION = string(get(_ORIGINAL_TOML, "version", "2.1.0"))
+const _CLI_VERSION = string(get(_ORIGINAL_TOML, "version", "2.1.1"))
 delete!(_ORIGINAL_TOML, "weakdeps")
 delete!(_ORIGINAL_TOML, "extensions")
 _ORIGINAL_TOML["deps"]["FFTW"] = string(_FFTW_UUID)

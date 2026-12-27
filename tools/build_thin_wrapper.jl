@@ -53,7 +53,7 @@ const _SQLITE_DEFINES = (
 function _read_build_versions(root::String)
     proj_path = joinpath(root, "Project.toml")
     proj = isfile(proj_path) ? TOML.parsefile(proj_path) : Dict{String,Any}()
-    cli_ver = string(get(proj, "version", "2.1.0"))
+    cli_ver = string(get(proj, "version", "2.1.1"))
 
     mems_ver = ""
     mf_path = joinpath(root, "Manifest.toml")
@@ -68,9 +68,9 @@ function _read_build_versions(root::String)
     end
     if isempty(mems_ver)
         compat = get(proj, "compat", Dict{String,Any}())
-        raw = string(get(compat, "MacroEconometricModels", "=2.2.0"))
+        raw = string(get(compat, "MacroEconometricModels", "=2.2.2"))
         mems_ver = lstrip(raw, ['=', '~', '^', ' ', '>'])
-        isempty(mems_ver) && (mems_ver = "2.2.0")
+        isempty(mems_ver) && (mems_ver = "2.2.2")
     end
 
     ver_file = joinpath(root, "VERSION")

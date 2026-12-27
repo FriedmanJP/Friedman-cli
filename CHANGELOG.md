@@ -2,6 +2,14 @@
 
 All notable changes to Friedman-cli (`frdc`) are documented in this file.
 
+## [2.1.1] - 2026-12-27
+
+`MacroEconometricModels = "=2.2.2"` parity, Overwatch/C99/CLI UX hardening (`UX-01..18`), and optional Tier-3 OKF (0.3) search (`#420`).
+
+- **`MacroEconometricModels v2.2.2` (`#436..#438`)**: Unified `true_var_irf`/`true_var_fevd` (`H >= 1`: `0..H-1`/`1..H`), `dof`-adjusted `VARModel` SEs (`vm.Sigma` stays ML), JLD2 v2 serialization for `LeontiefModel`/`GhoshModel`, multi-view preservation alongside `Tables.istable` (`"result"` + secondary views), `Nowcast{DFM,BVAR,Bridge}` plot views, `348` plottable types with `--alpha`, strict BK `--allow-indeterminate`, `Reiter` `capital_timing`, `causal-effects --normalize unit`, `NARDL` bounds + `narayan` CVs, `anderson-rubin` `twoway`/`driscoll_kraay`, `MFVARPosterior` RNG, multi-matrix `predict`, binary `{0,1}` treatment validation, and calendar-spaced `load_panel_input`.
+- **Overwatch, C99 Fastpaths & CLI UX (`#430..#434`)**: Detached idempotent `daemon start` (plus standalone hijack guard), C99 `--out-format text` fastpaths on `daemon.*` & `schema`, zero-spawn prefix errors, stale `.lock` pruning, JSON-array CLI flags & 2D numeric JSON matrices, `FRDC_FORMAT` default & root help choices, universal `error.schema_ref`, eager `--mode flat` cap check, full `--out-format text report --backend latex|html`, row-oriented `NamedTuple` text tables, `sweep` failure/indeterminacy warnings, `repro` `"unknown"` normalization, compatible solver guards, `DIDResult` unestimated horizon stripping/CI%/dedup header, `--var-labels` rename maps, DSL/container/synonym RFC 6902 self-healing, and explicit `0..H-1` vs `LP` `0..H` docs.
+- **Optional Tier-3 OKF (0.3) Search (`#420`)**: Added `tools/okf_ingest.jl`, `gen_search_db.jl --okf-dir` / `FRDC_OKF_DIR`, `schema --search --okf`, `schema --concept`, and MCP `frdc://okf/{concept_id}` (omitted cleanly when no OKF bundle is provided).
+
 ## [2.1.0] - 2026-12-23
 
 `MacroEconometricModels = "=2.2.0"`, SQLite+FTS5 discovery, SSOT help/CLI truthfulness, and Microsoft Store-only Windows `x64`/`ARM64` distribution (Julia `1.13+`).

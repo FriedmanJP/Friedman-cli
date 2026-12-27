@@ -1,23 +1,23 @@
 ---
 name: friedman-cli
-description: "Operate Friedman-cli (frdc v2.1.0) over MacroEconometricModels.jl v2.2.0 for econometrics, data cleaning/imputation, VAR/BVAR/SVAR/LP/IRF, regression/panel/DiD, unit-root/cointegration, IO/BF, structural DSGE/HANK/sovereign/RI/SAM, counterfactuals, DAGs, sweeps, jobs, plots, reports, and MCP."
+description: "Operate Friedman-cli (frdc v2.1.1) over MacroEconometricModels.jl v2.2.2 for econometrics, data cleaning/imputation, VAR/BVAR/SVAR/LP/IRF, regression/panel/DiD, unit-root/cointegration, IO/BF, structural DSGE/HANK/sovereign/RI/SAM, counterfactuals, DAGs, sweeps, jobs, plots, reports, and MCP."
 license: GPL-3.0-only
 ---
 
 # Friedman-cli (`frdc`) Agent Skill
 
-Drive `frdc` **v2.1.0** (`MacroEconometricModels.jl` `=2.2.0`) via Envelope v2 JSON, `< 10 ms` C99 / `< 2 ms` MCP SQLite+FTS5 discovery, and RFC 6902 self-healing.
+Drive `frdc` **v2.1.1** (`MacroEconometricModels.jl` `=2.2.2`) via Envelope v2 JSON, `< 10 ms` C99 / `< 2 ms` MCP SQLite+FTS5 discovery, and RFC 6902 self-healing.
 
 ## 1. Invocation Grammar & Handle Rules
 
 - **Form**: `frdc [leading globals] <op (1..3 tokens|dot-ID)> [--kebab val|--flag=val|--params '{...}'|@file|-] [trailing globals]`.
 - **Long-only**: Short flags fail (`usage/short-flag-unsupported`, exit `2`); negative numbers (`-1`, `-.5`) valid; bools support `--no-<flag>`.
 - **Shadowing & Aliases**: Trailing op flags shadow globals (13: `--vars`, `--horizons`, `--view`, `--seed`, `--shocks`, `--agent-id`, `--max-rows`, `--format`, `--conditions`, `--params`, `--save`, `--budget-wall-ms`, `--budget-ram-mb`). Put colliding globals **before** op or use 7 aliases anywhere (`--out-format`, `--slice-{horizons,shocks,vars,view,max-rows}`, `--caller-agent-id`).
-- **Targets, CIs & Bounds**: Regressions need `--depvar`; reg/VAR/LP coef CIs default `95%` (`--conf-level` overrides), macro/spectral/Bayesian `68%`, did/rdd/micro `90%`; VAR/LP IRF reports use 0-based `h=0..H-1`; bounds enforce `usage/out-of-range`.
+- **Targets, CIs & Bounds**: Regressions need `--depvar`; reg/VAR/LP coef CIs default `95%` (`--conf-level` overrides), macro/spectral/Bayesian `68%`, did/rdd/micro `90%`; IRF is `0..H-1` (VAR/truth) vs `0..H` (LP); bounds enforce `usage/out-of-range`; `FRDC_FORMAT` sets default output format.
 - **`--params` conflict**: Same key in `--params` + CLI fails (`usage/conflicting-options` + `suggested_patch`).
 - **6 positionals only**: `run <spec>`, `schema [<pillar>|<op>]`, `job.{status,result,cancel} <id>`, `job.wait <id>...`.
 - **Handles (JLD2 v2)**: `m.jld2` (no `#key`), `ws.jld2#key` (needs `#key`, list via `handle.keys`), `$step_id` / `$step_id.field` (DAG), 23 colon-prefixed `:example` sets (`:denmark`, `:stackloss`, `:grunfeld`, `:mpdta`, `:mp_shocks`, `:gnp_hamilton`, `:nile`, `:pwt`, `:wiot`, `:ddcg`, `:fred_md`, `:fred_qd`, `:mroz`, `:bea_io`, `:wiod_mrio`, `:us_nsa`, `:frb_daily`, etc.; bare only on `--dataset`), confined to `FRDC_DATA_ROOT`.
-- **Discovery & Offline Skill**: `frdc schema` -> `--search "<kw>"` -> `--op <id>` (`structural.preset --list`, `data.simulate --list`, `plot --describe`); `frdc --format text skill print [--file SKILL.md|recipes|structural-dsl|error-recovery|overwatch-env]`, `frdc skill install`; MCP `frdc://docs/{quickref,footguns,recipes,skill}` & `frdc://schema/{op_id}`.
+- **Discovery & Offline Skill**: `frdc schema` -> `--search "<kw>" [--okf]` / `--concept <id>` -> `--op <id>` (`structural.preset --list`, `data.simulate --list`, `plot --describe`); `frdc --format text skill print [--file SKILL.md|recipes|structural-dsl|error-recovery|overwatch-env]`, `frdc skill install`; MCP `frdc://docs/{quickref,footguns,recipes,skill}`, `frdc://schema/{op_id}`, `frdc://okf/{concept_id}`.
 
 ## 2. 12-Pillar Map (461 Operations)
 
@@ -36,7 +36,7 @@ Drive `frdc` **v2.1.0** (`MacroEconometricModels.jl` `=2.2.0`) via Envelope v2 J
 | `0x0200` | `reporting` | `2` | Polymorphic tri-backend report (text/latex/html) & citations | [reporting](https://api.friedman.jp/MacroEconometricModels.jl/stable/api/reporting/) |
 | `0x0400` | `plotting` | `1` | Headless SVG/PNG/PDF/HTML plotting (--describe, --var-labels, --batch) | [plotting](https://api.friedman.jp/MacroEconometricModels.jl/stable/api/plotting/) |
 | `0x0800` | `control` | `18` | schema, run (DAG), sweep, job.*, serve (MCP), daemon.*, cache.* | — |
-| `0x0FFF` | **Total** | **461** | `443` domain + `18` control (`frdc` v2.1.0 / MEMs v2.2.0) | [docs](https://api.friedman.jp/MacroEconometricModels.jl/stable/) |
+| `0x0FFF` | **Total** | **461** | `443` domain + `18` control (`frdc` v2.1.1 / MEMs v2.2.2) | [docs](https://api.friedman.jp/MacroEconometricModels.jl/stable/) |
 <!-- END GENERATED: PILLAR_TABLE -->
 
 ## 3. Execution Mode Decision Tree
@@ -51,13 +51,13 @@ Drive `frdc` **v2.1.0** (`MacroEconometricModels.jl` `=2.2.0`) via Envelope v2 J
 
 ## 4. Top-16 Footguns (Condensed)
 
-1. **Shadowing & IRF `0..H-1`**: Put colliding globals **before** op (or use `--slice-*`/`--out-format`/`--caller-agent-id`); VAR `irf --horizons H` indexes `0..H-1`.
+1. **Shadowing & IRF horizons**: Put colliding globals **before** op (or `--slice-*`/`--out-format`/`--caller-agent-id`); `VAR/SVAR/BVAR/MF-VAR/FAVAR/VECM/PVAR/data.truth` index `0..H-1`, `LP` indexes `0..H`.
 2. **String arrays**: `array_string` rejects JSON ints (`["1"]`, never `[1]`).
 3. **Unicode vs ASCII**: 48 presets take ASCII (`--overrides` / `--dgp-params`); DSL matches codepoints (`ρ` != `rho`); `handle.show --view parameters`.
 4. **DSL vs JSON**: `E_expect(...)` is JSON-only (`𝔼[...]` in `.jl`); 8 SAM blocks bare in DSL, not `Presets.*`.
 5. **`:example` colon**: `--data :denmark`; bare `denmark` only on `data.example --dataset`.
 6. **Single vs `#key`**: Never load bundle without `#key` or save `#key` into single `.jld2`.
-7. **Non-serializable**: Never `--save` `LeontiefModel`, `GhoshModel`, `CompiledEconomy`, `PlotOutput`.
+7. **Non-serializable & `identify.*`**: Never `--save` `CompiledEconomy`, `PlotOutput` (`LeontiefModel`/`GhoshModel` ARE serializable in v2.2.2); use `estimate.multivariate.svar` for persisted `SVARModel` handles vs `identify.{cholesky,long-run}` `Q` tables.
 8. **`--select` & `plot --describe`**: Pair `--view <name> --select <cols>`; check `plot --describe` (`supported_kwargs`, `supported_flags`, `views`) before `--var-labels`.
 9. **Structural handles**: `Economy` needs `--data`; `EstimationProblem` makes it optional; `priors`/`observe`/`moments` accept handles/JSON; `occbin` defaults `--no-anticipated`; `predictive --mode check` supports `--cols`; `Economy` supports `ge_unknowns`/`ge_targets`/`ge_shocks`.
 10. **Estimator opts**: `HMC`/`NUTS`=`burnin`, `SMC`=`n_smc`, `SMC2`=`n_smc`+`n_particles`, `DSGEVAR`=`n_particles`, `tpf`=`--measurement-error`.
@@ -77,4 +77,4 @@ Parse Envelope v2 stdout (`schema_version == 2`, exits `0..6`/`130`). If `status
 - [references/recipes.md](references/recipes.md) — Verified CLI, DAG, sweep, job, imputation & MCP recipes.
 - [references/structural-dsl.md](references/structural-dsl.md) — Mode A JSON, Mode B zero-`eval` DSL, solvers, `--scout`, counterfactuals & OPP.
 - [references/error-recovery.md](references/error-recovery.md) — Exits `0..6`/`130`, RFC 6902 patches, spill & sweep checks.
-- [references/overwatch-env.md](references/overwatch-env.md) — Overwatch T0–T4/DRR/AIMD, 32 GiB gate, WAL, all 30 user `FRDC_*` vars.
+- [references/overwatch-env.md](references/overwatch-env.md) — Overwatch T0–T4/DRR/AIMD, 32 GiB gate, WAL, all 32 user `FRDC_*` vars.

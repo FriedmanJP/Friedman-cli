@@ -1783,8 +1783,8 @@ static void ow_promote_one_job(ow_broker_t *ow, ow_job_t *j, int is_running) {
         if (adoc) {
             yyjson_mut_val *aroot = yyjson_mut_doc_get_root(adoc);
             if (aroot && yyjson_mut_is_obj(aroot)) {
-                const char *cli_v = (ow->pack && ow->pack->cli_version) ? ow->pack->cli_version : "2.1.0";
-                const char *mems_v = (ow->pack && ow->pack->mems_version) ? ow->pack->mems_version : "2.2.0";
+                const char *cli_v = (ow->pack && ow->pack->cli_version) ? ow->pack->cli_version : "2.1.1";
+                const char *mems_v = (ow->pack && ow->pack->mems_version) ? ow->pack->mems_version : "2.2.2";
                 const char *jl_v = (ow->pack && ow->pack->julia_version) ? ow->pack->julia_version : "1.13";
                 yyjson_mut_obj_add_str(adoc, aroot, "cli_version", cli_v);
                 yyjson_mut_obj_add_str(adoc, aroot, "mems_version", mems_v);
@@ -1865,8 +1865,8 @@ static char *ow_build_envelope_v2_error_str(
     yyjson_mut_val *root = yyjson_mut_obj(doc);
     yyjson_mut_doc_set_root(doc, root);
 
-    const char *cli_v = (ow->pack && ow->pack->cli_version) ? ow->pack->cli_version : "2.1.0";
-    const char *mems_v = (ow->pack && ow->pack->mems_version) ? ow->pack->mems_version : "2.2.0";
+    const char *cli_v = (ow->pack && ow->pack->cli_version) ? ow->pack->cli_version : "2.1.1";
+    const char *mems_v = (ow->pack && ow->pack->mems_version) ? ow->pack->mems_version : "2.2.2";
     const char *jl_v = (ow->pack && ow->pack->julia_version) ? ow->pack->julia_version : "1.13";
 
     yyjson_mut_obj_add_int(doc, root, "schema_version", 2);
@@ -2803,7 +2803,7 @@ static void ow_handle_hello(
     yyjson_mut_doc_set_root(doc, root);
 
     uint32_t crc = ow->pack ? ow->pack->header.crc32 : 0U;
-    const char *cli_v = (ow->pack && ow->pack->cli_version) ? ow->pack->cli_version : "2.1.0";
+    const char *cli_v = (ow->pack && ow->pack->cli_version) ? ow->pack->cli_version : "2.1.1";
 
     yyjson_mut_obj_add_bool(doc, root, "ok", true);
     yyjson_mut_obj_add_int(doc, root, "protocol_version", (int)FRDIPC_VERSION_3);
@@ -2869,7 +2869,7 @@ static void ow_handle_ping(
         yyjson_mut_arr_append(w_arr, wo);
     }
 
-    const char *cli_v = (ow->pack && ow->pack->cli_version) ? ow->pack->cli_version : "2.1.0";
+    const char *cli_v = (ow->pack && ow->pack->cli_version) ? ow->pack->cli_version : "2.1.1";
 
     yyjson_mut_obj_add_bool(doc, root, "ok", true);
     yyjson_mut_obj_add_bool(doc, root, "overwatch", true);
@@ -3577,8 +3577,8 @@ static void ow_handle_compute_req(
         if (adoc) {
             yyjson_mut_val *aroot = yyjson_mut_doc_get_root(adoc);
             if (aroot && yyjson_mut_is_obj(aroot)) {
-                const char *cli_v = (ow->pack && ow->pack->cli_version) ? ow->pack->cli_version : "2.1.0";
-                const char *mems_v = (ow->pack && ow->pack->mems_version) ? ow->pack->mems_version : "2.2.0";
+                const char *cli_v = (ow->pack && ow->pack->cli_version) ? ow->pack->cli_version : "2.1.1";
+                const char *mems_v = (ow->pack && ow->pack->mems_version) ? ow->pack->mems_version : "2.2.2";
                 const char *jl_v = (ow->pack && ow->pack->julia_version) ? ow->pack->julia_version : "1.13";
                 yyjson_mut_obj_add_str(adoc, aroot, "cli_version", cli_v);
                 yyjson_mut_obj_add_str(adoc, aroot, "mems_version", mems_v);

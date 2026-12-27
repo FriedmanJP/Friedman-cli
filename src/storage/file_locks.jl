@@ -155,9 +155,98 @@ function _ensure_lock_dir()::String
     end
 end
 
+const _STALE_LOCK_MAX_AGE_S = 3600.0
+const _LOCK_PRUNE_INTERVAL_NS = UInt64(300) * UInt64(1_000_000_000)
+const _LAST_LOCK_PRUNE_NS = Threads.Atomic{UInt64}(UInt64(0))
+const _WIN_OPEN_EXISTING = UInt32(3)
+const _WIN_FILE_FLAG_DELETE_ON_CLOSE = UInt32(0x04000000)
+
+function _try_prune_one_lock(path::String, max_age_s::Float64)::Bool
+    (endswith(path, ".lock") && !islink(path) && isfile(path)) || return false
+    st = try stat(path) catch; return false end
+    (time() - st.mtime) >= max_age_s || return false
+    @static if Sys.iswindows()
+        handle = ccall(
+            (:CreateFileW, "kernel32"), stdcall, Ptr{Cvoid},
+            (Cwstring, UInt32, UInt32, Ptr{Cvoid}, UInt32, UInt32, Ptr{Cvoid}),
+            path, _WIN_GENERIC_RW, UInt32(0), C_NULL,
+            _WIN_OPEN_EXISTING, _WIN_FILE_ATTRIBUTE_NORMAL | _WIN_FILE_FLAG_DELETE_ON_CLOSE, C_NULL,
+        )
+        handle == _WIN_INVALID_HANDLE_VALUE && return false
+        ccall((:CloseHandle, "kernel32"), stdcall, Cint, (Ptr{Cvoid},), handle)
+        return true
+    else
+        io = try open(path, "r+") catch; return false end
+        locked = false
+        removed = false
+        try
+            rawfd = Base.fd(io)
+            rc = ccall(:flock, Cint, (Cint, Cint), rawfd, _LOCK_EX | _LOCK_NB)
+            rc == 0 || return false
+            locked = true
+            fst = stat(io)
+            pst = try stat(path) catch; return false end
+            if pst.inode == fst.inode && (time() - fst.mtime) >= max_age_s
+                rm(path; force = true)
+                removed = true
+            end
+        catch
+            return false
+        finally
+            if locked
+                while true
+                    urc = ccall(:flock, Cint, (Cint, Cint), Base.fd(io), _LOCK_UN)
+                    (urc == 0 || Libc.errno() != Libc.EINTR) && break
+                end
+            end
+            close(io)
+        end
+        return removed
+    end
+end
+
+"""
+    _prune_stale_lockfiles!(lock_dir; max_age_s=3600.0, skip_path=nothing, force=false) -> Int
+
+Opportunistically remove sidecar `.lock` files older than `max_age_s` only after
+acquiring a non-blocking exclusive OS lock probe (or zero-share open on Windows).
+"""
+function _prune_stale_lockfiles!(
+    lock_dir::AbstractString;
+    max_age_s::Float64 = _STALE_LOCK_MAX_AGE_S,
+    skip_path::Union{Nothing,AbstractString} = nothing,
+    force::Bool = false,
+)::Int
+    isdir(lock_dir) || return 0
+    if !force
+        now_ns = time_ns()
+        prev_ns = _LAST_LOCK_PRUNE_NS[]
+        if prev_ns != UInt64(0) && now_ns >= prev_ns && (now_ns - prev_ns) < _LOCK_PRUNE_INTERVAL_NS
+            return 0
+        end
+        Threads.atomic_cas!(_LAST_LOCK_PRUNE_NS, prev_ns, now_ns) == prev_ns || return 0
+    end
+    skip_norm = skip_path === nothing ? nothing : _canonical_lock_key(skip_path)
+    removed = 0
+    entries = try readdir(lock_dir; join = true) catch; return 0 end
+    for entry in entries
+        if skip_norm !== nothing && _canonical_lock_key(entry) == skip_norm
+            continue
+        end
+        try
+            _try_prune_one_lock(entry, max_age_s) && (removed += 1)
+        catch
+        end
+    end
+    return removed
+end
+
 function _sidecar_lock_path(path::AbstractString)::String
+    lock_dir = _ensure_lock_dir()
     digest = bytes2hex(SHA.sha256(Vector{UInt8}(codeunits(_canonical_lock_key(path)))))
-    return joinpath(_ensure_lock_dir(), first(digest, 24) * ".lock")
+    target = joinpath(lock_dir, first(digest, 24) * ".lock")
+    _prune_stale_lockfiles!(lock_dir; skip_path = target)
+    return target
 end
 
 @static if Sys.iswindows()

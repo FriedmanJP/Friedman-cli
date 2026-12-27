@@ -55,7 +55,9 @@ extern "C" {
  *   ops_exact_fts(op_id, path_tokens, aliases_and_tags,
  *                 choices_and_flags, authors)  [rowid = ops.op_row]
  *   ops_prose_fts(summary, param_descriptions, concept_context) [rowid = ops.op_row]
- *   okf_fts / okf_concepts                                      [optional Tier 3]
+ *   okf_concepts(okf_row, okf_id, title, summary, domain,
+ *                primary_ops_json, body_md, source_url)       [optional Tier 3]
+ *   okf_fts(okf_id, title, summary, domain, tags, body_md)    [optional Tier 3]
  *
  * All query functions open db_path strictly read-only via SQLite URI
  * (?immutable=1), quote every FTS5 token safely, and never append prefix '*'
@@ -90,13 +92,25 @@ FRDC_SQLITE_API int frdc_search_suggest_op_json(
     size_t *out_len);
 
 /*
- * Read a concept graph node and its pillar-filtered ranked operations.
+ * Read a concept graph node and its pillar-filtered ranked operations,
+ * enriching from or falling back to optional Tier-3 okf_concepts when present.
  * Caller must release *out_json using frdc_search_free().
  */
 FRDC_SQLITE_API int frdc_search_read_concept_json(
     const char *db_path,
     const char *concept_id_utf8,
     uint32_t pillar_mask,
+    char **out_json,
+    size_t *out_len);
+
+/*
+ * Read a full Tier-3 OKF v0.3 concept card (including markdown body_md) by
+ * okf_id from optional okf_concepts.
+ * Caller must release *out_json using frdc_search_free().
+ */
+FRDC_SQLITE_API int frdc_search_read_okf_json(
+    const char *db_path,
+    const char *okf_id_utf8,
     char **out_json,
     size_t *out_len);
 

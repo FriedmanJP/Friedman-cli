@@ -21,10 +21,10 @@ using Tables
 
 const MEM = MacroEconometricModels
 const FRDC_VERSION = let v = pkgversion(@__MODULE__)
-    v === nothing ? "2.1.0" : string(v)
+    v === nothing ? "2.1.1" : string(v)
 end
 const MEMS_VERSION = let v = pkgversion(MacroEconometricModels)
-    v === nothing ? "2.2.0" : string(v)
+    v === nothing ? "2.2.2" : string(v)
 end
 
 public FRDC_VERSION, MEMS_VERSION
@@ -102,6 +102,7 @@ include("storage/repro.jl")
 include("storage/file_locks.jl")
 include("storage/jld2_store.jl")
 include("storage/bundle_batch.jl")
+include("io/container_hints.jl")
 include("io/containers.jl")
 
 # 4b. Dynamic pre-flight guardrails, semantic compute singleflight & optional Distributed burst mode
@@ -110,6 +111,7 @@ include("engine/compute_dedup.jl")
 include("engine/distributed_burst.jl")
 
 # 5. Headless plotting adapter
+include("plotting/plot_transforms.jl")
 include("plotting/plot_adapter.jl")
 
 # 6. CLI parser, schema discovery & dispatcher
@@ -121,6 +123,7 @@ include("cli/dispatch.jl")
 # 7. DAG executor, FRDIPC v2/v3 binary framing, resident daemon, pooled worker & concurrent MCP
 include("engine/dag.jl")
 include("engine/ipc.jl")
+include("engine/daemon_socket.jl")
 include("engine/daemon.jl")
 include("engine/worker.jl")
 include("engine/embedded_docs.jl")
@@ -152,6 +155,7 @@ include("pillars/timeseries_vol_nonlinear.jl")
 include("pillars/multivariate_estimate.jl")
 include("pillars/multivariate_factor_select.jl")
 include("pillars/multivariate_identify.jl")
+include("pillars/post_estimation_helpers.jl")
 include("pillars/post_estimation.jl")
 include("pillars/regression_cross.jl")
 include("pillars/regression_panel_gmm.jl")

@@ -28,6 +28,33 @@ function _repro_sanitize(val)
     end
 end
 
+function _resolve_live_blas_config()::String
+    for fn in (LinearAlgebra.BLAS.lbt_get_config, LinearAlgebra.BLAS.get_config)
+        try
+            cfg = replace(strip(string(fn())), r"\s+" => " ")
+            !isempty(cfg) && return cfg
+        catch
+        end
+    end
+    return "unknown"
+end
+
+function _normalize_repro_pkg_version(raw)::String
+    s = strip(string(raw === nothing ? "" : raw))
+    return (isempty(s) || lowercase(s) == "unknown") ? MEMS_VERSION : s
+end
+
+function _normalize_repro_blas_config(raw)::String
+    s = strip(string(raw === nothing ? "" : raw))
+    return (isempty(s) || lowercase(s) == "unknown") ? _resolve_live_blas_config() : s
+end
+
+function _normalize_manifest_dict!(out::Dict{String,Any})::Dict{String,Any}
+    haskey(out, "package_version") && (out["package_version"] = _normalize_repro_pkg_version(out["package_version"]))
+    haskey(out, "blas_config") && (out["blas_config"] = _normalize_repro_blas_config(out["blas_config"]))
+    return out
+end
+
 """
     manifest_to_dict(m) -> Dict{String,Any}
 
@@ -42,7 +69,7 @@ function manifest_to_dict(m)::Dict{String,Any}
         for (k, v) in m
             out[string(k)] = _repro_sanitize(v)
         end
-        return out
+        return _normalize_manifest_dict!(out)
     end
 
     target = m
@@ -63,7 +90,7 @@ function manifest_to_dict(m)::Dict{String,Any}
         end
         out[String(prop)] = _repro_sanitize(val)
     end
-    return out
+    return _normalize_manifest_dict!(out)
 end
 
 function _diff_dict_recursive!(
@@ -205,11 +232,11 @@ function export_julia_script(meta::AbstractDict)::String
     path_str = string(get(meta, "path", "model.jld2"))
     key_val = get(meta, "key", nothing)
     tname = string(get(meta, "type", "Handle"))
-    pkg_ver = string(get(m, "package_version", get(meta, "package_version", MEMS_VERSION)))
+    pkg_ver = _normalize_repro_pkg_version(get(m, "package_version", get(meta, "package_version", MEMS_VERSION)))
     jl_ver = string(get(m, "julia_version", get(meta, "julia_version", string(VERSION))))
     n_threads = get(m, "n_threads", Threads.nthreads())
     blas_threads = get(m, "blas_threads", 1)
-    blas_cfg = string(get(m, "blas_config", "unknown"))
+    blas_cfg = _normalize_repro_blas_config(get(m, "blas_config", "unknown"))
     rng_type = string(get(m, "rng_type", "Xoshiro"))
     seed_val = get(m, "seed", nothing)
     ts = string(get(m, "timestamp", get(meta, "created", "")))
@@ -225,7 +252,7 @@ function export_julia_script(meta::AbstractDict)::String
     println(io, "# Environment: MacroEconometricModels v", pkg_ver, " | Julia ", jl_ver,
             " | Threads=", n_threads, " | BLAS=", blas_threads, " (", blas_cfg, ")")
     println(io, "# Git SHA: ", git_sha)
-    println(io, "# RNG: ", rng_type, " | seed=", seed_val === nothing ? "unset" : string(seed_val))
+    println(io, "# RNG: ", rng_type, " | seed=", seed_val === nothing ? "none (deterministic)" : string(seed_val))
     payload_sha !== nothing && println(io, "# payload_sha256: ", payload_sha)
     data_sha !== nothing && println(io, "# data_sha256: ", data_sha)
     spec_sha !== nothing && println(io, "# spec_sha256: ", spec_sha)

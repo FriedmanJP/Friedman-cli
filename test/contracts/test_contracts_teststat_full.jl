@@ -118,6 +118,7 @@ end
             _tstf_ok("test.gregory-hansen", Dict{String,Any}("data" => "coint2.jld2", "lags" => "1"), ctx)
             _tstf_ok("test.bounds", Dict{String,Any}("handle" => "ardl_m.jld2"), ctx)
             _tstf_ok("test.bounds", Dict{String,Any}("handle" => "nardl_m.jld2"), ctx)
+            _tstf_ok("test.bounds", Dict{String,Any}("handle" => "nardl_m.jld2", "cv_source" => "narayan"), ctx)
 
             _tstf_ok("test.andrews", Dict{String,Any}("data" => "reg3.jld2", "depvar" => "y", "indepvars" => ["x"]), ctx)
             _tstf_err("test.andrews", Dict{String,Any}("data" => "reg3.jld2"), ctx, "usage/missing-required")
@@ -217,6 +218,21 @@ end
             _tstf_ok("test.sargan", Dict{String,Any}("handle" => "lpiv_over.jld2", "horizon" => 1), ctx)
             _tstf_ok("test.sargan", Dict{String,Any}("handle" => "lpiv_over.jld2", "horizon" => 1, "response" => 2), ctx)
             _tstf_ok("test.anderson-rubin", Dict{String,Any}("handle" => "iv_m.jld2", "beta0" => [1.0]), ctx)
+            # M222-16: twoway & driscoll_kraay require PanelIVModel time_ids
+            N_ar, T_ar = 10, 6
+            gid_ar = repeat(collect(1:N_ar); inner = T_ar)
+            tid_ar = repeat(collect(1:T_ar); outer = N_ar)
+            px_ar = randn(rng, N_ar * T_ar); pz_ar = randn(rng, N_ar * T_ar); pu_ar = randn(rng, N_ar * T_ar)
+            pe_ar = 0.7 .* pz_ar .+ 0.4 .* pu_ar
+            py_ar = 0.5 .* px_ar .+ 1.2 .* pe_ar .+ pu_ar
+            pd_ar = _TSTF_MEM.PanelData{Float64}(
+                hcat(py_ar, px_ar, pe_ar, pz_ar), ["y", "x", "e", "z"], _TSTF_MEM.Yearly,
+                ones(Int, 4), gid_ar, tid_ar, nothing, ["u$i" for i in 1:N_ar], N_ar, 4, N_ar * T_ar, true, "piv_ar", Dict{String,String}(), Symbol[], nothing,
+            )
+            Friedman.save_handle(pd_ar, "pd_ar.jld2"; ctx = ctx)
+            _tstf_ok("estimate.regression.panel-iv", Dict{String,Any}("data" => "pd_ar.jld2", "depvar" => "y", "exog" => ["x"], "endog" => ["e"], "instruments" => ["z"], "model" => "fe"), ctx; save = "piv_m.jld2")
+            _tstf_ok("test.anderson-rubin", Dict{String,Any}("handle" => "piv_m.jld2", "beta0" => [1.2], "cov_type" => "driscoll_kraay"), ctx)
+            _tstf_ok("test.anderson-rubin", Dict{String,Any}("handle" => "piv_m.jld2", "beta0" => [1.2], "cov_type" => "twoway"), ctx)
             _tstf_ok("test.weak-instruments", Dict{String,Any}("handle" => "iv_m.jld2"), ctx)
             _tstf_ok("test.weak-instruments", Dict{String,Any}("f_stats" => [15.2, 4.1]), ctx)
             _tstf_err("test.weak-instruments", Dict{String,Any}(), ctx, "usage/missing-required")
@@ -229,7 +245,7 @@ end
             ctx_g2 = Friedman.ExecutionContext(; request_id = "gng2", cwd = dir, data_root = dir, seed = UInt64(9911), rng = Random.Xoshiro(9911), format = :json)
             gng1 = _tstf_ok("test.gaussian-vs-nongaussian", Dict{String,Any}("handle" => "v1.jld2"), ctx_g1)
             gng2 = _tstf_ok("test.gaussian-vs-nongaussian", Dict{String,Any}("handle" => "v1.jld2"), ctx_g2)
-            @test gng1.tables[1].columns == gng2.tables[1].columns
+            @test isequal(gng1.tables[1].columns, gng2.tables[1].columns)
             _tstf_ok("test.fundamentalness", Dict{String,Any}("handle" => "v1.jld2", "max_lag" => 2, "n_boot" => 15), ctx)
 
             # Normality (5 ops: via VAR handle, RegModel handle, raw data, error)

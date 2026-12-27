@@ -5,7 +5,7 @@
 # Licensed under GPL-3.0-only. See LICENSE for details.
 
 const _SP_LIN_SOLVERS = ["gensys", "klein", "blanchard_kahn"]
-const _SP_NORM_CHOICES = ["none", "instrument_impact"]
+const _SP_NORM_CHOICES = ["none", "instrument_impact", "unit"]
 const _SP_CF_ACTIONS = ["rule", "forecast", "history", "moments", "behavioral"]
 const _SP_CF_METHODS = ["auto", "exact", "ls", "minnorm"]
 const _SP_CF_MODES = ["news", "surprise"]
@@ -547,7 +547,7 @@ function register_structural_policy_ops!()::Nothing
             _sp_p(:outcomes, :json; required = true, desc = "Outcome mapping JSON object or array."),
             _sp_p(:instruments, :json; desc = "Optional instrument mapping JSON object or array."),
             _sp_p(:horizon, :int; desc = "Truncation horizon H.", uk = :H),
-            _sp_p(:normalize, :symbol; default = :none, choices = _SP_NORM_CHOICES, desc = "Impact normalization mode.", uk = :normalize),
+            _sp_p(:normalize, :symbol; default = :none, choices = _SP_NORM_CHOICES, desc = "Impact normalization mode (none, instrument_impact, or alias unit for empirical handles).", uk = :normalize),
             _sp_p(:n_draws, :int; default = 500, desc = "Uncertainty draws for LP/Arias/RobustBayes/TVPVAR handles.", uk = :n_draws),
             _sp_p(:regime, :symbol; default = :expansion, choices = _SP_REGIMES, desc = "State regime for StateLPModel.", uk = :regime),
             _sp_p(:rule_closure, :symbol; default = :market, choices = _SP_CLOSURES, desc = "Rate-wedge closure mode for Economy/SSJ/MultiBlockSteadyState.", uk = :rule_closure),

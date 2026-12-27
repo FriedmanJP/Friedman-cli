@@ -87,7 +87,8 @@ end
             _regf_ok("estimate.regression.elastic-net", Dict{String,Any}("data" => "cs.jld2", "depvar" => "y", "indepvars" => ["x1", "x2"], "lambda" => "cv", "nfolds" => 3, "alpha" => 0.5), ctx)
             _regf_err("estimate.regression.lasso", Dict{String,Any}("data" => "cs.jld2", "depvar" => "y", "indepvars" => ["x1"], "lambda" => "not_num"), ctx, "usage/invalid-type")
 
-            _regf_ok("estimate.regression.robust", Dict{String,Any}("data" => "cs.jld2", "depvar" => "y", "indepvars" => ["x1", "x2"], "psi" => "huber", "tuning_k" => 1.345, "tol" => 1e-5), ctx)
+            _regf_ok("estimate.regression.robust", Dict{String,Any}("data" => "cs.jld2", "depvar" => "y", "indepvars" => ["x1", "x2"], "psi" => "huber", "tuning_k" => 1.345, "tol" => 1e-5), ctx; save = "robust1.jld2")
+            _regf_ok("predict", Dict{String,Any}("handle" => "robust1.jld2", "newdata" => "[[1.0, 0.5, -0.5], [1.0, -0.2, 0.4]]"), ctx)
             _regf_ok("estimate.regression.tobit", Dict{String,Any}("data" => "cs.jld2", "depvar" => "y_pos", "indepvars" => ["x1", "x2"], "lower" => 0.0), ctx; save = "tobit1.jld2")
             _regf_ok("estimate.regression.truncreg", Dict{String,Any}("data" => "cs.jld2", "depvar" => "y_tr", "indepvars" => ["x1", "x2"], "lower" => 0.0), ctx)
             _regf_ok("estimate.regression.heckman", Dict{String,Any}(
@@ -103,9 +104,13 @@ end
             _regf_ok("estimate.regression.sur", Dict{String,Any}(
                 "data" => "cs.jld2", "equations" => eqs,
                 "restrict" => Dict("R" => [[0.0, 1.0, 0.0, 0.0, -1.0, 0.0]], "q" => [0.0]),
-            ), ctx)
+            ), ctx; save = "sur1.jld2")
             _regf_err("estimate.regression.sur", Dict{String,Any}("data" => "cs.jld2", "equations" => eqs, "restrict" => Dict("R" => [[1.0]])), ctx, "usage/invalid-type")
-            _regf_ok("estimate.regression.3sls", Dict{String,Any}("data" => "cs.jld2", "equations" => eqs, "instruments" => "common", "instrument_cols" => ["x1", "x2", "z1", "z2"]), ctx)
+            _regf_ok("estimate.regression.3sls", Dict{String,Any}("data" => "cs.jld2", "equations" => eqs, "instruments" => "common", "instrument_cols" => ["x1", "x2", "z1", "z2"]), ctx; save = "tsls1.jld2")
+            # M222-16: multi-matrix predict on SURModel & ThreeSLSModel
+            sys_new = JSON3.write([[[1.0, 0.2, -0.1], [1.0, -0.3, 0.4]], [[1.0, 0.1, 0.3], [1.0, 0.5, -0.2]]])
+            _regf_ok("predict", Dict{String,Any}("handle" => "sur1.jld2", "newdata" => sys_new), ctx)
+            _regf_ok("predict", Dict{String,Any}("handle" => "tsls1.jld2", "newdata" => sys_new), ctx)
             _regf_ok("estimate.regression.3sls", Dict{String,Any}("data" => "cs.jld2", "equations" => eqs, "instruments" => "perequation", "instrument_cols" => [["x1", "z1", "z2"], ["x2", "z1", "z2"]]), ctx)
             _regf_err("estimate.regression.3sls", Dict{String,Any}("data" => "cs.jld2", "equations" => eqs, "instruments" => "perequation", "instrument_cols" => [["x1"]]), ctx, "usage/invalid-type")
 
@@ -125,6 +130,12 @@ end
             _regf_err("estimate.regression.ri-logit", Dict{String,Any}("choices" => ch_ri), ctx, "usage/missing-required")
 
             _regf_ok("estimate.regression.propensity-score", Dict{String,Any}("data" => "cs.jld2", "treatment" => "y_bin", "covariates" => ["x1", "x2"]), ctx)
+            # M222-14: strict binary {0, 1} treatment rejects 2.0 (data/validation, exit 3)
+            bad_tr_mat = copy(cs_mat)
+            bad_tr_mat[1, 13] = 2.0
+            Friedman.save_handle(_REGF_MEM.CrossSectionData(bad_tr_mat; varnames = cs_names), "cs_bad_tr.jld2"; ctx = ctx)
+            env_bad_tr = _regf_err("estimate.regression.propensity-score", Dict{String,Any}("data" => "cs_bad_tr.jld2", "treatment" => "y_bin", "covariates" => ["x1", "x2"]), ctx, "data/validation")
+            @test env_bad_tr.error.exit_code == 3
             _regf_ok("estimate.regression.kde", Dict{String,Any}("data" => "cs.jld2", "col" => "x1", "bw" => "silverman", "npoints" => 32), ctx)
             _regf_ok("estimate.regression.kde", Dict{String,Any}("data" => "cs.jld2", "col" => "x1", "bw" => "0.5", "npoints" => 32), ctx)
             _regf_err("estimate.regression.kde", Dict{String,Any}("data" => "cs.jld2", "col" => "x1", "bw" => "bad_bw"), ctx, "usage/invalid-choice")

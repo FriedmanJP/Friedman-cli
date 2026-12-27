@@ -29,12 +29,92 @@ function _op_cli_flags_metadata(spec::OpSpec)::Vector{Dict{String,Any}}
     return flags
 end
 
+function _format_schema_text(resp::AbstractDict)::String
+    depth = get(resp, "depth", nothing)
+    if depth == "search"
+        return sprint() do io
+            q = string(get(resp, "query", ""))
+            ms = get(resp, "matches", Any[])
+            println(io, "Search results for '", q, "' (", length(ms), " match", length(ms) == 1 ? "" : "es", "):")
+            for m in ms
+                m isa AbstractDict || continue
+                op_id = string(get(m, "op", ""))
+                pil = string(get(m, "pillar", ""))
+                sc = get(m, "score", 0.0)
+                summ = string(get(m, "summary", ""))
+                println(io, "  ", rpad(op_id, 34), " [", pil, "] (", sc, ")  ", summ)
+            end
+            okfs = get(resp, "okf_matches", Any[])
+            if okfs isa AbstractVector && !isempty(okfs)
+                println(io, "\nOKF concept guides:")
+                for om in okfs
+                    om isa AbstractDict || continue
+                    oid = string(get(om, "id", ""))
+                    otitle = string(get(om, "title", ""))
+                    osumm = string(get(om, "summary", ""))
+                    println(io, "  ", rpad("frdc://okf/" * oid, 40), " ", isempty(otitle) ? osumm : otitle)
+                    !isempty(osumm) && !isempty(otitle) && println(io, "      ", osumm)
+                end
+            end
+        end
+    elseif depth == "concept"
+        return sprint() do io
+            cid = string(get(resp, "concept_id", ""))
+            title = string(get(resp, "title", cid))
+            src = string(get(resp, "source", "catalog"))
+            println(io, title, "  [concept: ", cid, ", source: ", src, "]")
+            summ = string(get(resp, "summary", ""))
+            !isempty(summ) && println(io, summ)
+            uri = string(get(resp, "uri", ""))
+            !isempty(uri) && println(io, "URI: ", uri)
+            ops = get(resp, "ops", Any[])
+            if ops isa AbstractVector && !isempty(ops)
+                println(io, "\nOperations:")
+                for o in ops
+                    o isa AbstractDict || continue
+                    println(io, "  ", rpad(string(get(o, "op", "")), 34), " [", string(get(o, "role", "")), "]  ", string(get(o, "summary", "")))
+                end
+            end
+            okf = get(resp, "okf", nothing)
+            body = okf isa AbstractDict ? string(get(okf, "body_md", "")) : string(get(resp, "body_md", ""))
+            if !isempty(strip(body))
+                println(io, "\n", strip(body))
+            end
+        end
+    elseif depth == 1 && haskey(resp, "pillar")
+        return sprint() do io
+            println(io, "Pillar: ", string(get(resp, "pillar", "")), " (", get(resp, "count", 0), " operations):")
+            ops = get(resp, "operations", Any[])
+            if ops isa AbstractVector
+                for entry in ops
+                    entry isa AbstractDict || continue
+                    println(io, "  ", rpad(string(get(entry, "op", "")), 34), " ", string(get(entry, "summary", "")))
+                end
+            end
+            println(io, "\nRun 'frdc schema --op <op_id>' for flags and JSON Schema.")
+        end
+    elseif depth == 0 && haskey(resp, "pillars")
+        return sprint() do io
+            println(io, "frdc ", string(get(resp, "cli_version", "")), " — ", get(resp, "total_ops", 0), " operations")
+            println(io, "\nPillars:")
+            for p in get(resp, "pillars", Any[])
+                p isa AbstractDict || continue
+                println(io, "  ", rpad(string(get(p, "pillar", "")), 14), lpad(string(get(p, "count", 0)), 4))
+            end
+            println(io, "\nDiscovery:")
+            println(io, "  frdc schema --pillar <pillar> | frdc schema --op <op_id> | frdc schema --search <query> [--okf] | frdc schema --concept <id>")
+        end
+    end
+    return _render_help_text(resp)
+end
+
 """
     build_schema_response(params::Dict{Symbol,Any}, ctx::ExecutionContext) -> Dict{String,Any}
 
 Progressive 3-depth schema discovery respecting `ctx.pillar_mask` and optional
 `--pillars` filter:
-- `search`: ranked keyword/tag search via `search_ops`
+- `search`: ranked keyword/tag search via `sqlite_search_query` (plus optional Tier-3 `--okf` guides)
+- `concept`: built-in concept graph or optional Tier-3 OKF concept card lookup
 - Depth 2 (`op`): full Draft 2020-12 JSON Schema, CLI flags, and tags
 - Depth 1 (`pillar`): operations within a single pillar with one-line summaries
 - Depth 0 (default): enabled pillars and operation counts
@@ -45,17 +125,55 @@ function build_schema_response(
 )::Dict{String,Any}
     mask = _effective_schema_mask(params, ctx)
 
+    concept_q = get(params, :concept, nothing)
+    if concept_q !== nothing && !isempty(strip(String(concept_q)))
+        cid = strip(String(concept_q))
+        rec = sqlite_read_concept(cid; pillar_mask = UInt32(mask))
+        if get(rec, "found", false) !== true
+            throw(FrdcError(
+                "data/not-found",
+                "Unknown concept '$(cid)'.";
+                exit_code = 3,
+                retryable = false,
+                field = "concept",
+                got = cid,
+                fix_hint = "Run 'frdc schema --search <query> --okf' to discover valid concept IDs.",
+                schema_ref = "frdc://schema/schema",
+            ))
+        end
+        out = copy(rec)
+        out["depth"] = "concept"
+        return out
+    end
+
     search_q = get(params, :search, nothing)
     if search_q !== nothing && !isempty(strip(String(search_q)))
         lim_raw = get(params, :limit, nothing)
         lim = lim_raw === nothing ? 15 : Int(lim_raw)
-        matches = search_ops(String(search_q); pillar_mask = mask, limit = lim)
-        return Dict{String,Any}(
+        inc_okf = get(params, :okf, false) === true
+        if lim <= 0 || ccall(:jl_generating_output, Cint, ()) == Cint(1)
+            return Dict{String,Any}(
+                "depth" => "search",
+                "query" => String(search_q),
+                "count" => 0,
+                "matches" => Dict{String,Any}[],
+            )
+        end
+        resp = sqlite_search_query(String(search_q); pillar_mask = UInt32(mask), limit = lim, include_okf = inc_okf)
+        raw_matches = get(resp, "matches", Any[])
+        matches = raw_matches isa AbstractVector ?
+            Dict{String,Any}[m isa Dict{String,Any} ? m : Dict{String,Any}(string(k) => v for (k, v) in pairs(m)) for m in raw_matches if m isa AbstractDict] :
+            Dict{String,Any}[]
+        out = Dict{String,Any}(
             "depth" => "search",
             "query" => String(search_q),
             "count" => length(matches),
             "matches" => matches,
         )
+        if haskey(resp, "okf_matches")
+            out["okf_matches"] = resp["okf_matches"]
+        end
+        return out
     end
 
     op_q = get(params, :op, nothing)

@@ -6,7 +6,13 @@
 
 struct _DslPriorsExpanded; expr::Any; end
 struct _DslScope; bindings::Dict{Symbol,Any}; parent::Union{Nothing,_DslScope}; end
-mutable struct _DslEvalState; steps::Int; in_priors::Bool; end
+mutable struct _DslEvalState; steps::Int; in_priors::Bool; current_line::Int; end
+_DslEvalState(steps::Int, in_priors::Bool) = _DslEvalState(steps, in_priors, 0)
+
+@inline function _dsl_track_line!(state::_DslEvalState, node)::Nothing
+    node isa LineNumberNode && node.line > 0 && (state.current_line = node.line)
+    return nothing
+end
 
 function _dsl_stage1_parse_and_gate(code::AbstractString, filename::AbstractString)
     isvalid(code) || throw(_dsl_denied("DSL source must be valid UTF-8."))
@@ -103,19 +109,26 @@ function _scope_find(scope::_DslScope, k::Symbol)
     return nothing
 end
 
-function _dsl_bind_pattern!(scope::_DslScope, lhs, val; force_local::Bool = false)
+function _dsl_bind_pattern!(scope::_DslScope, lhs, val; force_local::Bool = false, line::Int = 0)
     if lhs isa Symbol
         owner = force_local ? nothing : _scope_find(scope, lhs)
         (owner === nothing ? scope : owner).bindings[lhs] = val
         return val
     elseif lhs isa Expr && lhs.head === :tuple
         items = collect(val)
-        length(items) == length(lhs.args) || throw(FrdcError(
-            "usage/dsl-eval-error", "Tuple destructuring mismatch: expected $(length(lhs.args)), got $(length(items)).";
-            exit_code = 2, field = "dsl",
-        ))
+        if length(items) != length(lhs.args)
+            line_tag = line > 0 ? " at line $(line)" : ""
+            throw(FrdcError(
+                "usage/dsl-eval-error",
+                "Tuple destructuring mismatch$(line_tag): expected $(length(lhs.args)), got $(length(items)).";
+                exit_code = 2,
+                retryable = true,
+                field = "dsl",
+                fix_hint = "If this came from comma-separated assignments inside @parameters, @observe, or @priors (e.g. 'a = 1.0, b = 2.0'), use space-separated assignments or a 'begin ... end' block (e.g. '@parameters begin ... end').",
+            ))
+        end
         for (sym_ex, item) in zip(lhs.args, items)
-            _dsl_bind_pattern!(scope, sym_ex, item; force_local = force_local)
+            _dsl_bind_pattern!(scope, sym_ex, item; force_local = force_local, line = line)
         end
         return val
     end
@@ -302,6 +315,7 @@ function _dsl_eval(node, scope::_DslScope, state::_DslEvalState)
             state.in_priors = prev
         end
     elseif node isa LineNumberNode
+        _dsl_track_line!(state, node)
         return nothing
     elseif node isa QuoteNode
         return node.value
@@ -320,6 +334,17 @@ function _dsl_eval(node, scope::_DslScope, state::_DslEvalState)
         haskey(_DSL_VALUE_ALLOWLIST, node) && return _DSL_VALUE_ALLOWLIST[node]
         haskey(_DSL_DIST_ALLOWLIST, node) && return _DSL_DIST_ALLOWLIST[node]
         state.in_priors && haskey(_DSL_PRIORS_EXTRA_ALLOWLIST, node) && return _DSL_PRIORS_EXTRA_ALLOWLIST[node]
+        if node === :E_expect
+            throw(FrdcError(
+                "usage/dsl-sandbox-denied",
+                "Symbol ':E_expect' is not supported in Mode B .jl DSL source.";
+                exit_code = 2,
+                retryable = true,
+                field = "dsl",
+                got = "E_expect",
+                fix_hint = "Use Unicode '𝔼[...]' in Mode B .jl DSL files (for example '𝔼[y[t+1]]'), or use Mode A JSON (--spec) where 'E_expect(...)' is supported.",
+            ))
+        end
         throw(_dsl_denied("Undefined or forbidden DSL symbol ':$(node)'."; got = string(node)))
     elseif node isa Function || node isa Type
         (_dsl_is_allowed_callable(node, state.in_priors) || _dsl_is_allowed_type(node)) && return node
@@ -332,7 +357,10 @@ function _dsl_eval(node, scope::_DslScope, state::_DslEvalState)
     if h === :block || h === :toplevel
         last_val = nothing
         for st in node.args
-            st isa LineNumberNode && continue
+            if st isa LineNumberNode
+                _dsl_track_line!(state, st)
+                continue
+            end
             last_val = _dsl_eval(st, scope, state)
         end
         return last_val
@@ -340,8 +368,11 @@ function _dsl_eval(node, scope::_DslScope, state::_DslEvalState)
         child = _DslScope(Dict{Symbol,Any}(), scope)
         hdr = node.args[1]
         for b in (hdr isa Expr && hdr.head === :block ? hdr.args : Any[hdr])
-            b isa LineNumberNode && continue
-            b isa Expr && b.head === :(=) ? _dsl_bind_pattern!(child, b.args[1], _dsl_eval(b.args[2], child, state); force_local = true) :
+            if b isa LineNumberNode
+                _dsl_track_line!(state, b)
+                continue
+            end
+            b isa Expr && b.head === :(=) ? _dsl_bind_pattern!(child, b.args[1], _dsl_eval(b.args[2], child, state); force_local = true, line = state.current_line) :
                 (b isa Symbol && (child.bindings[b] = nothing))
         end
         return _dsl_eval(node.args[2], child, state)
@@ -349,12 +380,12 @@ function _dsl_eval(node, scope::_DslScope, state::_DslEvalState)
         state.in_priors || throw(_dsl_denied("Local declarations are not permitted outside @priors."))
         last_val = nothing
         for a in node.args
-            last_val = a isa Expr && a.head === :(=) ? _dsl_bind_pattern!(scope, a.args[1], _dsl_eval(a.args[2], scope, state); force_local = true) :
+            last_val = a isa Expr && a.head === :(=) ? _dsl_bind_pattern!(scope, a.args[1], _dsl_eval(a.args[2], scope, state); force_local = true, line = state.current_line) :
                 (a isa Symbol ? (scope.bindings[a] = nothing) : last_val)
         end
         return last_val
     elseif h === :(=)
-        return _dsl_bind_pattern!(scope, node.args[1], _dsl_eval(node.args[2], scope, state); force_local = false)
+        return _dsl_bind_pattern!(scope, node.args[1], _dsl_eval(node.args[2], scope, state); force_local = false, line = state.current_line)
     elseif h === :if || h === :elseif
         cond = _dsl_eval(node.args[1], scope, state)
         cond isa Bool || throw(FrdcError("usage/dsl-eval-error", "Condition in DSL must evaluate to Bool."; exit_code = 2, field = "dsl"))
@@ -378,7 +409,7 @@ function _dsl_eval(node, scope::_DslScope, state::_DslEvalState)
             count += 1
             count > _DSL_MAX_LOOP_ITERS && throw(_dsl_denied("Loop iteration limit exceeded in DSL."))
             lscope = _DslScope(Dict{Symbol,Any}(), scope)
-            _dsl_bind_pattern!(lscope, iter.args[1], item; force_local = true)
+            _dsl_bind_pattern!(lscope, iter.args[1], item; force_local = true, line = state.current_line)
             _dsl_eval(node.args[2], lscope, state)
         end
         return nothing
@@ -435,7 +466,7 @@ function _dsl_eval(node, scope::_DslScope, state::_DslEvalState)
         for item in coll
             length(results) >= _DSL_MAX_LOOP_ITERS && throw(_dsl_denied("Comprehension exceeded iteration limit."))
             cscope = _DslScope(Dict{Symbol,Any}(), scope)
-            _dsl_bind_pattern!(cscope, iter.args[1], item; force_local = true)
+            _dsl_bind_pattern!(cscope, iter.args[1], item; force_local = true, line = state.current_line)
             push!(results, _dsl_eval(gen.args[1], cscope, state))
         end
         return Base.vect(results...)
@@ -456,12 +487,16 @@ function eval_dsl_string(code::AbstractString; filename::AbstractString = "dsl.j
     ast = _dsl_stage1_parse_and_gate(code, filename)
     expanded = _dsl_stage2_expand(ast)
     root = _DslScope(Dict{Symbol,Any}(), nothing)
-    state = _DslEvalState(0, false)
-    stmts = expanded isa Expr && expanded.head === :toplevel ? Any[a for a in expanded.args if !(a isa LineNumberNode)] : Any[expanded]
-    isempty(stmts) && throw(FrdcError("usage/empty-dsl", "DSL source contains no expressions."; exit_code = 2, field = "dsl"))
+    state = _DslEvalState(0, false, 0)
+    raw_stmts = expanded isa Expr && expanded.head === :toplevel ? expanded.args : Any[expanded]
+    any(a -> !(a isa LineNumberNode), raw_stmts) || throw(FrdcError("usage/empty-dsl", "DSL source contains no expressions."; exit_code = 2, field = "dsl"))
     last_val, last_is_assign = nothing, false
     try
-        for st in stmts
+        for st in raw_stmts
+            if st isa LineNumberNode
+                _dsl_track_line!(state, st)
+                continue
+            end
             last_is_assign = (st isa Expr && st.head === :(=))
             last_val = _dsl_eval(st, root, state)
         end

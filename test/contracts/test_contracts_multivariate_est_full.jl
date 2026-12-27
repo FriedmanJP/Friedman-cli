@@ -80,7 +80,16 @@ end
             ), ctx)
             _mvef_ok("estimate.multivariate.mfvar", Dict{String,Any}(
                 "data" => "mf3.jld2", "lags" => 1, "low_freq" => [3], "freq_ratio" => 3, "n_draws" => 20, "burnin" => 10,
-            ), ctx)
+            ), ctx; save = "mfvar2.jld2")
+            # M222-13: deterministic --seed fevd & hd on MFVARPosterior
+            ctx_mfs1 = Friedman.ExecutionContext(; request_id = "mfs1", cwd = dir, data_root = dir, seed = UInt64(42), rng = Random.Xoshiro(42), format = :json)
+            ctx_mfs2 = Friedman.ExecutionContext(; request_id = "mfs2", cwd = dir, data_root = dir, seed = UInt64(42), rng = Random.Xoshiro(42), format = :json)
+            mf_fevd1 = _mvef_ok("fevd", Dict{String,Any}("handle" => "mfvar2.jld2", "horizons" => 4), ctx_mfs1)
+            mf_fevd2 = _mvef_ok("fevd", Dict{String,Any}("handle" => "mfvar2.jld2", "horizons" => 4), ctx_mfs2)
+            @test mf_fevd1.tables[1].columns == mf_fevd2.tables[1].columns
+            mf_hd1 = _mvef_ok("hd", Dict{String,Any}("handle" => "mfvar2.jld2", "horizons" => 8), ctx_mfs1)
+            mf_hd2 = _mvef_ok("hd", Dict{String,Any}("handle" => "mfvar2.jld2", "horizons" => 8), ctx_mfs2)
+            @test mf_hd1.tables[1].columns == mf_hd2.tables[1].columns
             _mvef_ok("estimate.multivariate.vecm", Dict{String,Any}("data" => ":denmark", "lags" => 2, "rank" => "1"), ctx)
             _mvef_ok("estimate.multivariate.vecm", Dict{String,Any}(
                 "data" => ":denmark", "lags" => 2, "rank" => "1", "deterministic" => "unrestricted_trend",
@@ -188,6 +197,13 @@ end
             _mvef_ok("estimate.multivariate.favar", Dict{String,Any}("data" => "fac6.jld2", "key_vars" => ["x6"], "factors" => 1, "lags" => 1), ctx)
             _mvef_ok("estimate.multivariate.favar", Dict{String,Any}("data" => "fac6.jld2", "key_vars" => ["x6"], "slow_indices" => [1, 2, 3], "factors" => 1, "lags" => 1), ctx)
             _mvef_ok("estimate.multivariate.favar", Dict{String,Any}("data" => "fac6.jld2", "key_data" => "key1.jld2", "slow_indices" => [1, 2, 3], "factors" => 1, "lags" => 1), ctx)
+            # M222-16: forecast.run on BayesianFAVARPosterior
+            _mvef_ok("estimate.multivariate.favar", Dict{String,Any}(
+                "data" => "fac6.jld2", "key_vars" => ["x6"], "factors" => 1, "lags" => 1,
+                "method" => "bayesian", "n_draws" => 25, "burnin" => 10,
+            ), ctx; save = "bfavar1.jld2")
+            @test Friedman.load_handle("bfavar1.jld2"; ctx = ctx, cache = nothing) isa _MVEF_MEM.BayesianFAVARPosterior
+            _mvef_ok("forecast.run", Dict{String,Any}("handle" => "bfavar1.jld2", "horizons" => 3), ctx)
             _mvef_ok("estimate.multivariate.qfavar", Dict{String,Any}("data" => "fac6.jld2", "key_vars" => ["x6"], "factors" => 1, "lags" => 1, "taus" => [0.5], "vb_maxiter" => 15), ctx)
             _mvef_ok("estimate.multivariate.qfavar", Dict{String,Any}("data" => "fac6.jld2", "key_data" => "key1.jld2", "factors" => 1, "lags" => 1, "taus" => [0.5], "vb_maxiter" => 15), ctx)
 
