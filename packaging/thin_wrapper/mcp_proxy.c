@@ -1344,36 +1344,7 @@ static void mcp_handle_resources_read(
         const char *okf_id = uri + 11;
         if (okf_id[0] != '\0' && strlen(okf_id) < 256U) {
             char db_path[FRDC_PATH_MAX];
-            db_path[0] = '\0';
-            int have_db = 0;
-            const char *env_db = getenv("FRDC_SEARCH_DB");
-            if (env_db && env_db[0] != '\0') {
-                FILE *tf = fopen(env_db, "rb");
-                if (tf) {
-                    fclose(tf);
-                    snprintf(db_path, sizeof(db_path), "%s", env_db);
-                    have_db = 1;
-                }
-            }
-            if (!have_db) {
-                char exe_dir[FRDC_PATH_MAX];
-                if (frdc_get_exe_dir(exe_dir, sizeof(exe_dir)) == 0) {
-                    static const char *const rels[2] = {
-                        "/../share/frdc/frdc_search.sqlite",
-                        "/share/frdc/frdc_search.sqlite"
-                    };
-                    for (size_t ri = 0U; ri < 2U; ri++) {
-                        snprintf(db_path, sizeof(db_path), "%s%s", exe_dir, rels[ri]);
-                        FILE *tf = fopen(db_path, "rb");
-                        if (tf) {
-                            fclose(tf);
-                            have_db = 1;
-                            break;
-                        }
-                    }
-                }
-            }
-            if (have_db) {
+            if (mcp_resolve_search_db_path(db_path, sizeof(db_path)) == 0) {
                 char *ojson = NULL;
                 size_t olen = 0U;
                 int orc = frdc_search_read_okf_json(db_path, okf_id, &ojson, &olen);

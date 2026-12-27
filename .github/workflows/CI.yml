@@ -70,12 +70,13 @@ jobs:
             Pkg.test(; coverage=false, julia_args=["--check-bounds=yes", "--cpu-target=haswell,-rdrnd"], test_args=["--lint", "--jobs=1"])
           '
 
-      - name: Build & smoke-test C99 thin wrapper (strict + ASan/UBSan)
+      - name: Build & smoke-test C99 thin wrapper (strict -O2 + ASan/UBSan)
         shell: bash
         run: |
           set -euo pipefail
           WRAP_DIR="$(mktemp -d)"
-          trap 'rm -rf "$WRAP_DIR"' EXIT
+          WRAP_REL="$(mktemp -d)"
+          trap 'rm -rf "$WRAP_DIR" "$WRAP_REL"' EXIT
           julia --cpu-target=haswell,-rdrnd --startup-file=no --project=. tools/build_thin_wrapper.jl \
             --output-dir "$WRAP_DIR" \
             --strict \
@@ -83,6 +84,14 @@ jobs:
           "$WRAP_DIR/bin/frdc" --version
           "$WRAP_DIR/bin/frdc" schema --search huggett >/dev/null
           julia --cpu-target=haswell,-rdrnd --startup-file=no --project=. docs/eval/run_doc_eval.jl --c99-bin "$WRAP_DIR/bin/frdc"
+          mkdir -p "$WRAP_REL/share/frdc"
+          cp "$WRAP_DIR/share/frdc/cli_cache.bin" "$WRAP_REL/share/frdc/cli_cache.bin"
+          julia --cpu-target=haswell,-rdrnd --startup-file=no --project=. tools/build_thin_wrapper.jl \
+            --output-dir "$WRAP_REL" \
+            --strict \
+            --wrapper-only \
+            --skip-pack \
+            --no-shim
 
       - name: Syntax-check C99 standalone driver (frdc_driver.c)
         shell: bash
