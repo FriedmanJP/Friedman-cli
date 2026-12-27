@@ -37,8 +37,82 @@ env:
   BUDGET_DAEMON_MS: ${{ inputs.budget_daemon_ms || '150' }}
 
 jobs:
+  preflight-okf:
+    name: Pre-flight OKF Release Parity
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    outputs:
+      version: ${{ steps.okf.outputs.version }}
+      okf_ref: ${{ steps.okf.outputs.okf_ref }}
+      require_okf: ${{ steps.okf.outputs.require_okf }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Verify companion Friedman-cli-OKF parity
+        id: okf
+        shell: bash
+        run: |
+          set -euo pipefail
+          OKF_URL="https://github.com/FriedmanJP/Friedman-cli-OKF.git"
+          OKF_DEST="${RUNNER_TEMP}/friedman-cli-okf"
+          if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
+            VER="${GITHUB_REF_NAME#v}"
+            OKF_TAG="v${VER}"
+            rm -rf "${OKF_DEST}"
+            if ! git clone --depth 1 --branch "${OKF_TAG}" "${OKF_URL}" "${OKF_DEST}"; then
+              echo "ERROR: Companion OKF release tag ${OKF_TAG} not found on FriedmanJP/Friedman-cli-OKF. Release Friedman-cli-OKF ${OKF_TAG} before tagging Friedman-cli ${OKF_TAG}." >&2
+              exit 1
+            fi
+            if ! python3 -c "import yaml" >/dev/null 2>&1; then
+              python3 -m pip install --quiet pyyaml || python3 -m pip install --quiet --break-system-packages pyyaml
+            fi
+            python3 tools/verify_okf_release_parity.py \
+              --project-toml Project.toml \
+              --okf-dir "${OKF_DEST}" \
+              --expected-version "${VER}" \
+              --strict
+            echo "version=${VER}" >> "$GITHUB_OUTPUT"
+            echo "okf_ref=${OKF_TAG}" >> "$GITHUB_OUTPUT"
+            echo "require_okf=1" >> "$GITHUB_OUTPUT"
+          else
+            VER="$(python3 -c 'import tomllib; print(tomllib.load(open("Project.toml", "rb"))["version"])')"
+            OKF_TAG="v${VER}"
+            rm -rf "${OKF_DEST}"
+            if git ls-remote --exit-code --tags "${OKF_URL}" "refs/tags/${OKF_TAG}" >/dev/null 2>&1 \
+               && git clone --depth 1 --branch "${OKF_TAG}" "${OKF_URL}" "${OKF_DEST}"; then
+              if ! python3 -c "import yaml" >/dev/null 2>&1; then
+                python3 -m pip install --quiet pyyaml || python3 -m pip install --quiet --break-system-packages pyyaml || true
+              fi
+              if python3 tools/verify_okf_release_parity.py \
+                   --project-toml Project.toml \
+                   --okf-dir "${OKF_DEST}" \
+                   --expected-version "${VER}" \
+                   --strict; then
+                echo "version=${VER}" >> "$GITHUB_OUTPUT"
+                echo "okf_ref=${OKF_TAG}" >> "$GITHUB_OUTPUT"
+                echo "require_okf=1" >> "$GITHUB_OUTPUT"
+                exit 0
+              fi
+              rm -rf "${OKF_DEST}"
+            fi
+            if git ls-remote --exit-code --heads "${OKF_URL}" refs/heads/main >/dev/null 2>&1; then
+              echo "::notice::Companion Friedman-cli-OKF tag ${OKF_TAG} not yet published; non-tag release build falling back to main (non-blocking)."
+              echo "version=${VER}" >> "$GITHUB_OUTPUT"
+              echo "okf_ref=main" >> "$GITHUB_OUTPUT"
+              echo "require_okf=0" >> "$GITHUB_OUTPUT"
+            else
+              echo "::warning::Friedman-cli-OKF unreachable during non-tag build; proceeding without bundled OKF."
+              echo "version=${VER}" >> "$GITHUB_OUTPUT"
+              echo "okf_ref=" >> "$GITHUB_OUTPUT"
+              echo "require_okf=0" >> "$GITHUB_OUTPUT"
+            fi
+          fi
+
   build:
     name: Build (${{ matrix.platform }})
+    needs: [preflight-okf]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 150
     permissions:
@@ -76,6 +150,48 @@ jobs:
             VER=$(python3 -c 'import tomllib; print(tomllib.load(open("Project.toml", "rb"))["version"])')
             echo "version=$VER" >> "$GITHUB_OUTPUT"
           fi
+
+      - name: Stage companion Friedman-cli-OKF bundle
+        if: needs.preflight-okf.outputs.okf_ref != ''
+        shell: bash
+        run: |
+          set -euo pipefail
+          OKF_REF="${{ needs.preflight-okf.outputs.okf_ref }}"
+          REQUIRE_OKF="${{ needs.preflight-okf.outputs.require_okf }}"
+          OKF_DEST="${RUNNER_TEMP}/friedman-cli-okf"
+          rm -rf "${OKF_DEST}"
+          if ! git clone --depth 1 --branch "${OKF_REF}" https://github.com/FriedmanJP/Friedman-cli-OKF.git "${OKF_DEST}"; then
+            if [ "${REQUIRE_OKF}" = "1" ]; then
+              echo "ERROR: Failed to clone required companion OKF ref ${OKF_REF}." >&2
+              exit 1
+            fi
+            echo "::warning::Failed to clone optional companion OKF ref ${OKF_REF}; continuing without bundled OKF."
+            exit 0
+          fi
+          if [ "${RUNNER_OS}" = "Windows" ]; then
+            OKF_ARG_DIR="$(cygpath -w "${OKF_DEST}")"
+          else
+            OKF_ARG_DIR="${OKF_DEST}"
+          fi
+          if [ "${REQUIRE_OKF}" = "1" ]; then
+            PY_BIN=""
+            for cand in python3 python; do
+              if command -v "${cand}" >/dev/null 2>&1 && "${cand}" -c "import tomllib" >/dev/null 2>&1; then
+                PY_BIN="${cand}"
+                break
+              fi
+            done
+            if [ -z "${PY_BIN}" ]; then
+              echo "ERROR: Python 3.11+ (with tomllib) not found for OKF parity verification." >&2
+              exit 1
+            fi
+            "${PY_BIN}" tools/verify_okf_release_parity.py \
+              --project-toml Project.toml \
+              --okf-dir "${OKF_ARG_DIR}" \
+              --expected-version "${{ steps.version.outputs.version }}" \
+              --strict
+          fi
+          echo "FRDC_OKF_DIR=${OKF_ARG_DIR}" >> "$GITHUB_ENV"
 
       - name: Pre-flight validate Windows MSIX packaging (x64 + arm64 templates)
         if: runner.os == 'Windows'
@@ -353,6 +469,10 @@ jobs:
               Write-Host "MSIX alias: $($verOut.Trim())"
               $null = Invoke-Strict $AliasExe @("schema", "--search", "huggett") -RequireEmptyStderr
               $null = Invoke-Strict $AliasExe @("schema", "--search", "did") -RequireEmptyStderr
+              if ('${{ needs.preflight-okf.outputs.require_okf }}' -eq '1') {
+                $okfOut = Invoke-Strict $AliasExe @("schema", "--search", "leontief ghosh", "--okf") -RequireEmptyStderr
+                if ($okfOut -notmatch "io/classical") { throw "MSIX alias missing bundled OKF io/classical" }
+              }
               $null = Invoke-Strict $AliasExe @("--log-level", "error", "data", "example", "--dataset", "denmark", "--save", ".\denmark.jld2") -RequireEmptyStderr
               if (-not (Test-Path ".\denmark.jld2")) { throw "MSIX alias failed to save denmark.jld2 in caller CWD" }
             } finally {
@@ -404,14 +524,17 @@ jobs:
           SMOKE_DEPOT="$(mktemp -d)"
           SMOKE_TMP="$(mktemp -d)"
           trap 'rm -rf "$SMOKE_HOME" "$SMOKE_DEPOT" "$SMOKE_TMP"' EXIT
+          SMOKE_ARGS=(--bin "$PWD/build/frdc/bin/frdc")
+          if [ "${{ needs.preflight-okf.outputs.require_okf }}" = "1" ]; then
+            SMOKE_ARGS+=(--require-okf)
+          fi
           env -i \
             PATH="/usr/bin:/bin" \
             HOME="$SMOKE_HOME" \
             TMPDIR="$SMOKE_TMP" \
             JULIA_DEPOT_PATH="$SMOKE_DEPOT" \
             JULIA_PKG_OFFLINE="true" \
-            python3 tools/smoke_release_e2e.py \
-              --bin "$PWD/build/frdc/bin/frdc"
+            python3 tools/smoke_release_e2e.py "${SMOKE_ARGS[@]}"
 
       - name: Enforce release latency budgets (Windows, offline)
         if: runner.os == 'Windows'
@@ -468,8 +591,11 @@ jobs:
             $env:JULIA_DEPOT_PATH = $EmptyDepot
             $env:JULIA_PKG_OFFLINE = "true"
             Remove-Item Env:JULIA_OBJCACHE -ErrorAction SilentlyContinue
-            & $PyExe tools/smoke_release_e2e.py `
-              --bin "build/frdc/bin/frdc.exe"
+            $SmokeArgs = @("--bin", "build/frdc/bin/frdc.exe")
+            if ('${{ needs.preflight-okf.outputs.require_okf }}' -eq '1') {
+              $SmokeArgs += "--require-okf"
+            }
+            & $PyExe tools/smoke_release_e2e.py @SmokeArgs
             if ($LASTEXITCODE -ne 0) { throw "smoke_release_e2e.py failed with exit code $LASTEXITCODE" }
           } finally {
             $env:PATH = $OrigPath
@@ -532,7 +658,7 @@ jobs:
 
   build-windows-arm64-msix:
     name: Build (windows-arm64 MSIX)
-    needs: build
+    needs: [preflight-okf, build]
     runs-on: windows-11-arm
     timeout-minutes: 45
     permissions:
@@ -723,6 +849,10 @@ jobs:
               $verOut = Invoke-Strict $AliasExe @("--version") -RequireEmptyStderr
               Write-Host "ARM64 MSIX alias: $($verOut.Trim())"
               $null = Invoke-Strict $AliasExe @("schema", "--search", "did") -RequireEmptyStderr
+              if ('${{ needs.preflight-okf.outputs.require_okf }}' -eq '1') {
+                $okfOut = Invoke-Strict $AliasExe @("schema", "--search", "leontief ghosh", "--okf") -RequireEmptyStderr
+                if ($okfOut -notmatch "io/classical") { throw "MSIX alias missing bundled OKF io/classical" }
+              }
               $null = Invoke-Strict $AliasExe @("--log-level", "error", "data", "example", "--dataset", "denmark", "--save", ".\denmark.jld2") -RequireEmptyStderr
               if (-not (Test-Path ".\denmark.jld2")) { throw "ARM64 MSIX alias failed to save denmark.jld2" }
             } finally {
@@ -758,8 +888,11 @@ jobs:
             $env:JULIA_DEPOT_PATH = $EmptyDepot
             $env:JULIA_PKG_OFFLINE = "true"
             Remove-Item Env:JULIA_OBJCACHE -ErrorAction SilentlyContinue
-            & $PyExe tools/smoke_release_e2e.py `
-              --bin "build/frdc/bin/frdc.exe"
+            $SmokeArgs = @("--bin", "build/frdc/bin/frdc.exe")
+            if ('${{ needs.preflight-okf.outputs.require_okf }}' -eq '1') {
+              $SmokeArgs += "--require-okf"
+            }
+            & $PyExe tools/smoke_release_e2e.py @SmokeArgs
             if ($LASTEXITCODE -ne 0) { throw "ARM64 smoke_release_e2e.py failed with exit code $LASTEXITCODE" }
           } finally {
             $env:PATH = $OrigPath
