@@ -61,7 +61,7 @@ frdc estimate timeseries garch --data garch_data.jld2 --save garch.jld2         
 
 ## 5. Multivariate VAR, Shadowed-Flag IRF, Forecast & Local Projections (`multivariate`)
 
-Note leading global `--horizons 0,1,4,8,12` before `irf` (output slice) versus trailing `--horizons 20` (VAR `irf` computes `H` horizons indexed `0..H-1`, so `--horizons 20` covers `0..19` including horizon `12`; Bayesian posterior `irf`/`fevd`/`hd` also accept `--n-draws` posterior subsampling, and `hd` supports `BayesianSetIdentifiedSVAR`). Drop sample-boundary `NaN` rows from `:mp_shocks` before Local Projections ([MEMs multivariate API](https://api.friedman.jp/MacroEconometricModels.jl/stable/api/multivariate/)):
+Note leading global `--horizons 0,1,4,8,12` before `irf` (output slice) versus trailing `--horizons 20` (`VAR/SVAR/BVAR/MF-VAR/FAVAR/VECM/PVAR/data.truth` compute `H` horizons indexed `0..H-1`, so `--horizons 20` covers `0..19`; `LP` computes `0..H`, i.e., `H + 1` rows; use `estimate.multivariate.svar --pattern recursive|blanchard_quah` for persisted `SVARModel` handles vs `identify.{cholesky,long-run}` rotation tables; Bayesian posterior `irf`/`fevd`/`hd` also accept `--n-draws`, and `hd` supports `BayesianSetIdentifiedSVAR`). Drop sample-boundary `NaN` rows from `:mp_shocks` before Local Projections ([MEMs multivariate API](https://api.friedman.jp/MacroEconometricModels.jl/stable/api/multivariate/)):
 
 ```bash
 frdc --horizons 0,1,4,8,12 irf --handle ws.jld2#var2 --horizons 20 --method cholesky --save ws.jld2#irf            # frdc-op-smoke
@@ -92,7 +92,7 @@ frdc test pesaran-cips --data :pwt --col rgdpe --lags auto                      
 
 ## 8. Input-Output Multipliers & Baqaee–Farhi Production Networks (`io`)
 
-`io.leontief` returns a non-serializable `LeontiefModel` (enforces Hawkins–Simon productivity via `--check-productive` by default; omit `--save` and persist parent `IOData` or calibrate `ProductionNetwork` via `io.bf.network`). See [MEMs io API](https://api.friedman.jp/MacroEconometricModels.jl/stable/api/io/):
+`io.leontief` and `io.ghosh` enforce Hawkins–Simon productivity (`--check-productive` by default) and support full JLD2 v2 `--save`/`load` round-trips in `MEM v2.2.2` (`io.ghosh` is also plottable via `plot`). See [MEMs io API](https://api.friedman.jp/MacroEconometricModels.jl/stable/api/io/):
 
 ```bash
 frdc io leontief --handle :wiot                                                                                    # frdc-op-smoke
@@ -102,7 +102,7 @@ frdc io bf hulten --handle net.jld2                                             
 
 ## 9. Structural Macro Preset, Solve, Policy Causal Effects & `--scout` (`structural`)
 
-Inspect presets (`structural.preset --list` reports `--overrides` keys), solve `woodford_2003`, and extract McKay–Wolf policy causal effects from `ws.jld2#irf` (note: in JSON `--params`, `--policy-shocks` MUST be string array `["1"]`, never `[1]`). For `v2.2.0` policy extensions (`structural.policy.{optimal,modesty,lucas-wedge,spanning}`, `counterfactual-rule --action behavioral --cognitive-discount`), see [Structural Macro & DSL](https://api.friedman.jp/Friedman-cli/stable/structural-macro.md) and [MEMs structural API](https://api.friedman.jp/MacroEconometricModels.jl/stable/api/structural/):
+Inspect presets (`structural.preset --list` reports `--overrides` keys), solve `woodford_2003`, and extract McKay–Wolf policy causal effects from `ws.jld2#irf` (note: in JSON `--params`, `--policy-shocks` MUST be string array `["1"]`, never `[1]`; `--normalize` supports `unit`). For `v2.2.2` policy extensions (`structural.policy.{optimal,modesty,lucas-wedge,spanning}`, `counterfactual-rule --action behavioral --cognitive-discount`), see [Structural Macro & DSL](https://api.friedman.jp/Friedman-cli/stable/structural-macro.md) and [MEMs structural API](https://api.friedman.jp/MacroEconometricModels.jl/stable/api/structural/):
 
 ```bash
 frdc structural preset --list                                                                                      # frdc-op-smoke
