@@ -100,6 +100,123 @@ function _ss_run_c99_search(exe::AbstractString, query::String; log_path::Union{
     )
 end
 
+function _ss_find_python311()::Union{Nothing,String}
+    candidates = Sys.iswindows() ? ("python", "python3") : ("python3", "python")
+    for p in candidates
+        found = Sys.which(p)
+        found === nothing && continue
+        ok = try
+            success(pipeline(`$found -c "import tomllib, sys; sys.exit(0)"`; stdout = devnull, stderr = devnull))
+        catch err
+            err isa Base.IOError ? false : rethrow()
+        end
+        ok && return found
+    end
+    return nothing
+end
+
+function _ss_write_synth_okf(
+    root::AbstractString;
+    frdc_ver::String = "2.1.1",
+    mems_compat::String = "=2.2.2",
+    index_ver::String = "2.1.1",
+    overview_frdc_ver::String = "2.1.1",
+    overview_mems_ver::String = "2.2.2",
+    feature_gen_at::String = "2026-12-27T18:05:00Z",
+    feature_ver_at::String = "2026-12-27T18:45:00Z",
+)
+    proj_path = joinpath(root, "Project.toml")
+    okf_dir = joinpath(root, "okf")
+    mkpath(joinpath(okf_dir, "io"))
+
+    write(
+        proj_path,
+        """
+        name = "Friedman"
+        version = "$(frdc_ver)"
+
+        [compat]
+        MacroEconometricModels = "$(mems_compat)"
+        """,
+    )
+
+    write(
+        joinpath(okf_dir, "index.md"),
+        """
+        ---
+        okf_version: "0.3"
+        title: Friedman-cli
+        description: "Knowledge bundle for Friedman-cli (frdc) v$(index_ver)."
+        license: Apache-2.0
+        ---
+
+        # Domains
+
+        * [Input-Output Economics](io/index.md) - Classical IO.
+        """,
+    )
+
+    write(
+        joinpath(okf_dir, "overview.md"),
+        """
+        ---
+        type: Package
+        title: "Friedman-cli (frdc)"
+        description: "Agent-first econometric and structural-macro CLI/MCP runtime (frdc v$(overview_frdc_ver)) over MacroEconometricModels.jl v$(overview_mems_ver)."
+        resource: https://github.com/FriedmanJP/Friedman-cli/tree/62618d9d
+        generated: { by: "antigravity/gemini-helium-xhigh", at: "2026-12-27T18:05:00Z" }
+        verified:
+          - { by: "antigravity/gemini-helium-xhigh", at: "2026-12-27T18:45:00Z" }
+        ---
+
+        Synthetic overview body.
+        """,
+    )
+
+    write(
+        joinpath(okf_dir, "io", "classical.md"),
+        """
+        ---
+        type: Feature
+        title: "Leontief and Ghosh Models"
+        description: "Classical demand-driven Leontief and supply-driven Ghosh models."
+        resource: https://github.com/FriedmanJP/Friedman-cli/blob/62618d9d/src/pillars/io.jl
+        generated: { by: "antigravity/gemini-helium-xhigh", at: "$(feature_gen_at)" }
+        verified:
+          - { by: "antigravity/gemini-helium-xhigh", at: "$(feature_ver_at)" }
+        ---
+
+        Synthetic feature body.
+        """,
+    )
+
+    return (proj_path = proj_path, okf_dir = okf_dir)
+end
+
+function _ss_run_okf_parity(
+    py::AbstractString,
+    script::AbstractString,
+    proj_path::AbstractString,
+    okf_dir::AbstractString;
+    expected_version::Union{Nothing,String} = nothing,
+    min_features::Int = 1,
+    strict::Bool = true,
+)
+    args = String[String(py), String(script), "--project-toml", String(proj_path), "--okf-dir", String(okf_dir), "--min-features", string(min_features)]
+    if expected_version !== nothing
+        push!(args, "--expected-version", expected_version)
+    end
+    strict && push!(args, "--strict")
+    out_buf = IOBuffer()
+    err_buf = IOBuffer()
+    proc = run(pipeline(ignorestatus(Cmd(args)); stdin = devnull, stdout = out_buf, stderr = err_buf))
+    return (
+        exit_code = Int(proc.exitcode),
+        stdout = String(take!(out_buf)),
+        stderr = String(take!(err_buf)),
+    )
+end
+
 @testset "SQLite+FTS5 Search Benchmarks, Zero-Orphan Catalog, Self-Healing & Citation Purity (#422)" begin
     all_ops = Friedman.list_ops()
     all_op_ids = Set{String}(String[s.id for s in all_ops])
@@ -334,5 +451,107 @@ end
         @test l_keys isa Vector{String} && !isempty(l_keys)
         @test rd_keys isa Vector{String} && !isempty(rd_keys)
         @test Set(l_keys) != Set(rd_keys)
+    end
+
+    @testset "8. Release OKF parity preflight verifier (tools/verify_okf_release_parity.py)" begin
+        verifier = joinpath(_SS_REPO_ROOT, "tools", "verify_okf_release_parity.py")
+        @test isfile(verifier)
+        py = _ss_find_python311()
+        @test py !== nothing
+
+        if py !== nothing
+            mktempdir() do tmp
+                # (a) Valid matching synthetic OKF v0.3 bundle
+                valid = _ss_write_synth_okf(joinpath(tmp, "valid"))
+                r_ok = _ss_run_okf_parity(
+                    py,
+                    verifier,
+                    valid.proj_path,
+                    valid.okf_dir;
+                    expected_version = "2.1.1",
+                    min_features = 1,
+                    strict = true,
+                )
+                @test r_ok.exit_code == 0
+                parsed = JSON3.read(strip(r_ok.stdout))
+                @test String(parsed["status"]) == "ok"
+                @test String(parsed["frdc_version"]) == "2.1.1"
+                @test String(parsed["mems_version"]) == "2.2.2"
+                @test Int(parsed["feature_count"]) == 1
+
+                # (b) Mismatched --expected-version
+                r_exp = _ss_run_okf_parity(
+                    py,
+                    verifier,
+                    valid.proj_path,
+                    valid.okf_dir;
+                    expected_version = "2.1.2",
+                    min_features = 1,
+                    strict = true,
+                )
+                @test r_exp.exit_code != 0
+                @test !isempty(strip(r_exp.stderr))
+
+                # (c) Stale OKF index.md (frdc v2.1.0 while Project.toml is 2.1.1)
+                stale_idx = _ss_write_synth_okf(joinpath(tmp, "stale_idx"); index_ver = "2.1.0")
+                r_idx = _ss_run_okf_parity(
+                    py,
+                    verifier,
+                    stale_idx.proj_path,
+                    stale_idx.okf_dir;
+                    expected_version = "2.1.1",
+                    min_features = 1,
+                    strict = true,
+                )
+                @test r_idx.exit_code != 0
+                @test !isempty(strip(r_idx.stderr))
+
+                # (d) Stale MacroEconometricModels.jl v2.2.0 in overview.md
+                stale_mem = _ss_write_synth_okf(joinpath(tmp, "stale_mem"); overview_mems_ver = "2.2.0")
+                r_mem = _ss_run_okf_parity(
+                    py,
+                    verifier,
+                    stale_mem.proj_path,
+                    stale_mem.okf_dir;
+                    expected_version = "2.1.1",
+                    min_features = 1,
+                    strict = true,
+                )
+                @test r_mem.exit_code != 0
+                @test !isempty(strip(r_mem.stderr))
+
+                # (e) Unverified I204 type: Feature concept (verified.at < generated.at)
+                unverified = _ss_write_synth_okf(
+                    joinpath(tmp, "unverified");
+                    feature_gen_at = "2026-12-27T19:00:00Z",
+                    feature_ver_at = "2026-12-27T18:45:00Z",
+                )
+                r_unv_strict = _ss_run_okf_parity(
+                    py,
+                    verifier,
+                    unverified.proj_path,
+                    unverified.okf_dir;
+                    expected_version = "2.1.1",
+                    min_features = 1,
+                    strict = true,
+                )
+                @test r_unv_strict.exit_code != 0
+                @test !isempty(strip(r_unv_strict.stderr))
+
+                r_unv_loose = _ss_run_okf_parity(
+                    py,
+                    verifier,
+                    unverified.proj_path,
+                    unverified.okf_dir;
+                    expected_version = "2.1.1",
+                    min_features = 1,
+                    strict = false,
+                )
+                @test r_unv_loose.exit_code == 0
+                parsed_loose = JSON3.read(strip(r_unv_loose.stdout))
+                @test String(parsed_loose["status"]) == "ok"
+                @test Int(parsed_loose["feature_count"]) == 1
+            end
+        end
     end
 end

@@ -135,7 +135,7 @@ def _rmtree_retry(path: Path) -> None:
 
 def _check_fast_path(
     bin_path: str, base_env: Dict[str, str], safe_root: Path,
-    work_cwd: Path, sock_path: str, timeout_s: float,
+    work_cwd: Path, sock_path: str, timeout_s: float, require_okf: bool = False,
 ) -> None:
     fast_env = {**base_env, "FRDC_DAEMON": "0", "FRDC_NO_AUTOSTART": "1"}
 
@@ -190,6 +190,13 @@ def _check_fast_path(
             ),
             f"schema --op {virtual_id} missing RFC 6902 patch -> {target_op}: {_clip(out, 400)}",
         )
+
+    if require_okf:
+        _, out, _ = _run_cmd(bin_path, ["schema", "--search", "leontief ghosh", "--okf"], fast_env, work_cwd, timeout_s=timeout_s)
+        _assert("io/classical" in json.dumps(json.loads(out).get("okf_matches", [])),
+                f"schema --search 'leontief ghosh' --okf missing io/classical: {_clip(out, 300)}")
+        _, out, _ = _run_cmd(bin_path, ["schema", "--concept", "io/classical"], fast_env, work_cwd, timeout_s=timeout_s)
+        _assert("LeontiefModel" in out, f"schema --concept io/classical missing LeontiefModel: {_clip(out, 300)}")
 
     _, out, _ = _run_cmd(
         bin_path, ["--format", "text", "skill", "print", "--file", "structural-dsl"],
@@ -355,7 +362,8 @@ def _check_daemon_and_jobs(
 
 
 def _check_mcp_and_spill(
-    bin_path: str, daemon_env: Dict[str, str], safe_root: Path, work_cwd: Path, timeout_s: float,
+    bin_path: str, daemon_env: Dict[str, str], safe_root: Path, work_cwd: Path,
+    timeout_s: float, require_okf: bool = False,
 ) -> None:
     mcp_env = {**daemon_env, "FRDC_MAX_OUTPUT_BYTES": "1024"}
     reqs = [
@@ -367,12 +375,15 @@ def _check_mcp_and_spill(
         {"jsonrpc": "2.0", "id": 4, "method": "tools/call",
          "params": {"name": "frdc_data", "arguments": {"op": "data.example", "params": {"dataset": "denmark"}}}},
     ]
+    if require_okf:
+        reqs.append({"jsonrpc": "2.0", "id": 5, "method": "resources/read", "params": {"uri": "frdc://okf/io/classical"}})
     _, out, _ = _run_cmd(
         bin_path, ["serve", "--mcp", "--mode", "all"], mcp_env, work_cwd,
         stdin_text="\n".join(json.dumps(r) for r in reqs) + "\n", timeout_s=timeout_s,
     )
     by_id = {m["id"]: m for ln in out.splitlines() if ln.strip() for m in (json.loads(ln),) if isinstance(m.get("id"), int)}
-    for rid in (1, 2, 3, 4):
+    expected_ids = (1, 2, 3, 4, 5) if require_okf else (1, 2, 3, 4)
+    for rid in expected_ids:
         _assert(rid in by_id, f"MCP response missing id={rid}")
 
     r1 = by_id[1].get("result", {})
@@ -397,6 +408,10 @@ def _check_mcp_and_spill(
     spill_resolved = (spill_path if spill_path.is_absolute() else work_cwd / spill_path).resolve()
     _assert(spill_resolved.is_file() and spill_resolved.stat().st_size > 0, f"spill file missing: {spill_resolved}")
     _assert(str(spill_resolved).startswith(str(safe_root.resolve())), f"spill file escaped FRDC_DATA_ROOT: {spill_resolved}")
+    if require_okf:
+        c5 = by_id[5].get("result", {}).get("contents", [{}])[0]
+        _assert(c5.get("mimeType") == "text/markdown" and "LeontiefModel" in c5.get("text", ""),
+                f"MCP OKF resource frdc://okf/io/classical invalid: {_clip(json.dumps(c5), 300)}")
     print("[ok] Phase 7: MCP JSON-RPC 2.0 resources/read, tools/call & auto-spill")
 
 
@@ -406,6 +421,7 @@ def main() -> int:
     ap.add_argument("--skip-overwatch", action="store_true", help="Disable Overwatch and skip async job.* checks")
     ap.add_argument("--dev-mode", action="store_true", help="Keep PATH/JULIA_DEPOT_PATH for dev thin-wrapper compute phases (Phase 1 stays zero-Julia)")
     ap.add_argument("--timeout-s", type=float, default=120.0, help="Per-command timeout in seconds")
+    ap.add_argument("--require-okf", action="store_true", help="Require bundled OKF v0.3 concepts in CLI search and MCP resources/read")
     args = ap.parse_args()
 
     bin_path = os.path.abspath(args.bin)
@@ -424,13 +440,13 @@ def main() -> int:
     base_env = _make_clean_env(safe_root, empty_depot, tmp_home, tmp_dir, state_dir, sock_path, args.skip_overwatch, dev_mode=args.dev_mode)
     daemon_env = {**base_env, "FRDC_DAEMON": "1", "FRDC_NO_AUTOSTART": "0"}
     try:
-        _check_fast_path(bin_path, strict_env, safe_root, work_cwd, sock_path, args.timeout_s)
+        _check_fast_path(bin_path, strict_env, safe_root, work_cwd, sock_path, args.timeout_s, require_okf=args.require_okf)
         _check_deleted_boot_cwd(bin_path, daemon_env, safe_root, work_cwd, args.timeout_s)
         _check_confinement(bin_path, daemon_env, outside_file, work_cwd, args.timeout_s)
         _check_compute_and_dag(bin_path, daemon_env, work_cwd, args.timeout_s)
         _check_plotting_and_report(bin_path, daemon_env, work_cwd, args.timeout_s)
         _check_daemon_and_jobs(bin_path, daemon_env, sock_path, work_cwd, args.skip_overwatch, args.timeout_s)
-        _check_mcp_and_spill(bin_path, daemon_env, safe_root, work_cwd, args.timeout_s)
+        _check_mcp_and_spill(bin_path, daemon_env, safe_root, work_cwd, args.timeout_s, require_okf=args.require_okf)
     finally:
         stop_env = {**base_env, "FRDC_NO_AUTOSTART": "1"}
         try:
