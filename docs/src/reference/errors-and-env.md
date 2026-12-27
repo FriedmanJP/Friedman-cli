@@ -1,6 +1,6 @@
 # [Error Codes & Environment Variables](@id frdc_ref_errors_env)
 
-Auto-generated from live `Friedman` v2.1.0 (`src/` + `packaging/` + scripts via `docs/generate_reference.jl`). Enumerates all **177** canonical error codes across **6** exit-code namespaces (`0..6`, `130`) and all **35** `FRDC_*` environment variables.
+Auto-generated from live `Friedman` v2.1.1 (`src/` + `packaging/` + scripts via `docs/generate_reference.jl`). Enumerates all **179** canonical error codes across **6** exit-code namespaces (`0..6`, `130`) and all **37** `FRDC_*` environment variables.
 
 ## Deterministic Exit Code Classes
 
@@ -8,14 +8,14 @@ Auto-generated from live `Friedman` v2.1.0 (`src/` + `packaging/` + scripts via 
 | :--- | :--- | :--- |
 | `0` | — | Success (`status="ok"`; check `columns.status` + `warnings[]` on `sweep`) |
 | `1` | `internal/*` (`2`) | Unexpected runtime or internal invariant error (non-retryable) |
-| `2` | `usage/*` (`80`) | CLI grammar, unknown op/param, invalid choice/type, pillar/path denial, DSL sandbox, guardrails (usually retryable with `suggested_patch`) |
+| `2` | `usage/*` (`81`) | CLI grammar, unknown op/param, invalid choice/type, pillar/path denial, DSL sandbox, guardrails (usually retryable with `suggested_patch`) |
 | `3` | `data/*` (`31`) | Missing file, CSV/JSON parse failure, corrupt/missing JLD2 handle, `DataValidationError`, `SerializationError` |
 | `4` | `spec/*` (`19`) | Invalid model specification, wrong handle type, non-plottable object, `SpecificationError`, dimension mismatch |
 | `5` | `model/*` (`7`) | Numerical convergence, identification rank, singularity, DSGE solve, stochastic singularity, domain errors |
-| `6` | `env/*` (`38`) | Daemon/Overwatch IPC, job queue, cancellation, budget exceeded, missing optional dep, distributed unsupported |
+| `6` | `env/*` (`39`) | Daemon/Overwatch IPC, job queue, cancellation, budget exceeded, missing optional dep, distributed unsupported |
 | `130` | — | C99 `SIGINT` / signal termination (Envelope v2 `env/cancelled` uses exit `6`) |
 
-## Canonical Error Codes (177 Codes)
+## Canonical Error Codes (179 Codes)
 
 Every error envelope carries `error.code`, `error.exit_code`, `error.retryable`, `error.fix_hint`, and optional RFC 6902 `error.suggested_patch`.
 
@@ -23,9 +23,9 @@ Every error envelope carries `error.code`, `error.exit_code`, `error.retryable`,
 
 `internal/arena-refcount`, `internal/unexpected`
 
-### `usage/*` (exit `2`, 80 codes)
+### `usage/*` (exit `2`, 81 codes)
 
-`usage/ambiguous-view`, `usage/conflicting-options`, `usage/dag-cycle`, `usage/dag-duplicate-id`, `usage/dag-ref`, `usage/dsl-eval-error`, `usage/dsl-sandbox-denied`, `usage/dsl-syntax-error`, `usage/empty-dsl`, `usage/invalid-backend`, `usage/invalid-blocks`, `usage/invalid-boolean`, `usage/invalid-bounds`, `usage/invalid-bundle-spec`, `usage/invalid-calibration`, `usage/invalid-choice`, `usage/invalid-constraint`, `usage/invalid-dag`, `usage/invalid-equation`, `usage/invalid-estimator-option`, `usage/invalid-expression`, `usage/invalid-format`, `usage/invalid-frequency`, `usage/invalid-handle`, `usage/invalid-handle-key`, `usage/invalid-info`, `usage/invalid-info-type`, `usage/invalid-input`, `usage/invalid-integer`, `usage/invalid-json`, `usage/invalid-length`, `usage/invalid-matrix`, `usage/invalid-mode`, `usage/invalid-number`, `usage/invalid-observables`, `usage/invalid-observation`, `usage/invalid-param`, `usage/invalid-parameter`, `usage/invalid-path`, `usage/invalid-pillar`, `usage/invalid-preset-kind`, `usage/invalid-preset-override`, `usage/invalid-prior`, `usage/invalid-prior-dist`, `usage/invalid-query`, `usage/invalid-schema`, `usage/invalid-schema-query`, `usage/invalid-shock`, `usage/invalid-steady-state`, `usage/invalid-theme`, `usage/invalid-type`, `usage/invalid-variable`, `usage/job-not-found`, `usage/mcp-flat-cap`, `usage/missing-command`, `usage/missing-field`, `usage/missing-required`, `usage/missing-required-param`, `usage/missing-value`, `usage/out-of-range`, `usage/path-denied`, `usage/pillar-denied`, `usage/resource-limit-exceeded`, `usage/short-flag-unsupported`, `usage/unexpected-positional`, `usage/unknown-column`, `usage/unknown-command`, `usage/unknown-estimator`, `usage/unknown-filter`, `usage/unknown-flag`, `usage/unknown-op`, `usage/unknown-param`, `usage/unknown-preset`, `usage/unknown-solver`, `usage/unknown-target`, `usage/unknown-tool`, `usage/unknown-view`, `usage/unsupported-option`, `usage/unsupported-plot-format`, `usage/unsupported-plot-option`
+`usage/ambiguous-view`, `usage/conflicting-options`, `usage/dag-cycle`, `usage/dag-duplicate-id`, `usage/dag-ref`, `usage/dsl-eval-error`, `usage/dsl-sandbox-denied`, `usage/dsl-syntax-error`, `usage/empty-dsl`, `usage/invalid-backend`, `usage/invalid-blocks`, `usage/invalid-boolean`, `usage/invalid-bounds`, `usage/invalid-bundle-spec`, `usage/invalid-calibration`, `usage/invalid-choice`, `usage/invalid-constraint`, `usage/invalid-dag`, `usage/invalid-equation`, `usage/invalid-estimator-option`, `usage/invalid-expression`, `usage/invalid-format`, `usage/invalid-frequency`, `usage/invalid-handle`, `usage/invalid-handle-key`, `usage/invalid-info`, `usage/invalid-info-type`, `usage/invalid-input`, `usage/invalid-integer`, `usage/invalid-json`, `usage/invalid-length`, `usage/invalid-matrix`, `usage/invalid-mode`, `usage/invalid-number`, `usage/invalid-observables`, `usage/invalid-observation`, `usage/invalid-param`, `usage/invalid-parameter`, `usage/invalid-path`, `usage/invalid-pillar`, `usage/invalid-preset-kind`, `usage/invalid-preset-override`, `usage/invalid-prior`, `usage/invalid-prior-dist`, `usage/invalid-query`, `usage/invalid-schema`, `usage/invalid-schema-query`, `usage/invalid-shock`, `usage/invalid-solver-option`, `usage/invalid-steady-state`, `usage/invalid-theme`, `usage/invalid-type`, `usage/invalid-variable`, `usage/job-not-found`, `usage/mcp-flat-cap`, `usage/missing-command`, `usage/missing-field`, `usage/missing-required`, `usage/missing-required-param`, `usage/missing-value`, `usage/out-of-range`, `usage/path-denied`, `usage/pillar-denied`, `usage/resource-limit-exceeded`, `usage/short-flag-unsupported`, `usage/unexpected-positional`, `usage/unknown-column`, `usage/unknown-command`, `usage/unknown-estimator`, `usage/unknown-filter`, `usage/unknown-flag`, `usage/unknown-op`, `usage/unknown-param`, `usage/unknown-preset`, `usage/unknown-solver`, `usage/unknown-target`, `usage/unknown-tool`, `usage/unknown-view`, `usage/unsupported-option`, `usage/unsupported-plot-format`, `usage/unsupported-plot-option`
 
 ### `data/*` (exit `3`, 31 codes)
 
@@ -39,11 +39,11 @@ Every error envelope carries `error.code`, `error.exit_code`, `error.retryable`,
 
 `model/convergence`, `model/domain`, `model/dsge-solve`, `model/identification`, `model/macro-error`, `model/singular`, `model/stochastic-singularity`
 
-### `env/*` (exit `6`, 38 codes)
+### `env/*` (exit `6`, 39 codes)
 
-`env/agent-quota-exceeded`, `env/broker-restarted`, `env/budget-exceeded`, `env/cancelled`, `env/daemon-disconnected`, `env/daemon-empty-response`, `env/daemon-eof`, `env/daemon-stopping`, `env/daemon-unavailable`, `env/distributed-unsupported`, `env/engine-unavailable`, `env/ipc-bad-magic`, `env/ipc-bad-version`, `env/ipc-payload-too-large`, `env/ipc-truncated`, `env/job-failed`, `env/job-not-ready`, `env/memory-pressure`, `env/missing-optional-dep`, `env/oom-killed`, `env/overwatch-required`, `env/queue-full`, `env/search-db-missing`, `env/search-engine-error`, `env/sqlite-bind-failed`, `env/sqlite-bind-type`, `env/sqlite-closed`, `env/sqlite-exec-failed`, `env/sqlite-lib-missing`, `env/sqlite-open-failed`, `env/sqlite-prepare-failed`, `env/sqlite-reset-failed`, `env/sqlite-step-failed`, `env/sqlite-symbol-missing`, `env/worker-connect-failed`, `env/worker-crashed`, `env/worker-draining`, `env/worker-no-pipe`
+`env/agent-quota-exceeded`, `env/broker-restarted`, `env/budget-exceeded`, `env/cancelled`, `env/daemon-already-running`, `env/daemon-disconnected`, `env/daemon-empty-response`, `env/daemon-eof`, `env/daemon-stopping`, `env/daemon-unavailable`, `env/distributed-unsupported`, `env/engine-unavailable`, `env/ipc-bad-magic`, `env/ipc-bad-version`, `env/ipc-payload-too-large`, `env/ipc-truncated`, `env/job-failed`, `env/job-not-ready`, `env/memory-pressure`, `env/missing-optional-dep`, `env/oom-killed`, `env/overwatch-required`, `env/queue-full`, `env/search-db-missing`, `env/search-engine-error`, `env/sqlite-bind-failed`, `env/sqlite-bind-type`, `env/sqlite-closed`, `env/sqlite-exec-failed`, `env/sqlite-lib-missing`, `env/sqlite-open-failed`, `env/sqlite-prepare-failed`, `env/sqlite-reset-failed`, `env/sqlite-step-failed`, `env/sqlite-symbol-missing`, `env/worker-connect-failed`, `env/worker-crashed`, `env/worker-draining`, `env/worker-no-pipe`
 
-## Environment Variables (35 `FRDC_*` Variables)
+## Environment Variables (37 `FRDC_*` Variables)
 
 | Variable | Scope | Default | Description |
 | :--- | :--- | :--- | :--- |
@@ -59,6 +59,7 @@ Every error envelope carries `error.code`, `error.exit_code`, `error.retryable`,
 | `FRDC_DAEMON_START_TIMEOUT_MS` | Runtime | `15000` | Max ms C99 client waits for autostarted Overwatch/daemon socket (100..120000) |
 | `FRDC_DATA_ROOT` | Runtime | `unset` | Confines all file, handle, plot, and script paths inside this root dir |
 | `FRDC_ENGINE` | Runtime | `sibling frdc-engine` | Override path to Julia engine executable invoked by C99 wrapper |
+| `FRDC_FORMAT` | Runtime | `json` | Default output format override (json\|ndjson\|csv\|text\|latex\|html); explicit CLI flag wins |
 | `FRDC_GC_THREADS` | Overwatch | `profile-based` | Override JULIA_NUM_GC_THREADS (M or M,S) for Overwatch workers |
 | `FRDC_IDLE_SECONDS` | Overwatch | `1800` | Idle auto-shutdown TTL in seconds for Overwatch/daemon (0 disables) |
 | `FRDC_JULIA` | Runtime | `julia` | Julia binary path used by bin/frdc dev shim and Windows source-mode workers |
@@ -68,6 +69,7 @@ Every error envelope carries `error.code`, `error.exit_code`, `error.retryable`,
 | `FRDC_NO_AUTOSTART` | Runtime | `0` | Set 1/true to prevent C99 wrapper from auto-spawning Overwatch/daemon |
 | `FRDC_NUMA_PIN` | Overwatch | `auto` | Enable/disable NUMA node pinning across workers (1/0; auto when numa>=2, w>=2) |
 | `FRDC_OBJCACHE` | Runtime | `1` | Set 0/false to disable standalone LMDB JULIA_OBJCACHE with zero disk writes |
+| `FRDC_OKF_DIR` | Build | `unset` | Optional OKF (0.3) bundle directory ingested into okf_concepts/okf_fts by gen_search_db.jl |
 | `FRDC_OVERWATCH` | Runtime | `1` | Set 0/false to fall back from Overwatch pool to single-process daemon |
 | `FRDC_OVERWATCH_DEBUG` | Overwatch | `0` | Set 1 to emit verbose Overwatch broker diagnostics to stderr (Linux/macOS) |
 | `FRDC_OVERWATCH_MANAGED` | Internal | `broker-set` | Set to 1 by Overwatch on workers so frdc_driver.c defers thread/heap tuning |

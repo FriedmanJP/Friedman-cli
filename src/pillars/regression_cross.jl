@@ -446,7 +446,7 @@ function _handle_est_propensity(params::Dict{Symbol,Any}, ctx::ExecutionContext)
     mat, names = load_matrix_input(params[:data]; ctx = ctx)
     size(mat, 2) >= 2 || _rc_err("data/insufficient-columns", "Propensity score requires >= 2 columns."; field = "data")
     ti = params[:treatment] === nothing ? 1 : _rc_find_col(names, params[:treatment], "treatment")
-    tr = Bool[mat[i, ti] != 0.0 for i in 1:size(mat, 1)]
+    tr = _strict_binary_treatment(@view(mat[:, ti]), "treatment")
     cidx = (params[:covariates] === nothing || isempty(params[:covariates])) ?
         Int[j for j in 1:size(mat, 2) if j != ti] :
         Int[_rc_find_col(names, c, "covariates") for c in params[:covariates]]

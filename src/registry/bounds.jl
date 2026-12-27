@@ -355,6 +355,16 @@ end
 _value_compatible_with_param(raw_v, p::ParamSpec)::Bool =
     first(_coerce_compatible_patch_value(p, raw_v))
 
+const _PARAM_SYNONYMS = Dict{Symbol,Tuple{Vararg{Symbol}}}(
+    :depvar => (:outcome,),
+    :outcome => (:depvar,),
+    :horizons => (:horizon,),
+    :horizon => (:horizons,),
+    :format => (:backend, :export_format),
+    :backend => (:format, :export_format),
+    :handles => (:left, :handle1),
+)
+
 function _throw_unknown_param_error(
     spec::OpSpec,
     by_key::Dict{String,ParamSpec},
@@ -364,48 +374,70 @@ function _throw_unknown_param_error(
     raw_v,
 )
     norm_k = replace(k_str, "-" => "_")
-    nearest_any = _nearest_candidate(norm_k, valid_names)
+    norm_sym = Symbol(lowercase(norm_k))
     patch = Dict{String,Any}[
         Dict{String,Any}("op" => "remove", "path" => "/params/$(json_pointer_escape(k_str))"),
     ]
 
     hint_cand = nothing
-    if raw_v isa Bool
-        # Valueless CLI flag or boolean value: keep spelling hint for any close candidate,
-        # but only emit an "add" patch when the candidate parameter is itself :bool.
-        hint_cand = nearest_any
-        if nearest_any !== nothing
-            p_cand = by_key[nearest_any]
-            if p_cand.type == :bool && !(p_cand.name in present_canon)
-                push!(patch, Dict{String,Any}(
-                    "op" => "add",
-                    "path" => "/params/$(json_pointer_escape(nearest_any))",
-                    "value" => raw_v,
-                ))
-            end
+    syn_matched = false
+    for cand_sym in get(_PARAM_SYNONYMS, norm_sym, ())
+        cand_str = string(cand_sym)
+        p_cand = get(by_key, cand_str, nothing)
+        (p_cand === nothing || p_cand.name in present_canon) && continue
+        hint_cand === nothing && (hint_cand = cand_str)
+        ok, coerced_v = _coerce_compatible_patch_value(p_cand, raw_v)
+        if ok
+            hint_cand = cand_str
+            push!(patch, Dict{String,Any}(
+                "op" => "add",
+                "path" => "/params/$(json_pointer_escape(cand_str))",
+                "value" => _json_safe_value(coerced_v),
+            ))
+            syn_matched = true
+            break
         end
-    else
-        compat_names = sort!(String[
-            string(p2.name) for p2 in spec.params if _value_compatible_with_param(raw_v, p2)
-        ])
-        nearest_compat = _nearest_candidate(norm_k, compat_names)
-        if nearest_compat !== nothing
-            hint_cand = nearest_compat
-            p_cand = by_key[nearest_compat]
-            if !(p_cand.name in present_canon)
-                ok, coerced_v = _coerce_compatible_patch_value(p_cand, raw_v)
-                if ok
+    end
+
+    if !syn_matched && hint_cand === nothing
+        nearest_any = _nearest_candidate(norm_k, valid_names)
+        if raw_v isa Bool
+            # Valueless CLI flag or boolean value: keep spelling hint for any close candidate,
+            # but only emit an "add" patch when the candidate parameter is itself :bool.
+            hint_cand = nearest_any
+            if nearest_any !== nothing
+                p_cand = by_key[nearest_any]
+                if p_cand.type == :bool && !(p_cand.name in present_canon)
                     push!(patch, Dict{String,Any}(
                         "op" => "add",
-                        "path" => "/params/$(json_pointer_escape(nearest_compat))",
-                        "value" => _json_safe_value(coerced_v),
+                        "path" => "/params/$(json_pointer_escape(nearest_any))",
+                        "value" => raw_v,
                     ))
                 end
             end
-        elseif nearest_any !== nothing
-            dist = _levenshtein(lowercase(norm_k), lowercase(nearest_any))
-            if dist <= max(1, fld(length(norm_k), 2))
-                hint_cand = nearest_any
+        else
+            compat_names = sort!(String[
+                string(p2.name) for p2 in spec.params if _value_compatible_with_param(raw_v, p2)
+            ])
+            nearest_compat = _nearest_candidate(norm_k, compat_names)
+            if nearest_compat !== nothing
+                hint_cand = nearest_compat
+                p_cand = by_key[nearest_compat]
+                if !(p_cand.name in present_canon)
+                    ok, coerced_v = _coerce_compatible_patch_value(p_cand, raw_v)
+                    if ok
+                        push!(patch, Dict{String,Any}(
+                            "op" => "add",
+                            "path" => "/params/$(json_pointer_escape(nearest_compat))",
+                            "value" => _json_safe_value(coerced_v),
+                        ))
+                    end
+                end
+            elseif nearest_any !== nothing
+                dist = _levenshtein(lowercase(norm_k), lowercase(nearest_any))
+                if dist <= max(1, fld(length(norm_k), 2))
+                    hint_cand = nearest_any
+                end
             end
         end
     end

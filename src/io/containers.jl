@@ -105,6 +105,8 @@ function _json_to_columns(raw)::NamedTuple
                 push!(vecs, _json_vec_to_typed(col_raw))
             end
             return NamedTuple{Tuple(syms)}(Tuple(vecs))
+        elseif first_el isa AbstractVector
+            return _json_2d_matrix_to_columns(raw)
         end
     end
     throw(FrdcError(
@@ -174,6 +176,7 @@ function _load_source_object(
     path::AbstractString,
     ctx::ExecutionContext;
     delimiter::Char = ',',
+    param_field::AbstractString = "data",
 )
     raw = strip(String(path))
     if startswith(raw, ":")
@@ -192,13 +195,7 @@ function _load_source_object(
     end
 
     resolved = resolve_confined_path(base_path, ctx)
-    isfile(resolved) || throw(FrdcError(
-        "data/not-found",
-        "Input data file not found: '$(resolved)'.";
-        exit_code = 3,
-        field = "path",
-        got = raw,
-    ))
+    isfile(resolved) || _throw_input_not_found(raw, resolved; param_field = param_field)
 
     if ext == ".tsv"
         eff_delim = delimiter == ',' ? '\t' : delimiter
@@ -353,6 +350,7 @@ function load_timeseries_input(
             exit_code = 3,
             expected = "TimeSeriesData",
             got = string(nameof(typeof(src))),
+            fix_hint = _model_handle_matrix_hint(src, String(path)),
         ))
     end
 
@@ -482,6 +480,7 @@ function load_panel_input(
             exit_code = 3,
             expected = "PanelData",
             got = string(nameof(typeof(src))),
+            fix_hint = _model_handle_matrix_hint(src, String(path)),
         ))
     end
 
@@ -520,9 +519,8 @@ function load_panel_input(
         throw(FrdcError("data/validation", "Panel time identifier column '$(tname)' contains non-finite values.";
             exit_code = 3, field = tname))
     end
-    perm = times_are_num ?
-        sortperm(1:nrows; by = i -> (string(raw_g[i]), Float64(raw_t[i]))) :
-        sortperm(1:nrows; by = i -> (string(raw_g[i]), string(raw_t[i])))
+    parsed_freq = _parse_frequency(frequency)
+    perm = _panel_sort_perm(raw_g, raw_t, parsed_freq)
     mat = mat_unsorted[perm, :]
     sg = raw_g[perm]
     st = raw_t[perm]
@@ -533,38 +531,7 @@ function load_panel_input(
     group_names = String[string(g) for g in uniq_g]
     n_groups = length(uniq_g)
 
-    times_are_int = all(x -> x isa Integer && !(x isa Bool), st)
-    times_are_date = !times_are_int && all(x -> x isa Dates.Date, st)
-    times_are_datetime = !times_are_int && !times_are_date && all(x -> x isa Dates.DateTime, st)
-    local time_id::Vector{Int}
-    local time_labels::Union{Nothing,Vector{String},Vector{Dates.Date},Vector{Dates.DateTime}}
-    if times_are_int
-        time_id = Int[Int(x) for x in st]
-        time_labels = nothing
-    elseif times_are_date
-        d_vals = Dates.Date[x for x in st]
-        uniq_d = sort!(unique(d_vals))
-        t_map = Dict{Dates.Date,Int}(dv => idx for (idx, dv) in enumerate(uniq_d))
-        time_labels = d_vals
-        time_id = Int[t_map[v] for v in d_vals]
-    elseif times_are_datetime
-        dt_vals = Dates.DateTime[x for x in st]
-        uniq_dt = sort!(unique(dt_vals))
-        t_map = Dict{Dates.DateTime,Int}(dv => idx for (idx, dv) in enumerate(uniq_dt))
-        time_labels = dt_vals
-        time_id = Int[t_map[v] for v in dt_vals]
-    elseif times_are_num
-        t_vals = Float64[Float64(x) for x in st]
-        uniq_num = sort!(unique(t_vals))
-        t_map = Dict{Float64,Int}(tv => idx for (idx, tv) in enumerate(uniq_num))
-        time_labels = String[string(x) for x in st]
-        time_id = Int[t_map[v] for v in t_vals]
-    else
-        uniq_t = sort!(unique(String[string(x) for x in st]))
-        t_map = Dict(tv => idx for (idx, tv) in enumerate(uniq_t))
-        time_labels = String[string(x) for x in st]
-        time_id = Int[t_map[lbl] for lbl in time_labels]
-    end
+    time_id, time_labels = _panel_build_time_ids(st, parsed_freq)
 
     seen_pairs = Set{Tuple{Int,Int}}()
     for i in 1:nrows
@@ -600,7 +567,7 @@ function load_panel_input(
     end
 
     return MEM.PanelData{Float64}(
-        mat, vnames, _parse_frequency(frequency), ones(Int, nvars),
+        mat, vnames, parsed_freq, ones(Int, nvars),
         group_id, time_id, cohort_id, group_names, n_groups, nvars, nrows, balanced,
         "", Dict{String,String}(), Symbol[], time_labels,
     )
@@ -631,6 +598,7 @@ function load_crosssection_input(
             "data/wrong-kind",
             "Expected CrossSectionData or tabular input, got $(nameof(typeof(src))).";
             exit_code = 3,
+            fix_hint = _model_handle_matrix_hint(src, String(path)),
         ))
     end
 
@@ -663,20 +631,8 @@ function load_matrix_input(
         if startswith(trimmed, "[")
             parsed = JSON3.read(trimmed)
             if parsed isa AbstractVector && !isempty(parsed) && parsed[1] isa AbstractVector
-                nrows = length(parsed)
-                ncols = length(parsed[1])
-                mat = Matrix{Float64}(undef, nrows, ncols)
-                for i in 1:nrows
-                    length(parsed[i]) == ncols || throw(FrdcError(
-                        "data/invalid-matrix",
-                        "Ragged inline JSON matrix at row $(i).";
-                        exit_code = 3,
-                    ))
-                    for j in 1:ncols
-                        mat[i, j] = _coerce_json_float(parsed[i][j])
-                    end
-                end
-                return (mat, String["x$(j)" for j in 1:ncols])
+                mat = _parse_json_2d_matrix(parsed; field = "data", error_code = "data/invalid-matrix", exit_code = 3)
+                return (mat, String["x$(j)" for j in 1:size(mat, 2)])
             end
         end
         src = _load_source_object(trimmed, ctx; delimiter = delimiter)
@@ -689,6 +645,7 @@ function load_matrix_input(
             "data/wrong-kind",
             "Cannot extract numeric matrix from $(nameof(typeof(src))).";
             exit_code = 3,
+            fix_hint = _model_handle_matrix_hint(src, trimmed),
         ))
     end
 

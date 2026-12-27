@@ -1,6 +1,6 @@
 # [Friedman-cli (`frdc`)](@id frdc_index)
 
-`Friedman-cli` (`frdc` **v2.1.0**) is an agent-native econometric and structural-macro CLI/MCP runtime over [MacroEconometricModels.jl](https://api.friedman.jp/MacroEconometricModels.jl/stable/) (`=2.2.0`) and Julia `1.13+`: **461** deterministic operations, pure JLD2 v2 storage, SQLite+FTS5 discovery (`frdc_search.sqlite`), zero-GC C99 Overwatch (`FRDIPC v3`), **4** non-stdlib `[deps]` (`MacroEconometricModels`, `JLD2`, `JSON3`, `Tables`), and **`GPL-3.0-only`** licensing.
+`Friedman-cli` (`frdc` **v2.1.1**) is an agent-native econometric and structural-macro CLI/MCP runtime over [MacroEconometricModels.jl](https://api.friedman.jp/MacroEconometricModels.jl/stable/) (`=2.2.2`) and Julia `1.13+`: **461** deterministic operations, pure JLD2 v2 storage, SQLite+FTS5 discovery (`frdc_search.sqlite`), zero-GC C99 Overwatch (`FRDIPC v3`), **4** non-stdlib `[deps]` (`MacroEconometricModels`, `JLD2`, `JSON3`, `Tables`), and **`GPL-3.0-only`** licensing.
 
 ## Progressive 3-Depth Discovery
 
@@ -36,7 +36,7 @@ Every op maps to a 12-bit `--pillars` bitmask (`0x0FFF` = all 461; `control` `0x
 | `0x0200` | `reporting` | `2` | Polymorphic tri-backend report (text/latex/html) & citations | [reporting](https://api.friedman.jp/MacroEconometricModels.jl/stable/api/reporting/) |
 | `0x0400` | `plotting` | `1` | Headless SVG/PNG/PDF/HTML plotting (--describe, --var-labels, --batch) | [plotting](https://api.friedman.jp/MacroEconometricModels.jl/stable/api/plotting/) |
 | `0x0800` | `control` | `18` | schema, run (DAG), sweep, job.*, serve (MCP), daemon.*, cache.* | — |
-| `0x0FFF` | **Total** | **461** | `443` domain + `18` control (`frdc` v2.1.0 / MEMs v2.2.0) | [docs](https://api.friedman.jp/MacroEconometricModels.jl/stable/) |
+| `0x0FFF` | **Total** | **461** | `443` domain + `18` control (`frdc` v2.1.1 / MEMs v2.2.2) | [docs](https://api.friedman.jp/MacroEconometricModels.jl/stable/) |
 
 ```@raw html
 <!-- END GENERATED: PILLAR_TABLE -->

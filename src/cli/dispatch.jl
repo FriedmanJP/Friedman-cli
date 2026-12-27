@@ -140,6 +140,24 @@ inside `with_execution_context` (and `with_compute_slot` for compute operations)
 handle optional `--save` handle persistence, `--save-plot` rendering, automatic
 tri-backend report generation, and wrap results or errors in an Envelope v2.
 """
+function _preprocess_plot_var_labels(raw_params::AbstractDict)::AbstractDict
+    keys_hit = [k for k in ("var_labels", "var-labels", :var_labels) if haskey(raw_params, k) && raw_params[k] isa AbstractString]
+    isempty(keys_hit) && return raw_params
+    cp = nothing
+    for k in keys_hit
+        s = strip(String(raw_params[k]))
+        if isempty(s)
+            cp === nothing && (cp = Dict{Any,Any}(k0 => val for (k0, val) in pairs(raw_params)))
+            cp[k] = String[]
+        elseif !(startswith(s, "{") || startswith(s, "[") || startswith(s, "\"") ||
+                 s in ("true", "false", "null") || tryparse(Float64, s) !== nothing)
+            cp === nothing && (cp = Dict{Any,Any}(k0 => val for (k0, val) in pairs(raw_params)))
+            cp[k] = String[strip(String(part)) for part in split(s, ",") if !isempty(strip(part))]
+        end
+    end
+    return cp === nothing ? raw_params : cp
+end
+
 function execute_op(
     op_id::AbstractString,
     raw_params::AbstractDict,
@@ -183,7 +201,8 @@ function execute_op(
         end
 
         check_cancelled!(ctx.cancel)
-        params = coerce_and_validate_params(spec, raw_params)
+        eff_raw_params = op_str == "plot" ? _preprocess_plot_var_labels(raw_params) : raw_params
+        params = coerce_and_validate_params(spec, eff_raw_params)
         check_preflight_guardrails!(spec, params, ctx)
 
         raw_result = if op_str in _NON_COMPUTE_SLOT_OPS
@@ -246,7 +265,9 @@ function execute_op(
 
         if ctx.format in (:text, :latex, :html)
             fmt_key = string(ctx.format)
-            if !haskey(reports, fmt_key) && hasmethod(MEM.report, Tuple{IO,typeof(obj)})
+            if !haskey(reports, fmt_key) &&
+               (_is_columnar_namedtuple(obj) || obj isa NamedTuple || _is_columnar_dict(obj) ||
+                hasmethod(MEM.report, Tuple{IO,typeof(obj)}))
                 rep_text, rep_warns = render_report(
                     obj;
                     backend = ctx.format,

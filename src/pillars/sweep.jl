@@ -105,11 +105,17 @@ function _sw_expand_grid(grid_raw, mode::Symbol, homotopy::Bool, max_points::Int
     end
 end
 
-function _sw_extract_irf_metric(sol, path::String, irf_ref::Base.RefValue{Any}, max_h::Int)::Float64
+function _sw_extract_irf_metric(
+    sol, path::String, irf_ref::Base.RefValue{Any}, irf_err_ref::Base.RefValue{Union{Nothing,String}}, max_h::Int,
+)::Float64
     irf_obj = irf_ref[]
-    if irf_obj === nothing
-        irf_obj = try MEM.irf(sol, max(max_h + 1, 1)) catch; nothing end
-        irf_ref[] = irf_obj
+    if irf_obj === nothing && irf_err_ref[] === nothing
+        try
+            irf_obj = MEM.irf(sol, max(max_h + 1, 1))
+            irf_ref[] = irf_obj
+        catch ex
+            irf_err_ref[] = sprint(showerror, ex)
+        end
     end
     irf_obj === nothing && return NaN
     vals = _safe_getprop(irf_obj, :values, nothing)
@@ -164,6 +170,7 @@ function _sw_eval_struct_point(
             eff_ov[pn] = pv
         end
         ov_syms = Dict{Symbol,Float64}()
+        bad_keys = String[]
         all_free = compilable
         for (pn, pv) in pairs(eff_ov)
             psym = Symbol(pn)
@@ -172,6 +179,7 @@ function _sw_eval_struct_point(
                 (psym in free_set) || (all_free = false)
             else
                 all_free = false
+                push!(bad_keys, pn)
             end
         end
         pt_econ = if all_free
@@ -181,6 +189,12 @@ function _sw_eval_struct_point(
             (e_new isa MEM.Economy && isempty(e_new.ir.agents) && all(b -> b isa MEM.EquationBlock, e_new.blocks)) ?
                 MEM.Economy(e_new.name, e_new.blocks, e_new.ir, compiled_cache_get_or_compile(e_new)) : e_new
         else
+            if !isempty(bad_keys)
+                sort!(bad_keys)
+                throw(FrdcError("usage/invalid-type",
+                    "Non-numeric or non-finite sweep parameter value for '$(bad_keys[1])'.";
+                    exit_code = 2, field = "grid", schema_ref = "frdc://schema/sweep"))
+            end
             MEM.update_params(base_econ, ov_syms)
         end
         ss_res = try
@@ -195,9 +209,10 @@ function _sw_eval_struct_point(
         det = _sw_is_determined(sol)
         mvals = Vector{Float64}(undef, length(metrics))
         irf_ref = Ref{Any}(nothing)
+        irf_err_ref = Ref{Union{Nothing,String}}(nothing)
         for (mi, mp) in enumerate(metrics)
             mvals[mi] = if startswith(mp, "irf.")
-                _sw_extract_irf_metric(sol, mp, irf_ref, max_irf_h)
+                _sw_extract_irf_metric(sol, mp, irf_ref, irf_err_ref, max_irf_h)
             elseif mp == "determined" || mp == "is_determined"; det ? 1.0 : 0.0
             elseif mp == "converged"; conv ? 1.0 : 0.0
             elseif mp == "residual_norm"; rnorm
@@ -205,7 +220,7 @@ function _sw_eval_struct_point(
             end
         end
         return (ok = true, status = "ok", converged = conv, determined = det, residual_norm = rnorm,
-            metrics = mvals, elapsed_ms = Float64(time_ns() - t0) / 1.0e6, obj = sol, next_guess = next_guess, warn = nothing)
+            metrics = mvals, elapsed_ms = Float64(time_ns() - t0) / 1.0e6, obj = sol, next_guess = next_guess, warn = irf_err_ref[])
     catch ex
         ex isa FrdcError && ex.code == "env/cancelled" && rethrow()
         return (ok = false, status = "error", converged = false, determined = false, residual_norm = NaN,
@@ -573,6 +588,10 @@ function _sw_build_table(pnames::Vector{String}, pts::Vector{Vector{Any}}, metri
             push!(col_syms, Symbol(mp)); push!(col_vecs, Float64[r.metrics[mi] for r in results])
         end
     end
+    if any(r -> r.status != "ok" || r.warn !== nothing, results)
+        push!(col_syms, :error)
+        push!(col_vecs, String[r.warn === nothing ? "" : String(r.warn) for r in results])
+    end
     push!(col_syms, :elapsed_ms); push!(col_vecs, Float64[r.elapsed_ms for r in results])
     return NamedTuple{Tuple(col_syms)}(Tuple(col_vecs))
 end
@@ -604,7 +623,16 @@ function _handle_sweep(params::Dict{Symbol,Any}, ctx::ExecutionContext)
     end
 
     tbl = _sw_build_table(pnames, pts, metrics, results, is_struct)
-    warns = vcat(extra_warns, String["point $(i): $(results[i].warn)" for i in eachindex(results) if results[i].warn !== nothing])
+    warns = copy(extra_warns)
+    n_fail = count(r -> r.status != "ok", results)
+    n_irf_warn = count(r -> r.status == "ok" && r.warn !== nothing, results)
+    n_fail > 0 && push!(warns, "$(n_fail)/$(length(results)) sweep point(s) failed; see the 'error' column for per-point reasons.")
+    n_irf_warn > 0 && push!(warns, "$(n_irf_warn)/$(length(results)) sweep point(s) failed to compute requested irf.* metric(s) (indeterminate or solve error); values set to NaN.")
+    detail_idxs = Int[i for i in eachindex(results) if results[i].warn !== nothing]
+    for i in detail_idxs[1:min(length(detail_idxs), 10)]
+        push!(warns, "point $(i): $(results[i].warn)")
+    end
+    length(detail_idxs) > 10 && push!(warns, "... ($(length(detail_idxs) - 10) more point warning(s); inspect the 'error' column).")
     arts = ArtifactPayload[]
     if params[:save_bundle] !== nothing && !isempty(strip(String(params[:save_bundle])))
         pairs_b = Pair{String,Any}["pt_$(lpad(i, 4, '0'))" => results[i].obj for i in eachindex(results) if results[i].obj !== nothing]

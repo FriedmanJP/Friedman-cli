@@ -301,7 +301,7 @@ end
             )
             irf_obj = Friedman.load_handle("irf_var.jld2"; ctx = ctx, cache = nothing)
             @test irf_obj isa _MEM.ImpulseResponse
-            ref_irf = _MEM.true_var_irf(A1_est, L_est, H - 1)
+            ref_irf = _MEM.true_var_irf(A1_est, L_est, H)
             @test size(irf_obj.values) == (H, n, n)
             @test maximum(abs.(irf_obj.values .- ref_irf)) < 1e-10
             # Verify asymmetry (so a variable/shock transpose would fail loudly)
@@ -322,7 +322,7 @@ end
             )
             fevd_obj = Friedman.load_handle("fevd_var.jld2"; ctx = ctx, cache = nothing)
             @test fevd_obj isa _MEM.FEVD
-            ref_fevd = _MEM.true_var_fevd(A1_est, L_est, H - 1)
+            ref_fevd = _MEM.true_var_fevd(A1_est, L_est, H)
             @test size(fevd_obj.proportions) == (n, n, H)
             fevd_tbl = env_fevd["tables"][1]
             for h_idx in 1:H, v in 1:n

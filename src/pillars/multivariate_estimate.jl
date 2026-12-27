@@ -114,8 +114,8 @@ function _mve_parse_rank(raw::String)
 end
 
 function _mve_trimming_tuple(arr::Vector{Float64})::Tuple{Float64,Float64}
-    (length(arr) == 2 && 0.0 < arr[1] < arr[2] < 1.0) ||
-        _mve_err("usage/invalid-type", "Parameter '--trimming' must be [low, high] in (0, 1).", "trimming"; got = string(arr))
+    (length(arr) == 2 && 0.0 <= arr[1] < arr[2] <= 1.0) ||
+        _mve_err("usage/invalid-type", "Parameter '--trimming' must be [low, high] with 0 <= low < high <= 1.", "trimming"; got = string(arr))
     return (arr[1], arr[2])
 end
 
@@ -351,7 +351,7 @@ end
 
 function _mve_run_ps_lp(fn::Function, params::Dict{Symbol,Any}, ctx::ExecutionContext)
     ts = _mve_ts(params, ctx)
-    treat = Bool[x != 0.0 for x in load_vector_input(params[:treatment]; ctx = ctx, col = params[:treatment_col])[1]]
+    treat = _strict_binary_treatment(load_vector_input(params[:treatment]; ctx = ctx, col = params[:treatment_col])[1], "treatment")
     cov_mat, _ = load_matrix_input(params[:covariates]; ctx = ctx, cols = params[:covariate_cols])
     dts = _v220_format_ts_dates(ts)
     dkw = (dts !== nothing && length(dts) == size(ts.data, 1)) ? (; dates = dts) : (;)
@@ -413,7 +413,7 @@ SV-SVAR, and Local Projection estimation operations under `:multivariate`.
 """
 function register_multivariate_estimate_ops!()::Nothing
     _mve_reg!("estimate.multivariate.var", _handle_est_var,
-        "Estimate a frequentist reduced-form VAR(p) model by OLS. Uses ML residual covariance Sigma = U'U / T (1/T) for coefficient SEs and Cholesky IRFs; equation diagnostics also report finite-sample S.E. of eq. (dfk) using RSS / (T - k).",
+        "Estimate a frequentist reduced-form VAR(p) model by OLS. Uses ML residual covariance vm.Sigma = U'U / T for Cholesky IRFs, while coefficient standard errors and coef_table/report use finite-sample dof-adjusted U'U / (T - k).",
         vcat(_mve_data_params(), ParamSpec[
             _mve_p(:lags, :int; default = 2, desc = "VAR lag order p >= 1."),
             _mve_p(:check_stability, :bool; default = true, desc = "Check companion matrix stability.", uk = :check_stability),
@@ -591,7 +591,7 @@ function register_multivariate_estimate_ops!()::Nothing
         "Estimate Jordà (2005) Local Projections for a target shock variable.",
         vcat(_mve_data_params(), ParamSpec[
             _mve_p(:shock, :string; default = "1", desc = "Shock variable index (1-based) or column name."),
-            _mve_p(:horizons, :int; default = 12, desc = "Maximum horizon H >= 1."),
+            _mve_p(:horizons, :int; default = 12, desc = "Maximum horizon H >= 1 (0..H; H + 1 rows)."),
             _mve_p(:conf_level, :float; default = 0.95, desc = "Confidence level in (0, 1).", uk = :conf_level),
             _mve_p(:control_vars, :array_string; desc = "Optional control variable names or 1-based indices for lagged controls (default all).", uk = :control_vars),
         ], _mve_lp_tail_params()),
@@ -603,7 +603,7 @@ function register_multivariate_estimate_ops!()::Nothing
             _mve_p(:instruments, :handle; required = true, desc = "External instrument matrix input."),
             _mve_p(:instrument_cols, :array_string; desc = "Optional instrument column names."),
             _mve_p(:shock, :string; default = "1", desc = "Endogenous shock variable index or name."),
-            _mve_p(:horizons, :int; default = 12, desc = "Maximum horizon H >= 1."),
+            _mve_p(:horizons, :int; default = 12, desc = "Maximum horizon H >= 1 (0..H; H + 1 rows)."),
         ], _mve_lp_tail_params()),
         :estimate_lp_iv, [:lags, :response_vars, :cov_type, :bandwidth], ["lp-iv", "iv", "local-projection", "multivariate", "estimate"])
 
@@ -611,7 +611,7 @@ function register_multivariate_estimate_ops!()::Nothing
         "Estimate B-spline smoothed Local Projections (Barnichon & Brownlees 2019).",
         vcat(_mve_data_params(), ParamSpec[
             _mve_p(:shock, :string; default = "1", desc = "Shock variable index or name."),
-            _mve_p(:horizons, :int; default = 12, desc = "Maximum horizon H >= 1."),
+            _mve_p(:horizons, :int; default = 12, desc = "Maximum horizon H >= 1 (0..H; H + 1 rows)."),
             _mve_p(:degree, :int; default = 3, desc = "B-spline polynomial degree.", uk = :degree),
             _mve_p(:n_knots, :int; default = 4, desc = "Number of interior knots.", uk = :n_knots),
             _mve_p(:lambda, :float; default = 0.0, desc = "Roughness penalty weight.", uk = :lambda),
@@ -624,7 +624,7 @@ function register_multivariate_estimate_ops!()::Nothing
             _mve_p(:state_data, :handle; desc = "Optional external state-variable vector input."),
             _mve_p(:state_col, :string; desc = "State variable column name or index."),
             _mve_p(:shock, :string; default = "1", desc = "Shock variable index or name."),
-            _mve_p(:horizons, :int; default = 12, desc = "Maximum horizon H >= 1."),
+            _mve_p(:horizons, :int; default = 12, desc = "Maximum horizon H >= 1 (0..H; H + 1 rows)."),
             _mve_p(:gamma, :string; default = "estimate", desc = "Transition smoothness ('estimate' or float).", uk = :gamma),
             _mve_p(:threshold, :string; default = "estimate", desc = "Transition threshold ('estimate' or float).", uk = :threshold),
         ], _mve_lp_tail_params()),
@@ -653,7 +653,7 @@ function register_multivariate_estimate_ops!()::Nothing
     _mve_reg!("estimate.multivariate.structural-lp", _handle_est_structural_lp,
         "Estimate structural Local Projections with VAR-identified shocks.",
         vcat(_mve_data_params(), ParamSpec[
-            _mve_p(:horizons, :int; default = 12, desc = "Maximum horizon H >= 1."),
+            _mve_p(:horizons, :int; default = 12, desc = "Maximum horizon H >= 1 (0..H; H + 1 rows)."),
             _mve_p(:method, :symbol; default = :cholesky, desc = "Structural identification method.", uk = :method),
             _mve_p(:lags, :int; default = 4, desc = "LP control lags.", uk = :lags),
             _mve_p(:var_lags, :int; desc = "Auxiliary VAR lag order.", uk = :var_lags),
@@ -670,7 +670,7 @@ function register_multivariate_estimate_ops!()::Nothing
     _mve_reg!("estimate.multivariate.lp-cholesky", _handle_est_lp_cholesky,
         "Estimate Local Projections for all Cholesky-orthogonalized VAR shocks.",
         vcat(_mve_data_params(), ParamSpec[
-            _mve_p(:horizons, :int; default = 12, desc = "Maximum horizon H >= 1."),
+            _mve_p(:horizons, :int; default = 12, desc = "Maximum horizon H >= 1 (0..H; H + 1 rows)."),
             _mve_p(:lags, :int; default = 4, desc = "Auxiliary VAR and LP lags.", uk = :lags),
             _mve_p(:cov_type, :symbol; default = :newey_west, choices = _MVE_COV_CHOICES, desc = "HAC covariance estimator.", uk = :cov_type),
         ]),
@@ -681,7 +681,7 @@ function register_multivariate_estimate_ops!()::Nothing
         vcat(_mve_data_params(), ParamSpec[
             _mve_p(:shock, :string; default = "1", desc = "Shock variable index or name."),
             _mve_p(:response_var, :string; desc = "Optional response variable column name or 1-based index (default: shock variable).", uk = :response_var),
-            _mve_p(:horizons, :int; default = 12, desc = "Maximum horizon H >= 1."),
+            _mve_p(:horizons, :int; default = 12, desc = "Maximum horizon H >= 1 (0..H; H + 1 rows)."),
             _mve_p(:lags, :int; default = 4, desc = "Control lags.", uk = :lags),
             _mve_p(:weighting, :symbol; default = :two_step, choices = ["identity", "optimal", "two_step", "iterated"], desc = "GMM weighting.", uk = :weighting),
             _mve_p(:hac, :bool; default = true, desc = "Use Newey-West HAC moment covariance.", uk = :hac),
@@ -693,7 +693,7 @@ function register_multivariate_estimate_ops!()::Nothing
         "Estimate Local Projections across multiple specified shock variables.",
         vcat(_mve_data_params(), ParamSpec[
             _mve_p(:shocks, :array_string; desc = "Shock variable indices or names (default all)."),
-            _mve_p(:horizons, :int; default = 12, desc = "Maximum horizon H >= 1."),
+            _mve_p(:horizons, :int; default = 12, desc = "Maximum horizon H >= 1 (0..H; H + 1 rows)."),
             _mve_p(:lags, :int; default = 4, desc = "Control lags."),
             _mve_p(:cov_type, :symbol; default = :newey_west, choices = _MVE_COV_CHOICES, desc = "HAC covariance estimator."),
             _mve_p(:bandwidth, :int; default = 0, desc = "HAC bandwidth (0 for automatic)."),

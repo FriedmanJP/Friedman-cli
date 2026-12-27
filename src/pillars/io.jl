@@ -328,21 +328,21 @@ function register_io_ops!()::Nothing
             ParamSpec(:check; type = :bool, default = true, description = "Validate row and column accounting balance identities.", upstream_kwarg = :check),
         ],
         upstream_fn = :IOData, upstream_kwargs = [:va, :sectors, :regions, :fd_cats, :va_cats, :unit, :year, :source, :check],
-        produces_handle = true, tags = ["io", "build", "iodata", "input-output"],
+        produces_handle = true, supports_plot = true, tags = ["io", "build", "iodata", "input-output"],
     ))
 
     register_op!(OpSpec(
         "io.leontief", _handle_io_leontief;
         pillar = :io, summary = "Compute demand-driven Leontief technical coefficients A and inverse L = (I - A)^(-1).",
         params = [io_h, chk_prod], upstream_fn = :leontief, upstream_kwargs = [:check_productive],
-        accepts_handle = true, supports_plot = true, tags = ["io", "leontief", "inverse", "demand"],
+        accepts_handle = true, produces_handle = true, supports_plot = true, tags = ["io", "leontief", "inverse", "demand"],
     ))
 
     register_op!(OpSpec(
         "io.ghosh", _handle_io_ghosh;
         pillar = :io, summary = "Compute supply-driven Ghosh allocation coefficients B and inverse G = (I - B)^(-1).",
         params = [io_h, chk_prod], upstream_fn = :ghosh, upstream_kwargs = [:check_productive],
-        accepts_handle = true, tags = ["io", "ghosh", "inverse", "supply"],
+        accepts_handle = true, produces_handle = true, supports_plot = true, tags = ["io", "ghosh", "inverse", "supply"],
     ))
 
     register_op!(OpSpec(
@@ -469,7 +469,7 @@ function register_io_ops!()::Nothing
             ParamSpec(:max_iter; type = :int, default = 1000, description = "Maximum iterations.", upstream_kwarg = :max_iter),
         ],
         upstream_fn = :io_balance, upstream_kwargs = [:method, :tol, :max_iter],
-        accepts_handle = true, produces_handle = true, tags = ["io", "balance", "ras", "gras"],
+        accepts_handle = true, produces_handle = true, supports_plot = true, tags = ["io", "balance", "ras", "gras"],
     ))
 
     register_op!(OpSpec(
@@ -481,7 +481,7 @@ function register_io_ops!()::Nothing
             ParamSpec(:sector_map; type = :json, default = nothing, description = "JSON object mapping old sector names to new sector names.", upstream_kwarg = :sector_map),
         ],
         upstream_fn = :io_aggregate, upstream_kwargs = [:region_map, :sector_map],
-        accepts_handle = true, produces_handle = true, tags = ["io", "aggregate", "mrio"],
+        accepts_handle = true, produces_handle = true, supports_plot = true, tags = ["io", "aggregate", "mrio"],
     ))
 
     register_op!(OpSpec(

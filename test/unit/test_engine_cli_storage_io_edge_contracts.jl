@@ -128,7 +128,7 @@ using Friedman
 
             # Non-serializable exclusion hints across all 6 categories
             @test occursin("Economy", Friedman._serial_exclusion_hint("CompiledEconomy"))
-            @test occursin("IOData", Friedman._serial_exclusion_hint("LeontiefModel"))
+            @test occursin("Economy", Friedman._serial_exclusion_hint("TapeKernel"))
             @test occursin("export_plot", Friedman._serial_exclusion_hint("PlotOutput"))
             @test occursin("EstimationProblem", Friedman._serial_exclusion_hint("PartitionedLikelihood"))
             @test occursin("declaratively", Friedman._serial_exclusion_hint("NUTS"))

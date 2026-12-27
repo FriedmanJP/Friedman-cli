@@ -161,8 +161,8 @@ function _serial_exclusion_hint(tname::String)::String
     if tname in ("CompiledEconomy", "TapeKernel", "PackedKernel", "TapeOp",
                  "StructuralSparsity", "ParameterPartition")
         return "Persist the parent Economy or EconomyIR instead; CompiledEconomy is rebuilt automatically on load. Omit --save or export tabular outputs via data.export."
-    elseif tname in ("LeontiefModel", "GhoshModel")
-        return "Persist the underlying IOData handle instead and recompute Leontief/Ghosh matrices on load. Omit --save or export tabular outputs via data.export."
+    elseif tname in ("Matrix", "Array", "Vector", "Tuple", "NamedTuple")
+        return "Raw matrices, tuples, and tabular views (e.g. from identify.cholesky or identify.long-run) cannot be saved directly as .jld2 handles. Use 'estimate.multivariate.svar --pattern recursive|blanchard_quah --save <path.jld2>', chain via '\$step' in a DAG, or export tables via data.export."
     elseif tname == "PlotOutput"
         return "Export PlotOutput using export_plot / save_plot (.svg, .png, .pdf, .html) rather than saving to .jld2."
     elseif tname == "PartitionedLikelihood"

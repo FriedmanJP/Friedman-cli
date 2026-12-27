@@ -338,8 +338,11 @@ function parse_cli_args(
     ctx::Union{Nothing,ExecutionContext} = nothing,
     defer_params::Bool = false,
 )::ParsedCommand
+    eff_env = ctx === nothing ? ENV : ctx.env
+    env_fmt = _resolve_env_format(eff_env)
     if isempty(args)
-        return ParsedCommand("", nothing, Dict{String,Any}(), GlobalOpts(), :help)
+        g = env_fmt === nothing ? GlobalOpts() : GlobalOpts(; format = env_fmt, seen = Set{Symbol}([:format]))
+        return ParsedCommand("", nothing, Dict{String,Any}(), g, :help)
     end
 
     gb = _GlobalBuilder()
@@ -381,7 +384,7 @@ function parse_cli_args(
     while idx <= n
         tok = args[idx]
         if _is_short_flag(tok)
-            _reject_short_flag(tok)
+            _reject_short_flag(tok; cmd_prefix = isempty(cmd_tokens) ? nothing : join(cmd_tokens, " "))
         elseif startswith(tok, "--")
             break
         else
@@ -410,7 +413,7 @@ function parse_cli_args(
         while idx <= n
             tok = args[idx]
             if _is_short_flag(tok)
-                _reject_short_flag(tok)
+                _reject_short_flag(tok; cmd_prefix = isempty(cmd_tokens) ? nothing : join(cmd_tokens, " "))
             elseif startswith(tok, "--")
                 flag, inline_val = _split_flag_token(tok)
                 msym = _meta_flag_sym(flag)
@@ -441,6 +444,10 @@ function parse_cli_args(
         end
 
         if meta_action !== nothing
+            if !(:format in gb.seen) && env_fmt !== nothing
+                gb.format = env_fmt
+                push!(gb.seen, :format)
+            end
             if meta_action === :help && !isempty(cmd_tokens)
                 prefix = join(cmd_tokens, ".")
                 sub_ops = String[s.id for s in list_ops() if startswith(s.id, prefix * ".")]
@@ -508,7 +515,7 @@ function parse_cli_args(
     while idx <= n
         tok = args[idx]
         if _is_short_flag(tok)
-            _reject_short_flag(tok)
+            _reject_short_flag(tok; cmd_prefix = join(matched_op.path, " "))
         elseif !startswith(tok, "--")
             throw(FrdcError(
                 "usage/unexpected-positional",
@@ -561,9 +568,14 @@ function parse_cli_args(
                 end
             elseif is_arr
                 val, idx = _consume_flag_value(args, idx, flag, inline_val)
-                parts = _parse_csv_strings(val)
-                if haskey(cli_params, key) && cli_params[key] isa Vector{String}
-                    append!(cli_params[key], parts)
+                parts = _parse_cli_array_arg(val, p.type; flag = flag, op_id = matched_op.id)
+                if haskey(cli_params, key) && cli_params[key] isa Vector
+                    existing = cli_params[key]
+                    if existing isa Vector{String} && parts isa Vector{String}
+                        append!(existing, parts)
+                    else
+                        cli_params[key] = vcat(Vector{Any}(existing), Vector{Any}(parts))
+                    end
                 else
                     cli_params[key] = parts
                 end
@@ -626,6 +638,11 @@ function parse_cli_args(
             got = bad,
             fix_hint = "Run 'frdc $(join(matched_op.path, " ")) --help' to inspect valid flags.",
         ))
+    end
+
+    if !(:format in gb.seen) && env_fmt !== nothing
+        gb.format = env_fmt
+        push!(gb.seen, :format)
     end
 
     # Merge --params JSON payload unless deferred until after _build_effective_ctx

@@ -1,6 +1,6 @@
 # [Operation Index (461 Operations)](@id frdc_ref_ops_index)
 
-Auto-generated from live `Friedman` v2.1.0 / `MacroEconometricModels.jl` v2.2.0 (461 ops across 11 domain pillars + `control`; MCP tools: 18 `all` / 6 `minimal`). Run `frdc schema --op <id>` for full Draft 2020-12 JSON Schema and `--kebab-case` flags. Cost: `F`=fast, `S`=standard, `H`=heavy. Flags: `H`=`accepts_handle`, `O`=`produces_handle`, `P`=`supports_plot`, `C`=`pure_compute`.
+Auto-generated from live `Friedman` v2.1.1 / `MacroEconometricModels.jl` v2.2.2 (461 ops across 11 domain pillars + `control`; MCP tools: 18 `all` / 6 `minimal`). Run `frdc schema --op <id>` for full Draft 2020-12 JSON Schema and `--kebab-case` flags. Cost: `F`=fast, `S`=standard, `H`=heavy. Flags: `H`=`accepts_handle`, `O`=`produces_handle`, `P`=`supports_plot`, `C`=`pure_compute`.
 
 ## core
 
@@ -190,9 +190,9 @@ Bit `0x0010` | 83 ops | `frdc schema --pillar multivariate` | [MEMs multivariate
 |`estimate.multivariate.lp-iv`|S|HOPC|Estimate Instrumental-Variables Local Projections (LP-IV / 2SLS)|
 |`estimate.multivariate.lp-multi`|S|HC|Estimate Local Projections across multiple specified shock variables|
 |`estimate.multivariate.mfvar`|H|HOPC|Estimate a mixed-frequency Bayesian VAR via Durbin-Koopman Gibbs sampling|
-|`estimate.multivariate.nowcast-bridge`|S|HOC|Estimate a Bridge Equation Nowcasting model linking monthly indicators to quarterly...|
-|`estimate.multivariate.nowcast-bvar`|S|HOC|Estimate a mixed-frequency Nowcasting Bayesian VAR|
-|`estimate.multivariate.nowcast-dfm`|S|HOC|Estimate a Bańbura-Modugno mixed-frequency Nowcasting DFM via Kalman EM|
+|`estimate.multivariate.nowcast-bridge`|S|HOPC|Estimate a Bridge Equation Nowcasting model linking monthly indicators to quarterly...|
+|`estimate.multivariate.nowcast-bvar`|S|HOPC|Estimate a mixed-frequency Nowcasting Bayesian VAR|
+|`estimate.multivariate.nowcast-dfm`|S|HOPC|Estimate a Bańbura-Modugno mixed-frequency Nowcasting DFM via Kalman EM|
 |`estimate.multivariate.panel-qfm`|S|HOPC|Estimate a Panel Quantile Factor Model with interactive fixed effects|
 |`estimate.multivariate.propensity-lp`|S|HOPC|Estimate inverse-propensity-weighted Local Projections|
 |`estimate.multivariate.pvar`|S|HOPC|Estimate a dynamic Panel VAR by Arellano-Bond / Blundell-Bond GMM|
@@ -220,7 +220,7 @@ Bit `0x0010` | 83 ops | `frdc schema --pillar multivariate` | [MEMs multivariate
 |`hd`|S|HOPC|Compute historical shock decomposition for any supported VAR, BVAR, VECM, FAVAR, or...|
 |`identify.arias`|S|HOPC|Identify structural VAR via Arias-Rubio-Ramírez-Waggoner zero + sign importance sam...|
 |`identify.arias-bayesian`|S|HOPC|Identify a Bayesian VAR posterior via Arias-Rubio-Ramírez-Waggoner importance sampling|
-|`identify.cholesky`|S|HC|Identify structural shocks via recursive lower-triangular Cholesky decomposition|
+|`identify.cholesky`|S|HC|Identify structural shocks via recursive lower-triangular Cholesky decomposition (r...|
 |`identify.cvm`|S|HOPC|Identify structural VAR by minimizing Cramér-von Mises independence distance|
 |`identify.dcov`|S|HOPC|Identify structural VAR by minimizing Matteson-Tsay distance covariance across shocks|
 |`identify.external-volatility`|S|HOPC|Identify structural VAR via Rigobon external volatility regime indicator|
@@ -230,7 +230,7 @@ Bit `0x0010` | 83 ops | `frdc schema --pillar multivariate` | [MEMs multivariate
 |`identify.hsic`|S|HOPC|Identify structural VAR by minimizing Hilbert-Schmidt Independence Criterion (HSIC)|
 |`identify.jade`|S|HOPC|Identify structural VAR via JADE joint diagonalization of fourth-order cumulants|
 |`identify.lewis-tvv`|S|HOPC|Identify structural VAR via Lewis (2021) time-varying volatility autocovariance GMM|
-|`identify.long-run`|S|HC|Identify structural shocks via Blanchard-Quah long-run triangular restrictions|
+|`identify.long-run`|S|HC|Identify structural shocks via Blanchard-Quah long-run restrictions (returns Q/B0 r...|
 |`identify.markov-switching`|S|HOPC|Identify structural VAR via Lanne-Lütkepohl-Maciejowska Markov-switching volatility...|
 |`identify.max-share`|S|HOPC|Identify structural shock(s) maximizing target FEVD share over horizons or frequenc...|
 |`identify.mixture-normal`|S|HOPC|Identify structural VAR via mixture-of-normals non-Gaussian maximum likelihood|
@@ -252,11 +252,11 @@ Bit `0x0010` | 83 ops | `frdc schema --pillar multivariate` | [MEMs multivariate
 |`predict`|S|H|Compute in-sample fitted values or out-of-sample predictions from any estimated mod...|
 |`residuals`|S|H|Extract model residuals from any estimated model handle|
 |`select.dynamic-factors`|F|HC|Jointly select Dynamic Factor Model factor count r and lag order p via AIC/BIC|
-|`select.factors`|F|HC|Select optimal number of static factors via Bai-Ng IC, Ahn-Horenstein ER/GR, or Ona...|
-|`select.gdfm-factors`|F|HC|Select dynamic factor count q for a GDFM via Hallin-Liška, Onatski, Bai-Ng, or Amen...|
+|`select.factors`|F|HPC|Select optimal number of static factors via Bai-Ng IC, Ahn-Horenstein ER/GR, or Ona...|
+|`select.gdfm-factors`|F|HPC|Select dynamic factor count q for a GDFM via Hallin-Liška, Onatski, Bai-Ng, or Amen...|
 |`select.lag-order`|F|HC|Select optimal VAR lag order p via AIC, BIC, or HQIC|
 |`select.pvar-lags`|F|HC|Select optimal Panel VAR lag order via Andrews-Lu MMSC-BIC/AIC/HQIC|
-|`select.qfm-factors`|F|HC|Select number of quantile factors at quantile tau via rank-minimization and IC1-IC3|
+|`select.qfm-factors`|F|HPC|Select number of quantile factors at quantile tau via rank-minimization and IC1-IC3|
 |`select.vecm-rank`|F|HC|Select VECM cointegrating rank via sequential Johansen trace or max-eigenvalue test|
 
 ## regression
@@ -319,114 +319,114 @@ Bit `0x0040` | 111 ops | `frdc schema --pillar teststat` | [MEMs teststat](https
 |:---|:---|:---|:---|
 |`test.adf`|F|OPC|Augmented Dickey-Fuller (ADF) unit-root test|
 |`test.adf-2break`|F|OPC|Two-break endogenous unit-root test (Narayan-Popp / Lumsdaine-Papell)|
-|`test.alpha-restriction`|F|HOC|Johansen LR test of linear alpha restrictions|
-|`test.anderson-rubin`|F|HOC|Anderson-Rubin weak-instrument-robust test|
+|`test.alpha-restriction`|F|HOPC|Johansen LR test of linear alpha restrictions|
+|`test.anderson-rubin`|F|HOPC|Anderson-Rubin weak-instrument-robust test|
 |`test.andrews`|F|OPC|Andrews / Andrews-Ploberger unknown-date structural-break test|
-|`test.anova`|F|OC|One-way classical or Welch ANOVA|
+|`test.anova`|F|OPC|One-way classical or Welch ANOVA|
 |`test.arch-lm`|F|HOC|Engle (1982) ARCH-LM conditional heteroskedasticity test|
-|`test.arellano-bond-ar`|F|HOC|Arellano-Bond AR(1)/AR(2) test on dynamic panel residuals|
+|`test.arellano-bond-ar`|F|HOPC|Arellano-Bond AR(1)/AR(2) test on dynamic panel or PVARModel residuals|
 |`test.bai-perron`|F|OPC|Bai-Perron multiple structural-change detection and estimation|
-|`test.bartlett-white-noise`|F|HOC|Bartlett cumulative periodogram white-noise test|
-|`test.bds`|F|HOC|BDS test for i.i.d. and nonlinear dependence|
-|`test.beta-restriction`|F|HOC|Johansen LR test of linear beta restrictions|
+|`test.bartlett-white-noise`|F|HOPC|Bartlett cumulative periodogram white-noise test|
+|`test.bds`|F|HOPC|BDS test for i.i.d. and nonlinear dependence|
+|`test.beta-restriction`|F|HOPC|Johansen LR test of linear beta restrictions|
 |`test.bounds`|F|HOPC|Pesaran-Shin-Smith (2001) ARDL bounds test for level cointegration|
-|`test.box-pierce`|F|HOC|Box-Pierce portmanteau serial correlation test|
-|`test.brant`|F|HOC|Brant parallel-lines test for OrderedLogitModel|
+|`test.box-pierce`|F|HOPC|Box-Pierce portmanteau serial correlation test|
+|`test.brant`|F|HOPC|Brant parallel-lines test for OrderedLogitModel|
 |`test.breitung`|F|OPC|Breitung (2000) pooled panel unit-root test|
-|`test.breusch-godfrey`|F|HOC|Breusch-Godfrey LM serial correlation test|
-|`test.breusch-pagan`|F|HOC|Breusch-Pagan / Koenker heteroskedasticity test|
-|`test.breusch-pagan-lm`|F|HOC|Breusch-Pagan LM test for random effects|
+|`test.breusch-godfrey`|F|HOPC|Breusch-Godfrey LM serial correlation test|
+|`test.breusch-pagan`|F|HOPC|Breusch-Pagan / Koenker heteroskedasticity test|
+|`test.breusch-pagan-lm`|F|HOPC|Breusch-Pagan LM test for random effects|
 |`test.chow`|F|HOPC|Chow (1960) known-breakpoint or predictive-failure structural stability test|
-|`test.clark-west`|F|OC|Clark-West (2007) nested-model forecast accuracy test|
-|`test.cor`|F|OC|Pearson, Spearman, or Kendall correlation test|
+|`test.clark-west`|F|OPC|Clark-West (2007) nested-model forecast accuracy test|
+|`test.cor`|F|OPC|Pearson, Spearman, or Kendall correlation test|
 |`test.cusum`|F|HOPC|Brown-Durbin-Evans CUSUM recursive-residual parameter stability test|
 |`test.cusumsq`|F|HOPC|Brown-Durbin-Evans CUSUM-of-Squares variance stability test|
 |`test.dfgls`|F|OPC|Elliott-Rothenberg-Stock DF-GLS unit-root test|
-|`test.dh-causality`|F|OC|Dumitrescu-Hurlin (2012) panel Granger non-causality test|
-|`test.diebold-mariano`|F|OC|Diebold-Mariano / HLN equal predictive accuracy test|
-|`test.dispersion`|F|HOC|Cameron-Trivedi overdispersion test for PoissonModel|
-|`test.doornik-hansen`|F|HOC|Doornik-Hansen multivariate normality test|
-|`test.durbin-watson`|F|HOC|Durbin-Watson first-order autocorrelation test|
-|`test.encompassing`|F|OC|Chong-Hendry / HLN forecast encompassing test|
+|`test.dh-causality`|F|OPC|Dumitrescu-Hurlin (2012) panel Granger non-causality test|
+|`test.diebold-mariano`|F|OPC|Diebold-Mariano / HLN equal predictive accuracy test|
+|`test.dispersion`|F|HOPC|Cameron-Trivedi overdispersion test for PoissonModel|
+|`test.doornik-hansen`|F|HOPC|Doornik-Hansen multivariate normality test|
+|`test.durbin-watson`|F|HOPC|Durbin-Watson first-order autocorrelation test|
+|`test.encompassing`|F|OPC|Chong-Hendry / HLN forecast encompassing test|
 |`test.engle-granger`|F|OPC|Engle-Granger two-step residual-based cointegration test|
-|`test.equality`|F|OC|Unified group location and variance equality tests|
+|`test.equality`|F|OPC|Unified group location and variance equality tests|
 |`test.ers`|F|OPC|Elliott-Rothenberg-Stock feasible point-optimal P_T unit-root test|
-|`test.factor-break`|F|HOC|Test for structural breaks in factor model loadings|
-|`test.fisher-johansen`|F|OC|Maddala-Wu Fisher-Johansen panel cointegration test|
+|`test.factor-break`|F|HOPC|Test for structural breaks in factor model loadings|
+|`test.fisher-johansen`|F|OPC|Maddala-Wu Fisher-Johansen panel cointegration test|
 |`test.fisher-panel`|F|OPC|Maddala-Wu / Choi Fisher panel unit-root test|
-|`test.fixed-effects`|F|HOC|F-test for panel entity fixed effects|
+|`test.fixed-effects`|F|HOPC|F-test for panel entity fixed effects|
 |`test.fourier-adf`|F|OPC|Enders-Lee Fourier-ADF unit-root test for smooth nonlinear breaks|
 |`test.fourier-kpss`|F|OPC|Becker-Enders-Lee Fourier-KPSS stationarity test|
-|`test.fundamentalness`|F|HOC|Higher-order moment test of structural shock fundamentalness|
-|`test.gaussian-vs-nongaussian`|F|HOC|LR test of Gaussian vs non-Gaussian SVAR shocks|
-|`test.glejser`|F|HOC|Glejser absolute-residual heteroskedasticity test|
+|`test.fundamentalness`|F|HOPC|Higher-order moment test of structural shock fundamentalness|
+|`test.gaussian-vs-nongaussian`|F|HOPC|LR test of Gaussian vs non-Gaussian SVAR shocks|
+|`test.glejser`|F|HOPC|Glejser absolute-residual heteroskedasticity test|
 |`test.gph`|F|OPC|Geweke-Porter-Hudak (GPH) log-periodogram long-memory test|
-|`test.granger`|F|HOC|Pairwise or block Granger non-causality test (VAR/VECM)|
+|`test.granger`|F|HOPC|Pairwise or block Granger non-causality test (VAR/VECM)|
 |`test.granger-all`|F|HC|All pairwise Granger non-causality tests for VARModel|
 |`test.gregory-hansen`|F|OPC|Gregory-Hansen cointegration test allowing an endogenous regime shift|
 |`test.gsadf`|F|OPC|Phillips-Shi-Yu (2015) generalized sup-ADF (GSADF) bubble test|
 |`test.hadri`|F|OPC|Hadri (2000) LM panel stationarity test|
 |`test.hansen-instability`|F|HOPC|Hansen (1992) L_c cointegrating parameter instability test|
-|`test.hansen-j`|F|HOC|Hansen J-test for overidentifying restrictions (GMM/SMM/PVAR)|
-|`test.hansen-linearity`|F|OC|Hansen sup-LM bootstrap threshold linearity test|
-|`test.harvey`|F|HOC|Harvey multiplicative heteroskedasticity test|
-|`test.hausman`|F|HOC|Hausman specification test (FE vs RE, or PMG vs MG)|
-|`test.hausman-iia`|F|HOC|Hausman-McFadden IIA test for multinomial logit|
+|`test.hansen-j`|F|HOPC|Hansen J-test for overidentifying restrictions (GMM/SMM/PVAR)|
+|`test.hansen-linearity`|F|OPC|Hansen sup-LM bootstrap threshold linearity test|
+|`test.harvey`|F|HOPC|Harvey multiplicative heteroskedasticity test|
+|`test.hausman`|F|HOPC|Hausman specification test (FE vs RE, or PMG vs MG)|
+|`test.hausman-iia`|F|HOPC|Hausman-McFadden IIA test for multinomial logit|
 |`test.hegy`|F|OPC|HEGY seasonal unit-root test for quarterly or monthly series|
-|`test.henze-zirkler`|F|HOC|Henze-Zirkler multivariate normality test|
+|`test.henze-zirkler`|F|HOPC|Henze-Zirkler multivariate normality test|
 |`test.ips`|F|OPC|Im-Pesaran-Shin (2003) heterogeneous panel unit-root test|
-|`test.jarque-bera`|F|HOC|Multivariate or componentwise Jarque-Bera normality test|
+|`test.jarque-bera`|F|HOPC|Multivariate or componentwise Jarque-Bera normality test|
 |`test.johansen`|F|OPC|Johansen trace and maximum-eigenvalue cointegration rank test|
-|`test.kao`|F|OC|Kao (1999) homogeneous panel cointegration test|
+|`test.kao`|F|OPC|Kao (1999) homogeneous panel cointegration test|
 |`test.kpss`|F|OPC|KPSS stationarity test (H0: stationary)|
-|`test.ljung-box`|F|HOC|Ljung-Box Q serial correlation test|
+|`test.ljung-box`|F|HOPC|Ljung-Box Q serial correlation test|
 |`test.ljung-box-squared`|F|HOC|McLeod-Li Ljung-Box test on squared series/residuals|
 |`test.llc`|F|OPC|Levin-Lin-Chu (2002) panel unit-root test|
-|`test.lm`|F|HOC|Lagrange-multiplier (Rao score) test for nested models|
+|`test.lm`|F|HOPC|Lagrange-multiplier (Rao score) test for nested models|
 |`test.lm-unitroot`|F|OPC|Schmidt-Phillips / Lee-Strazicich LM unit-root test with 0-2 breaks|
 |`test.local-whittle`|F|OPC|Robinson (1995) semiparametric local Whittle long-memory test|
-|`test.lr`|F|HOC|Likelihood-ratio (LR) test for nested models|
-|`test.mardia`|F|HOC|Mardia multivariate skewness and kurtosis test|
+|`test.lr`|F|HOPC|Likelihood-ratio (LR) test for nested models|
+|`test.mardia`|F|HOPC|Mardia multivariate skewness and kurtosis test|
 |`test.mcar`|F|HOC|Run Little's (1988) EM chi-squared test for Missing Completely at Random (MCAR)|
-|`test.mincer-zarnowitz`|F|OC|Mincer-Zarnowitz forecast unbiasedness test|
-|`test.modified-wald`|F|HOC|Modified Wald groupwise heteroskedasticity test|
+|`test.mincer-zarnowitz`|F|OPC|Mincer-Zarnowitz forecast unbiasedness test|
+|`test.modified-wald`|F|HOPC|Modified Wald groupwise heteroskedasticity test|
 |`test.moon-perron`|F|OPC|Moon-Perron (2004) factor-defactored panel unit-root test|
-|`test.negative-weights`|F|OC|de Chaisemartin-D'Haultfoeuille TWFE negative-weights diagnostic|
+|`test.negative-weights`|F|OPC|de Chaisemartin-D'Haultfoeuille TWFE negative-weights diagnostic|
 |`test.ng-perron`|F|OPC|Ng-Perron GLS-detrended M-class unit-root test suite|
-|`test.normality-summary`|F|HOC|Full 7-test multivariate normality battery|
+|`test.normality-summary`|F|HOPC|Full 7-test multivariate normality battery|
 |`test.nyblom`|F|HOPC|Nyblom (1989) score-based parameter constancy test for volatility models|
-|`test.overidentification`|F|HOC|Overidentification test for structural SVAR/SVEC models|
-|`test.panel-unit-root-summary`|F|OC|Comprehensive 1st- and 2nd-generation panel unit-root battery|
+|`test.overidentification`|F|HOPC|Overidentification test for structural SVAR/SVEC models|
+|`test.panel-unit-root-summary`|F|OPC|Comprehensive 1st- and 2nd-generation panel unit-root battery|
 |`test.panic`|F|OPC|Bai-Ng (2004) PANIC panel unit-root test|
 |`test.park-added`|F|HOPC|Park (1990/1992) variable-addition test of the cointegration null|
-|`test.pedroni`|F|OC|Pedroni (1999, 2004) 7-statistic panel cointegration test|
-|`test.pesaran-cd`|F|HOC|Pesaran (2004) cross-sectional dependence test|
+|`test.pedroni`|F|OPC|Pedroni (1999, 2004) 7-statistic panel cointegration test|
+|`test.pesaran-cd`|F|HOPC|Pesaran (2004) cross-sectional dependence test|
 |`test.pesaran-cips`|F|OPC|Pesaran (2007) CIPS panel unit-root test|
 |`test.phillips-ouliaris`|F|OPC|Phillips-Ouliaris (1990) Z_t / Z_alpha residual cointegration test|
 |`test.pp`|F|OPC|Phillips-Perron (PP) nonparametric unit-root test|
-|`test.pretrend`|F|HOC|Joint pre-treatment parallel-trends test for DiD / LP-DiD|
-|`test.qfm-loading-constancy`|F|HOC|Bootstrap test of quantile-factor loading constancy across quantiles|
-|`test.qfm-spanning`|F|HOC|Test whether quantile factors are spanned by PCA factors|
-|`test.reset`|F|HOC|Ramsey RESET functional-form misspecification test|
+|`test.pretrend`|F|HOPC|Joint pre-treatment parallel-trends test for DiD / LP-DiD|
+|`test.qfm-loading-constancy`|F|HOPC|Bootstrap test of quantile-factor loading constancy across quantiles|
+|`test.qfm-spanning`|F|HOPC|Test whether quantile factors are spanned by PCA factors|
+|`test.reset`|F|HOPC|Ramsey RESET functional-form misspecification test|
 |`test.sadf`|F|OPC|Phillips-Wu-Yu (2011) supremum ADF (SADF) explosive-bubble test|
 |`test.sargan`|F|HC|Sargan-Hansen J-test for overidentifying IV restrictions|
-|`test.shock-gaussianity`|F|HOC|Test recovered SVAR shocks for non-Gaussianity|
-|`test.shock-independence`|F|HOC|Portmanteau and distance-covariance shock independence test|
-|`test.sign-bias`|F|HOC|Engle-Ng sign and size bias asymmetry test|
-|`test.star-linearity`|F|OC|Luukkonen-Saikkonen-Terasvirta STAR linearity test|
+|`test.shock-gaussianity`|F|HOPC|Test recovered SVAR shocks for non-Gaussianity|
+|`test.shock-independence`|F|HOPC|Portmanteau and distance-covariance shock independence test|
+|`test.sign-bias`|F|HOPC|Engle-Ng sign and size bias asymmetry test|
+|`test.star-linearity`|F|OPC|Luukkonen-Saikkonen-Terasvirta STAR linearity test|
 |`test.stationarity-summary`|F|HOPC|Check VAR companion-matrix eigenvalues and dynamic stability|
-|`test.sufficient-information`|F|HOC|Forni-Gambetti (2014) sufficient-information test|
-|`test.svar-hypothesis`|F|HOC|Structural hypothesis test on non-Gaussian SVAR models|
-|`test.symmetry`|F|HOC|Long-run and short-run asymmetry Wald tests for NARDLModel|
-|`test.t`|F|OC|Student's one-sample, paired, or two-sample t-test|
+|`test.sufficient-information`|F|HOPC|Forni-Gambetti (2014) sufficient-information test|
+|`test.svar-hypothesis`|F|HOPC|Structural hypothesis test on non-Gaussian SVAR models|
+|`test.symmetry`|F|HOPC|Long-run and short-run asymmetry Wald tests for NARDLModel|
+|`test.t`|F|OPC|Student's one-sample, paired, or two-sample t-test|
 |`test.unit-root-summary`|F|C|Run a combined unit-root test battery and synthesize a stationarity conclusion|
 |`test.variance-ratio`|F|OPC|Lo-MacKinlay / Wright variance-ratio random-walk test|
 |`test.wald-mi`|F|HOC|Run Li-Raghunathan-Rubin (1991) pooled multivariate Wald D1 test on a MIPooledModel|
-|`test.weak-exogeneity`|F|HOC|Johansen LR test of weak exogeneity|
+|`test.weak-exogeneity`|F|HOPC|Johansen LR test of weak exogeneity|
 |`test.weak-instruments`|F|HC|Stock-Yogo weak-instrument F diagnostic|
-|`test.westerlund`|F|OC|Westerlund (2007) ECM panel cointegration test|
-|`test.white`|F|HOC|White general heteroskedasticity test|
-|`test.wooldridge-ar`|F|HOC|Wooldridge (2002) panel serial correlation test|
+|`test.westerlund`|F|OPC|Westerlund (2007) ECM panel cointegration test|
+|`test.white`|F|HOPC|White general heteroskedasticity test|
+|`test.wooldridge-ar`|F|HOPC|Wooldridge (2002) panel serial correlation test|
 |`test.za`|F|OPC|Zivot-Andrews endogenous one-break unit-root test|
 
 ## structural
@@ -480,8 +480,8 @@ Bit `0x0100` | 24 ops | `frdc schema --pillar io` | [MEMs io](https://api.friedm
 
 |Op ID|Cost|Flags|Summary|
 |:---|:---|:---|:---|
-|`io.aggregate`|F|HOC|Aggregate an IOData or MRIO table across regions and/or sector types|
-|`io.balance`|F|HOC|Rebalance intermediate flows in an IOData table via RAS or sign-preserving GRAS|
+|`io.aggregate`|F|HOPC|Aggregate an IOData or MRIO table across regions and/or sector types|
+|`io.balance`|F|HOPC|Rebalance intermediate flows in an IOData table via RAS or sign-preserving GRAS|
 |`io.bf.domar`|F|HC|Compute Hulten/Domar weights on IOData or cost-based and revenue-based Domar weight...|
 |`io.bf.equilibrium`|F|HOPC|Solve exact nonlinear nested-CES Baqaee-Farhi general equilibrium under productivit...|
 |`io.bf.hulten`|F|HOPC|Compute Baqaee-Farhi (2019) Hulten first-order weights, second-order macro Hessian,...|
@@ -489,15 +489,15 @@ Bit `0x0100` | 24 ops | `frdc schema --pillar io` | [MEMs io](https://api.friedm
 |`io.bf.network`|F|HOPC|Calibrate a Baqaee-Farhi nested-CES ProductionNetwork from an IOData table|
 |`io.bf.shock`|F|HOPC|Sweep a sectoral productivity shock grid comparing exact nonlinear dlogY, Hulten fi...|
 |`io.bf.wedge-decomp`|F|HOPC|Compute Baqaee-Farhi (2020) Theorem 1 technology vs allocative efficiency decomposi...|
-|`io.build`|F|OC|Construct a balanced IOData handle from intermediate flows Z, final demand Y, and v...|
+|`io.build`|F|OPC|Construct a balanced IOData handle from intermediate flows Z, final demand Y, and v...|
 |`io.direct-coefficients`|F|HC|Extract direct technical coefficients A = Z x_hat^(-1) or allocation coefficients B...|
 |`io.export-decomp`|F|HOPC|Compute Koopman-Wang-Wei (2014) value-added export decomposition (DVA, RDV, FVA, PD...|
 |`io.footprint`|F|HOPC|Compute consumption-based environmental or satellite footprints by sector or by MRI...|
-|`io.ghosh`|F|HC|Compute supply-driven Ghosh allocation coefficients B and inverse G = (I - B)^(-1)|
+|`io.ghosh`|F|HOPC|Compute supply-driven Ghosh allocation coefficients B and inverse G = (I - B)^(-1)|
 |`io.hypothetical-extraction`|F|HOPC|Measure output loss from complete, backward, forward, or partial hypothetical secto...|
 |`io.impact`|F|HOPC|Compute open, household-closed, or mixed-model production/VA/employment impacts of...|
 |`io.key-sectors`|F|HC|Classify sectors into Rasmussen linkage quadrants (key, backward, forward, weak)|
-|`io.leontief`|F|HPC|Compute demand-driven Leontief technical coefficients A and inverse L = (I - A)^(-1)|
+|`io.leontief`|F|HOPC|Compute demand-driven Leontief technical coefficients A and inverse L = (I - A)^(-1)|
 |`io.linkages`|F|HOPC|Compute backward/forward linkages, Rasmussen dispersion indices (Ui, Uj), and secto...|
 |`io.multipliers`|F|HOPC|Compute Type I (open) or Type II (household-closed) output, income, or employment m...|
 |`io.network-stats`|F|HOPC|Compute Domar weights, Herfindahl concentration, APL, degree structure, and upstrea...|

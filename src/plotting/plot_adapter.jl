@@ -385,8 +385,10 @@ function _plot_capabilities_for(@nospecialize(T::Type))::_PlotCapEntry
     else
         (String[], String[])
     end
-    def_view, view_syms = (has_plot && (:view in raw_kws)) ?
-        _extract_kw_default_and_views(MEM.plot_result, T, :view) : (nothing, Symbol[])
+    ov = _plot_view_override(T)
+    def_view, view_syms = ov !== nothing ? ov :
+        ((has_plot && (:view in raw_kws)) ? _extract_kw_default_and_views(MEM.plot_result, T, :view) : (nothing, Symbol[]))
+    has_plot && _register_var_labels_cap!(T, cli_kws, cli_flags)
     entry = _PlotCapEntry(has_plot, raw_kws, cli_kws, cli_flags, String[string(s) for s in view_syms], def_view)
     lock(_PLOT_CAP_CACHE) do tbl
         tbl[T] = entry
@@ -580,9 +582,10 @@ function export_plot(
     ctx::ExecutionContext = current_ctx(), theme::Symbol = :default,
     var = nothing, shock = nothing, x = nothing, y = nothing, vars = nothing, var_labels = nothing,
     view = nothing, kind = nothing, group = nothing, dates = nothing,
-    max_rows = nothing, max_vars = nothing, ncols = nothing, conf_level = nothing,
+    max_rows = nothing, max_vars = nothing, ncols = nothing, conf_level = nothing, alpha = nothing,
     width = nothing, height = nothing, dpi = nothing, title = nothing,
 )::ArtifactPayload
+    _validate_plot_alpha_conf_level(alpha, conf_level)
     if !(theme in (:default, :dark))
         throw(FrdcError(
             "usage/invalid-theme", "Unsupported plot theme ':$(theme)'.";
@@ -615,20 +618,8 @@ function export_plot(
 
     supported_kws = cap.raw_kws
     has_varargs = any(k -> endswith(string(k), "..."), supported_kws)
-    eff_var_labels = var_labels !== nothing ? _normalize_var_labels(var_labels) :
-        ((has_varargs || (:var_labels in supported_kws)) ? _default_var_labels_for(obj) : nothing)
-    if obj isa MEM.KalmanSmootherResult && eff_var_labels !== nothing
-        n_states = size(obj.smoothed_states, 1)
-        if length(eff_var_labels) != n_states
-            throw(FrdcError(
-                "usage/invalid-length",
-                "Plot option 'var_labels' has length $(length(eff_var_labels)); expected $(n_states) for KalmanSmootherResult.";
-                exit_code = 2, retryable = true, field = "var_labels",
-                expected = "$(n_states) labels", got = "$(length(eff_var_labels)) labels",
-                schema_ref = schema_uri("plot"),
-            ))
-        end
-    end
+    plot_obj, eff_var_labels, meta_var_labels, var_name_map, shock_name_map =
+        _prepare_plot_target_and_labels(obj, supported_kws, has_varargs, var_labels)
 
     view_sym = view === nothing ? nothing : Symbol(strip(string(view)))
     if view_sym !== nothing && (has_varargs || (:view in supported_kws)) && !isempty(cap.views)
@@ -650,12 +641,15 @@ function export_plot(
     end
 
     pr_kws = Pair{Symbol,Any}[]
+    eff_var_arg = var === nothing ? nothing : _remap_plot_selector(_parse_index_or_name(var), var_name_map)
+    eff_shock_arg = shock === nothing ? nothing : _remap_plot_selector(_parse_index_or_name(shock), shock_name_map)
+    eff_vars_arg = vars === nothing ? nothing : _remap_plot_vars(String[string(v) for v in vars], var_name_map)
     opt_pairs = (
-        (:var, var === nothing ? nothing : _parse_index_or_name(var)),
-        (:shock, shock === nothing ? nothing : _parse_index_or_name(shock)),
+        (:var, eff_var_arg),
+        (:shock, eff_shock_arg),
         (:x, x === nothing ? nothing : _parse_index_or_name(x)),
         (:y, y === nothing ? nothing : _parse_index_or_name(y)),
-        (:vars, vars === nothing ? nothing : String[string(v) for v in vars]),
+        (:vars, eff_vars_arg),
         (:var_labels, eff_var_labels),
         (:view, view_sym),
         (:kind, kind === nothing ? nothing : Symbol(strip(string(kind)))),
@@ -665,6 +659,7 @@ function export_plot(
         (:max_vars, max_vars === nothing ? nothing : Int(max_vars)),
         (:ncols, ncols === nothing ? nothing : Int(ncols)),
         (:conf_level, conf_level === nothing ? nothing : Float64(conf_level)),
+        (:alpha, alpha === nothing ? nothing : Float64(alpha)),
         (:title, title === nothing ? nothing : String(title)),
     )
     for (k, v) in opt_pairs
@@ -696,8 +691,9 @@ function export_plot(
         push!(pr_kws, :original => vcat(fill(NaN, obj.valid_range.start - 1), obj.trend .+ obj.cycle))
     end
 
-    raw_plot_out = isempty(pr_kws) ? MEM.plot_result(obj) : MEM.plot_result(obj; pr_kws...)
-    plot_out = _sanitize_plot_output(raw_plot_out, plot_spec)
+    raw_plot_out = isempty(pr_kws) ? MEM.plot_result(plot_obj) : MEM.plot_result(plot_obj; pr_kws...)
+    titled_plot_out = _apply_default_title_transforms(plot_obj, raw_plot_out, title !== nothing && !isempty(strip(String(title))))
+    plot_out = _sanitize_plot_output(titled_plot_out, plot_spec)
     dest = resolve_confined_path(raw_out, ctx)
     mkpath(dirname(dest))
     sp_kws = Pair{Symbol,Any}[:theme => theme]
@@ -719,8 +715,9 @@ function export_plot(
     dims = ext == ".png" ? _extract_png_dimensions(dest) : (ext == ".svg" ? _extract_svg_dimensions(dest) : Dict{String,Any}())
     meta = Dict{String,Any}("source_type" => string(nameof(typeof(obj))), "theme" => String(theme))
     dpi !== nothing && (meta["dpi"] = Int(dpi))
+    alpha !== nothing && (meta["alpha"] = Float64(alpha))
     view_sym !== nothing && (meta["view"] = String(view_sym))
-    eff_var_labels !== nothing && (meta["var_labels"] = eff_var_labels)
+    meta_var_labels !== nothing && (meta["var_labels"] = meta_var_labels)
     if !isempty(dims)
         meta["dimensions_px"] = dims
         haskey(dims, "width") && (meta["width"] = dims["width"])

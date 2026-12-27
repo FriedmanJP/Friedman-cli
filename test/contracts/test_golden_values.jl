@@ -256,7 +256,7 @@ end
             U_cf = Y_dep .- X_var * B_cf
             Sigma_ml = (U_cf' * U_cf) / T_eff
             Sigma_df = (U_cf' * U_cf) / (T_eff - size(X_var, 2))
-            se_ml_vec = vcat([sqrt.(diag(XtXi_v) .* Sigma_ml[j, j]) for j in 1:nv_dk]...)
+            se_df_vec = vcat([sqrt.(diag(XtXi_v) .* Sigma_df[j, j]) for j in 1:nv_dk]...)
 
             @test isapprox(vm.B, B_cf; atol = 1e-8)
             @test isapprox(vm.Sigma, Sigma_ml; atol = 1e-10)
@@ -266,7 +266,7 @@ end
             tbl_var = p_var["tables"][1]
             ct95_var = _GV_MEM.coef_table(vm; conf_level = 0.95)
             @test isapprox(_gv_fcol(tbl_var, "estimate"), vec(B_cf); atol = 1e-8)
-            @test isapprox(_gv_fcol(tbl_var, "std_error"), se_ml_vec; atol = 1e-10)
+            @test isapprox(_gv_fcol(tbl_var, "std_error"), se_df_vec; atol = 1e-10)
             @test isapprox(_gv_fcol(tbl_var, "ci_lower"), Float64.(ct95_var.ci_lower); atol = 1e-10)
             @test isapprox(_gv_fcol(tbl_var, "ci_upper"), Float64.(ct95_var.ci_upper); atol = 1e-10)
 

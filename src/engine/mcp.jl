@@ -330,14 +330,15 @@ function build_mcp_tools(;
             _matches_ops_filter(spec.id, ops_filter) || continue
             tname = _mcp_flat_leaf_name(spec.id)
             tname in seen && continue
-            push!(seen, tname)
-            push!(tools, Dict{String,Any}("name" => tname, "description" => spec.summary, "inputSchema" => _mcp_flat_leaf_schema(spec)))
-            length(tools) > _MCP_FLAT_CAP && throw(FrdcError(
+            length(tools) >= _MCP_FLAT_CAP && throw(FrdcError(
                 "usage/mcp-flat-cap", "MCP flat mode exceeded the hard cap of $(_MCP_FLAT_CAP) tools.";
                 exit_code = 2, retryable = true, field = "mode",
                 expected = "<= $(_MCP_FLAT_CAP) tools", got = "> $(_MCP_FLAT_CAP) tools",
                 fix_hint = "Scope flat mode with --pillars <p1,p2> or --ops, or switch to --mode all or --mode minimal.",
+                schema_ref = "frdc://schema/serve",
             ))
+            push!(seen, tname)
+            push!(tools, Dict{String,Any}("name" => tname, "description" => spec.summary, "inputSchema" => _mcp_flat_leaf_schema(spec)))
         end
         return tools
     end

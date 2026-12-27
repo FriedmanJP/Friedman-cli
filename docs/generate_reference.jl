@@ -43,6 +43,7 @@ const _GEN_ENV_META = Dict{String,Tuple{String,String,String}}(
     "FRDC_DAEMON_START_TIMEOUT_MS" => ("Runtime", "15000", "Max ms C99 client waits for autostarted Overwatch/daemon socket (100..120000)"),
     "FRDC_DATA_ROOT" => ("Runtime", "unset", "Confines all file, handle, plot, and script paths inside this root dir"),
     "FRDC_ENGINE" => ("Runtime", "sibling frdc-engine", "Override path to Julia engine executable invoked by C99 wrapper"),
+    "FRDC_FORMAT" => ("Runtime", "json", "Default output format override (json|ndjson|csv|text|latex|html); explicit CLI flag wins"),
     "FRDC_GC_THREADS" => ("Overwatch", "profile-based", "Override JULIA_NUM_GC_THREADS (M or M,S) for Overwatch workers"),
     "FRDC_IDLE_SECONDS" => ("Overwatch", "1800", "Idle auto-shutdown TTL in seconds for Overwatch/daemon (0 disables)"),
     "FRDC_JULIA" => ("Runtime", "julia", "Julia binary path used by bin/frdc dev shim and Windows source-mode workers"),
@@ -52,6 +53,7 @@ const _GEN_ENV_META = Dict{String,Tuple{String,String,String}}(
     "FRDC_NO_AUTOSTART" => ("Runtime", "0", "Set 1/true to prevent C99 wrapper from auto-spawning Overwatch/daemon"),
     "FRDC_NUMA_PIN" => ("Overwatch", "auto", "Enable/disable NUMA node pinning across workers (1/0; auto when numa>=2, w>=2)"),
     "FRDC_OBJCACHE" => ("Runtime", "1", "Set 0/false to disable standalone LMDB JULIA_OBJCACHE with zero disk writes"),
+    "FRDC_OKF_DIR" => ("Build", "unset", "Optional OKF (0.3) bundle directory ingested into okf_concepts/okf_fts by gen_search_db.jl"),
     "FRDC_OVERWATCH" => ("Runtime", "1", "Set 0/false to fall back from Overwatch pool to single-process daemon"),
     "FRDC_OVERWATCH_DEBUG" => ("Overwatch", "0", "Set 1 to emit verbose Overwatch broker diagnostics to stderr (Linux/macOS)"),
     "FRDC_OVERWATCH_MANAGED" => ("Internal", "broker-set", "Set to 1 by Overwatch on workers so frdc_driver.c defers thread/heap tuning"),
@@ -156,7 +158,7 @@ function extract_env_vars(root::AbstractString = _GEN_ROOT)::Vector{String}
             end
         end
     end
-    for extra in ("bin/frdc", "build_release.jl")
+    for extra in ("bin/frdc", "build_release.jl", "tools/okf_ingest.jl")
         ep = joinpath(root, extra)
         isfile(ep) && push!(targets, ep)
     end

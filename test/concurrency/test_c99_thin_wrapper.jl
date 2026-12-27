@@ -258,7 +258,8 @@ end
                 @test Set(String[String(x["uri"]) for x in res_items]) == Set(["frdc://docs/quickref", "frdc://docs/footguns", "frdc://docs/recipes", "frdc://docs/skill"])
                 for x in res_items; @test !("text" in String[string(k) for k in keys(x)]); end
                 tpls = r_tpl["result"]["resourceTemplates"]
-                @test length(tpls) == 1 && tpls[1]["uriTemplate"] == "frdc://schema/{op_id}" && tpls[1]["mimeType"] == "application/json"
+                @test length(tpls) == 2 && tpls[1]["uriTemplate"] == "frdc://schema/{op_id}" && tpls[1]["mimeType"] == "application/json"
+                @test tpls[2]["uriTemplate"] == "frdc://okf/{concept_id}" && tpls[2]["mimeType"] == "text/markdown"
                 doc_c = JSON3.read(rlines[4])["result"]["contents"][1]
                 doc_txt = String(doc_c["text"])
                 @test doc_c["uri"] == "frdc://docs/quickref" && doc_c["mimeType"] == "text/markdown" && !isempty(doc_txt)
@@ -453,6 +454,149 @@ end
                 p_ok, p_den = JSON3.read(plines[1]), JSON3.read(plines[2])
                 @test haskey(p_ok, :result) && JSON3.read(String(p_ok["result"]["contents"][1]["text"]))["op"] == "structural.preset"
                 @test haskey(p_den, :error) && Int(p_den["error"]["code"]) == -32602
+            end
+
+            @testset "8. v2.1.1 UX-01..09 & Optional Tier-3 OKF Search (#420)" begin
+                # UX-03 & UX-08: bare incomplete prefix exits 2 without spawning Overwatch; schema_ref populated
+                nosock, extra_ns = _c99_short_socket(dir, "ux03")
+                try
+                    ns_env = Pair{String,String}["FRDC_SOCKET" => nosock, "FRDC_DAEMON" => "1", "FRDC_NO_AUTOSTART" => "0"]
+                    p_res = _c99_run_cmd(frdc_exe, String["estimate"]; env_pairs = ns_env)
+                    p_env = assert_envelope_v2(p_res.stdout)
+                    @test p_res.termsignal == 0 && p_res.exit_code == 2
+                    @test String(p_env["error"]["code"]) == "usage/unknown-command"
+                    @test startswith(String(p_env["error"]["schema_ref"]), "frdc://")
+                    !Sys.iswindows() && @test !ispath(nosock)
+                finally
+                    extra_ns !== nothing && isdir(extra_ns) && rm(extra_ns; recursive = true, force = true)
+                end
+
+                # UX-06 & UX-08: -h fix_hint, root text help enum choices, error schema_ref
+                h_res = _c99_run_cmd(frdc_exe, String["-h"]; env_pairs = base_env)
+                h_env = assert_envelope_v2(h_res.stdout)
+                @test h_res.exit_code == 2 && occursin("--help --out-format text", String(h_env["error"]["fix_hint"]))
+                @test startswith(String(h_env["error"]["schema_ref"]), "frdc://")
+                rh_txt = _c99_run_cmd(frdc_exe, String["--out-format", "text", "--help"]; env_pairs = base_env)
+                @test rh_txt.exit_code == 0 && occursin("{json|ndjson|csv|text|latex|html}", rh_txt.stdout)
+
+                # UX-09: unscoped MCP --mode flat fails eagerly at startup with usage/mcp-flat-cap (exit 2)
+                flat_r = _c99_run_cmd(frdc_exe, String["serve", "--mcp", "--mode", "flat"]; env_pairs = base_env, stdin_str = "")
+                flat_env = assert_envelope_v2(flat_r.stdout)
+                @test flat_r.termsignal == 0 && flat_r.exit_code == 2 && String(flat_env["error"]["code"]) == "usage/mcp-flat-cap"
+
+                # UX-07: C99 schema --out-format text fastpath (< 50 ms)
+                st_sch = _c99_run_cmd(frdc_exe, String["schema", "--op", "estimate.multivariate.var", "--out-format", "text"]; env_pairs = base_env)
+                @test st_sch.termsignal == 0 && st_sch.exit_code == 0 && st_sch.elapsed_ms < 50.0
+                @test occursin("estimate.multivariate.var", st_sch.stdout) && !occursin("# result", st_sch.stdout)
+
+                # UX-04: stale unheld .lock pruning skips recently created / locked files safely
+                lock_dir = joinpath(dir, "ux04_locks")
+                mkpath(lock_dir)
+                stale_lf = joinpath(lock_dir, "stale.lock")
+                write(stale_lf, "")
+                sleep(0.05)
+                @test Friedman._prune_stale_lockfiles!(lock_dir; max_age_s = 0.01, force = true) >= 1
+                @test !isfile(stale_lf)
+                held_lf = joinpath(lock_dir, "held.lock")
+                write(held_lf, "")
+                if !Sys.iswindows()
+                    io_h = open(held_lf, "r+")
+                    try
+                        @test ccall(:flock, Cint, (Cint, Cint), Base.fd(io_h), Cint(2 | 4)) == 0
+                        @test Friedman._prune_stale_lockfiles!(lock_dir; max_age_s = 0.0, force = true) == 0
+                        @test isfile(held_lf)
+                    finally
+                        try ccall(:flock, Cint, (Cint, Cint), Base.fd(io_h), Cint(8)) catch; end
+                        close(io_h)
+                    end
+                end
+
+                # UX-01 & UX-02: detached idempotent daemon start, standalone hijack refusal, C99 text status (< 50 ms)
+                dsock, extra_ds = _c99_short_socket(dir, "ux01")
+                ds_state = joinpath(dir, "ux01_state")
+                mkpath(ds_state)
+                ds_env = Pair{String,String}[
+                    "FRDC_SOCKET" => dsock, "FRDC_STATE_DIR" => ds_state,
+                    "FRDC_JULIA" => Base.julia_cmd().exec[1], "FRDC_IDLE_SECONDS" => "120",
+                    "FRDC_DAEMON" => "1", "FRDC_NO_AUTOSTART" => "0", "OPENBLAS_NUM_THREADS" => "1",
+                ]
+                try
+                    t_start = time_ns()
+                    d1 = _c99_run_cmd(frdc_exe, String["daemon", "start", "--socket", dsock]; env_pairs = ds_env)
+                    dt_s = Float64(time_ns() - t_start) / 1.0e9
+                    d1_env = assert_envelope_v2(d1.stdout)
+                    @test d1.termsignal == 0 && d1.exit_code == 0 && d1_env["status"] == "ok" && dt_s < 30.0
+                    d1_kv = Dict{String,Any}(String(k) => v for (k, v) in zip(d1_env["tables"][1]["columns"]["key"], d1_env["tables"][1]["columns"]["value"]))
+                    @test d1_kv["overwatch"] === true && Int(d1_kv["pid"]) > 0
+                    pid1 = Int(d1_kv["pid"])
+
+                    # Idempotent 2nd daemon start preserves PID and sets already_running = true
+                    d2 = _c99_run_cmd(frdc_exe, String["daemon", "start", "--socket", dsock]; env_pairs = ds_env)
+                    d2_env = assert_envelope_v2(d2.stdout)
+                    d2_kv = Dict{String,Any}(String(k) => v for (k, v) in zip(d2_env["tables"][1]["columns"]["key"], d2_env["tables"][1]["columns"]["value"]))
+                    @test d2.exit_code == 0 && Int(d2_kv["pid"]) == pid1 && d2_kv["already_running"] === true
+
+                    # Standalone Julia serve_daemon refuses to hijack live Overwatch socket
+                    err_hijack = try
+                        Friedman.serve_daemon(; socket = dsock, idle_seconds = 5, soft_rss_mb = 32768, hard_rss_mb = 65536)
+                        nothing
+                    catch ex
+                        ex
+                    end
+                    @test err_hijack isa Friedman.FrdcError && err_hijack.code == "env/daemon-already-running" && err_hijack.exit_code == 6
+
+                    # UX-02: C99 --out-format text daemon status fastpath (< 50 ms, human-readable text)
+                    dst = _c99_run_cmd(frdc_exe, String["daemon", "status", "--socket", dsock, "--out-format", "text"]; env_pairs = ds_env)
+                    @test dst.termsignal == 0 && dst.exit_code == 0 && dst.elapsed_ms < 50.0
+                    @test occursin("running", lowercase(dst.stdout)) && !occursin("# result", dst.stdout)
+                finally
+                    _c99_run_cmd(frdc_exe, String["daemon", "stop", "--socket", dsock]; env_pairs = ds_env)
+                    extra_ds !== nothing && isdir(extra_ds) && rm(extra_ds; recursive = true, force = true)
+                end
+
+                # #420: optional Tier-3 OKF v0.3 ingestion -> schema --search --okf, --concept & MCP frdc://okf/{id}
+                okf_dir = joinpath(dir, "okf_tmp")
+                mkpath(joinpath(okf_dir, "timeseries"))
+                mkpath(joinpath(okf_dir, "multivariate"))
+                write(joinpath(okf_dir, "timeseries", "okf-demo-alpha.md"),
+                    "---\ntype: Feature\ntitle: \"OKF Demo Alpha\"\ndescription: \"Synthetic alpha card for zqxokfalpha testing.\"\nresource: \"https://example.invalid/alpha\"\ntags: [zqxokfalpha, arima]\nstatus: stable\n---\n\nAlpha card referencing `estimate.timeseries.arima`.\n")
+                write(joinpath(okf_dir, "multivariate", "okf-demo-beta.md"),
+                    "---\ntype: Feature\ntitle: \"OKF Demo Beta\"\ndescription: \"Synthetic beta card for zqxokfbeta testing.\"\nresource: \"https://example.invalid/beta\"\ntags: [zqxokfbeta, var]\nstatus: stable\n---\n\nBeta card referencing `estimate.multivariate.var`.\n")
+                okf_db = joinpath(dir, "okf_search.sqlite")
+                gen_okf = run(pipeline(ignorestatus(
+                    `$(Base.julia_cmd().exec[1]) --startup-file=no --project=$(repo_root) $(joinpath(repo_root, "tools", "gen_search_db.jl")) --output $(okf_db) --okf-dir $(okf_dir)`
+                ); stdin = devnull, stdout = IOBuffer(), stderr = IOBuffer()))
+                @test gen_okf.exitcode == 0 && isfile(okf_db)
+                okf_env = vcat(base_env, Pair{String,String}["FRDC_SEARCH_DB" => okf_db])
+                try
+                    sr_okf = _c99_run_cmd(frdc_exe, String["schema", "--search", "zqxokfalpha", "--okf"]; env_pairs = okf_env)
+                    @test sr_okf.exit_code == 0
+                    sr_j = JSON3.read(sr_okf.stdout)
+                    @test haskey(sr_j, :okf_matches) && any(m -> String(m["okf_id"]) == "timeseries/okf-demo-alpha", sr_j["okf_matches"])
+
+                    cc_okf = _c99_run_cmd(frdc_exe, String["schema", "--concept", "timeseries/okf-demo-alpha"]; env_pairs = okf_env)
+                    @test cc_okf.exit_code == 0 && occursin("OKF Demo Alpha", cc_okf.stdout)
+
+                    okf_mcp_in = join(String[
+                        JSON3.write(Dict("jsonrpc" => "2.0", "id" => 1, "method" => "resources/templates/list")),
+                        JSON3.write(Dict("jsonrpc" => "2.0", "id" => 2, "method" => "resources/read", "params" => Dict("uri" => "frdc://okf/timeseries/okf-demo-alpha"))),
+                    ], "\n") * "\n"
+                    om_r = _c99_run_cmd(frdc_exe, String["serve", "--mcp", "--mode", "all"]; env_pairs = okf_env, stdin_str = okf_mcp_in)
+                    olines = filter(!isempty, String[strip(l) for l in split(om_r.stdout, '\n')])
+                    @test om_r.exit_code == 0 && length(olines) == 2
+                    tpls_okf = JSON3.read(olines[1])["result"]["resourceTemplates"]
+                    @test any(t -> String(t["uriTemplate"]) == "frdc://okf/{concept_id}", tpls_okf)
+                    okf_c = JSON3.read(olines[2])["result"]["contents"][1]
+                    @test String(okf_c["mimeType"]) == "text/markdown" && occursin("estimate.timeseries.arima", String(okf_c["text"]))
+                finally
+                    lock(Friedman._SQLITE_LIB_HANDLES) do cache
+                        for h in values(cache)
+                            h == C_NULL && continue
+                            fn = Base.Libc.Libdl.dlsym(h, :frdc_search_reset_cache; throw_error = false)
+                            (fn !== nothing && fn != C_NULL) && ccall(fn, Cvoid, ())
+                        end
+                    end
+                end
             end
         end
     end

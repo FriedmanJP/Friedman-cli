@@ -130,11 +130,13 @@ end
             @test !haskey(r, :text) && !haskey(r, "text")
         end
 
-        # resources/templates/list: frdc://schema/{op_id}
+        # resources/templates/list: frdc://schema/{op_id} + frdc://okf/{concept_id} (#420)
         tpls = resps[3]["result"]["resourceTemplates"]
-        @test length(tpls) == 1
+        @test length(tpls) == 2
         @test String(tpls[1]["uriTemplate"]) == "frdc://schema/{op_id}"
         @test String(tpls[1]["mimeType"]) == "application/json"
+        @test String(tpls[2]["uriTemplate"]) == "frdc://okf/{concept_id}"
+        @test String(tpls[2]["mimeType"]) == "text/markdown"
 
         # resources/read for all 4 docs: non-empty Markdown with zero Documenter syntax leaks
         doc_anchors = ("Invocation Grammar", "RFC 6902", "estimate multivariate var", "name: friedman-cli")

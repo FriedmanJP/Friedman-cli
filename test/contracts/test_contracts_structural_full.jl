@@ -224,6 +224,24 @@ end
                 "handle" => "hug.jld2",
             ), ctx; save = "hug_ss.jld2")
             @test env_hss.status == "ok"
+            # UX-13: incompatible solver on HA Economy returns exit 4 spec/invalid + suggested_patch -> "ssj"
+            env_hug_bad = Friedman.execute_op("structural.solve", Dict{String,Any}(
+                "handle" => "hug.jld2", "solver" => "egm",
+            ), ctx)
+            @test env_hug_bad.status == "error" && env_hug_bad.error.code == "spec/invalid" && env_hug_bad.error.exit_code == 4
+            @test env_hug_bad.error.retryable === true && env_hug_bad.error.suggested_patch !== nothing
+            @test env_hug_bad.error.suggested_patch[1]["path"] == "/params/solver" && env_hug_bad.error.suggested_patch[1]["value"] == "ssj"
+            # M222-08: Reiter capital_timing extracted into solve kwargs (and bogus value rejected cleanly)
+            r_opts = Dict{String,Any}("n_reduced" => 10, "capital_timing" => "predetermined")
+            r_extra = Friedman._ss_extract_solve_extra!(r_opts, "reiter", nothing, nothing, Dict{Symbol,Any}(:order => 1, :horizon => nothing))
+            @test r_extra["capital_timing"] === :predetermined && !haskey(r_opts, "capital_timing")
+            err_ct = try
+                Friedman._ss_extract_solve_extra!(Dict{String,Any}("capital_timing" => "predet"), "reiter", nothing, nothing, Dict{Symbol,Any}(:order => 1, :horizon => nothing))
+                nothing
+            catch ex
+                ex
+            end
+            @test err_ct isa Friedman.FrdcError && err_ct.code == "usage/invalid-solver-option" && err_ct.exit_code == 2 && err_ct.suggested_patch !== nothing
             hug_ss = Friedman.load_handle("hug_ss.jld2"; ctx = ctx)
             r_ss = Float64(hug_ss.prices[:r])
             @test Friedman.execute_op("structural.ssj-jacobian", Dict{String,Any}(

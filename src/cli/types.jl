@@ -243,7 +243,16 @@ function _is_short_flag(tok::AbstractString)::Bool
     return startswith(tok, "-") && !startswith(tok, "--") && length(tok) >= 2 && !_is_negative_number(tok)
 end
 
-function _reject_short_flag(tok::AbstractString)
+function _reject_short_flag(tok::AbstractString; cmd_prefix::Union{Nothing,AbstractString} = nothing)
+    hint = if tok == "-h"
+        if cmd_prefix !== nothing && !isempty(strip(String(cmd_prefix)))
+            "Use 'frdc $(strip(String(cmd_prefix))) --help --out-format text' for readable help (or 'frdc --help --out-format text')."
+        else
+            "Use 'frdc --help --out-format text' for readable help (or 'frdc <command> --help --out-format text' for a command)."
+        end
+    else
+        "Use canonical --kebab-case long flags (run 'frdc schema' to inspect valid flags)."
+    end
     throw(FrdcError(
         "usage/short-flag-unsupported",
         "Single-letter short flag '$(tok)' is unsupported. Use canonical --kebab-case long flags.";
@@ -252,7 +261,8 @@ function _reject_short_flag(tok::AbstractString)
         field = String(tok),
         expected = "--<kebab-case-flag>",
         got = String(tok),
-        fix_hint = "Use canonical --kebab-case long flags (run 'frdc schema' to inspect valid flags).",
+        fix_hint = hint,
+        schema_ref = "frdc://docs/quickref",
     ))
 end
 
@@ -300,6 +310,72 @@ function _parse_csv_strings(raw::AbstractString)::Vector{String}
     s = strip(String(raw))
     isempty(s) && return String[]
     return String[strip(String(p)) for p in split(s, ",") if !isempty(strip(p))]
+end
+
+const _VALID_OUTPUT_FORMATS = ("json", "ndjson", "csv", "text", "latex", "html")
+
+function _resolve_env_format(env::AbstractDict)::Union{Nothing,Symbol}
+    raw = strip(String(get(env, "FRDC_FORMAT", "")))
+    isempty(raw) && return nothing
+    low = lowercase(raw)
+    low in _VALID_OUTPUT_FORMATS || throw(FrdcError(
+        "usage/invalid-choice",
+        "Invalid FRDC_FORMAT value '$(raw)'.";
+        exit_code = 2,
+        retryable = true,
+        field = "FRDC_FORMAT",
+        expected = "json, ndjson, csv, text, latex, html",
+        got = raw,
+        fix_hint = "Set FRDC_FORMAT to one of: json, ndjson, csv, text, latex, html (or unset it).",
+        schema_ref = "frdc://docs/quickref",
+    ))
+    return Symbol(low)
+end
+
+function _parse_cli_array_arg(
+    raw::AbstractString,
+    ptype::Symbol;
+    flag::AbstractString = "",
+    op_id::AbstractString = "",
+)
+    s = strip(String(raw))
+    if startswith(s, "[") && endswith(s, "]")
+        parsed = try
+            JSON3.read(s)
+        catch
+            sref = isempty(op_id) ? "frdc://docs/quickref" : "frdc://schema/$(op_id)"
+            throw(FrdcError(
+                "usage/invalid-type",
+                "Malformed JSON array '$(raw)' for '$(flag)'.";
+                exit_code = 2,
+                retryable = true,
+                field = isempty(flag) ? nothing : replace(lstrip(String(flag), '-'), "-" => "_"),
+                expected = "valid JSON array (e.g. [0.1,-0.05] or [\"a\",\"b\"])",
+                got = String(raw),
+                fix_hint = "Pass valid JSON array syntax or comma-separated values without brackets.",
+                schema_ref = sref,
+            ))
+        end
+        if !(parsed isa AbstractVector)
+            sref = isempty(op_id) ? "frdc://docs/quickref" : "frdc://schema/$(op_id)"
+            throw(FrdcError(
+                "usage/invalid-type",
+                "Expected a JSON array for '$(flag)'.";
+                exit_code = 2,
+                retryable = true,
+                field = isempty(flag) ? nothing : replace(lstrip(String(flag), '-'), "-" => "_"),
+                expected = "JSON array",
+                got = String(raw),
+                schema_ref = sref,
+            ))
+        end
+        mat = _materialize_json(parsed)
+        if ptype === :array_string && all(el -> el isa AbstractString, mat)
+            return String[String(el) for el in mat]
+        end
+        return mat
+    end
+    return _parse_csv_strings(s)
 end
 
 function _parse_horizons_arg(raw::AbstractString; flag::String = "--horizons")::Vector{Int}

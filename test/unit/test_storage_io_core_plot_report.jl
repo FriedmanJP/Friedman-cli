@@ -228,6 +228,38 @@ using Friedman
             @test Friedman.execute_op("report.refs", Dict{String,Any}(), ctx).error.code == "usage/missing-required"
             @test Friedman.execute_op("report.refs", Dict{String,Any}("handle" => "var.jld2", "key" => "johansen"), ctx).error.code == "usage/conflicting-options"
             @test Friedman.execute_op("report.refs", Dict{String,Any}("key" => "definitely_unknown_ref_xyz"), ctx).error.code == "data/unknown-ref"
+
+            # UX-14 & M222-05: DIDResult unestimated horizon stripping + CI%, ImpulseResponse var_labels dict, plot --alpha
+            env_did = Friedman.execute_op("estimate.regression.did", Dict{String,Any}(
+                "data" => ":mpdta", "outcome" => "lemp", "treatment" => "first_treat",
+                "method" => "callaway_santanna", "n_boot" => 20,
+            ), ctx; save = "did_mp.jld2")
+            @test env_did.status == "ok"
+            did_obj = Friedman.load_handle("did_mp.jld2"; ctx = ctx)
+            did_stripped = Friedman._strip_unestimated_did_horizons(did_obj)
+            @test length(did_stripped.event_times) < length(did_obj.event_times)
+            @test !(4 in did_stripped.event_times) && !(5 in did_stripped.event_times)
+            env_did_p = Friedman.execute_op("plot", Dict{String,Any}("handle" => "did_mp.jld2", "out" => "did_mp.svg"), ctx)
+            @test env_did_p.status == "ok" && isfile(joinpath(dir, "did_mp.svg"))
+            did_svg = read(joinpath(dir, "did_mp.svg"), String)
+            @test occursin("90% CI", did_svg)
+
+            irf_desc = Friedman.describe_plot_target_for_type(typeof(irf_res))
+            @test "var_labels" in irf_desc["supported_kwargs"]
+            v1_orig = irf_res.variables[1]
+            env_vl = Friedman.execute_op("plot", Dict{String,Any}(
+                "handle" => "irf.jld2", "out" => "irf_lbl.svg",
+                "var_labels" => Dict{String,Any}(v1_orig => "Log Real Money"),
+            ), ctx)
+            @test env_vl.status == "ok" && isfile(joinpath(dir, "irf_lbl.svg"))
+            @test occursin("Log Real Money", read(joinpath(dir, "irf_lbl.svg"), String))
+
+            env_dfg = Friedman.execute_op("test.dfgls", Dict{String,Any}("data" => ":denmark", "col" => "LRM"), ctx; save = "dfgls.jld2")
+            @test env_dfg.status == "ok"
+            env_dfg_p = Friedman.execute_op("plot", Dict{String,Any}("handle" => "dfgls.jld2", "alpha" => 0.01, "out" => "dfgls.svg"), ctx)
+            @test env_dfg_p.status == "ok" && isfile(joinpath(dir, "dfgls.svg")) && filesize(joinpath(dir, "dfgls.svg")) > 100
+            env_ac = Friedman.execute_op("plot", Dict{String,Any}("handle" => "dfgls.jld2", "alpha" => 0.05, "conf_level" => 0.95, "out" => "dfg_err.svg"), ctx)
+            @test env_ac.status == "error" && env_ac.error.code == "usage/conflicting-options" && env_ac.error.exit_code == 2
         end
     end
 end

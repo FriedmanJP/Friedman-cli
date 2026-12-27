@@ -609,6 +609,7 @@ function serve_daemon(;
     hard_rss_mb::Int = 2048,
 )::Nothing
     sock_path = daemon_socket_path(; socket = socket)
+    _guard_daemon_socket_available(sock_path)
     server, listen_inode, staged_bind = _bind_daemon_socket(sock_path)
 
     shutdown_flag = Threads.Atomic{Bool}(false)

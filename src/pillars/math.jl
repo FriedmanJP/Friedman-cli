@@ -260,26 +260,21 @@ function _handle_math_vcov(params::Dict{Symbol,Any}, ctx::ExecutionContext)
             ))
         end
         mlag = params[:max_lag] === nothing ? :auto : params[:max_lag]
-        V = MEM.varhac(U; ic = params[:ic], max_lag = mlag, demean = params[:demean])
+        vh_demean = params[:demean] === nothing ? true : params[:demean]
+        V = MEM.varhac(U; ic = params[:ic], max_lag = mlag, demean = vh_demean)
         return _math_matrix_table(V, names)
     end
 
     X, u, xnames = _math_extract_vcov_inputs(params, ctx)
-    est = if method === :newey_west
-        MEM.NeweyWestEstimator(;
-            bandwidth = params[:bandwidth],
-            kernel = params[:kernel],
-            prewhiten = params[:prewhiten],
-        )
-    elseif method === :white
-        MEM.WhiteEstimator(; variant = params[:variant])
+    V = if method === :driscoll_kraay
+        dk_demean = params[:demean] === nothing ? false : params[:demean]
+        MEM.driscoll_kraay(X, u; bandwidth = params[:bandwidth], kernel = params[:kernel], demean = dk_demean)
+    elseif method === :newey_west
+        MEM.robust_vcov(X, u, MEM.NeweyWestEstimator(;
+            bandwidth = params[:bandwidth], kernel = params[:kernel], prewhiten = params[:prewhiten]))
     else
-        MEM.DriscollKraayEstimator(;
-            bandwidth = params[:bandwidth],
-            kernel = params[:kernel],
-        )
+        MEM.robust_vcov(X, u, MEM.WhiteEstimator(; variant = params[:variant]))
     end
-    V = MEM.robust_vcov(X, u, est)
     labels = if u isa AbstractMatrix && size(u, 2) > 1
         String["eq$(eq)_$(nm)" for eq in 1:size(u, 2) for nm in xnames]
     else
@@ -550,7 +545,7 @@ function register_math_ops!()::Nothing
             ParamSpec(:variant; type = :symbol, default = :hc1, choices = ["hc0", "hc1", "hc2", "hc3"], description = "Heteroskedasticity-consistent variant (White)."),
             ParamSpec(:ic; type = :symbol, default = :aic, choices = ["aic", "bic"], description = "VARHAC lag selection information criterion."),
             ParamSpec(:max_lag; type = :int, default = nothing, description = "VARHAC maximum lag order (omit for automatic floor(T^(1/3)))."),
-            ParamSpec(:demean; type = :bool, default = true, description = "Demean moment series for VARHAC."),
+            ParamSpec(:demean; type = :bool, default = nothing, description = "Demean moment series (defaults to true for varhac, false for driscoll_kraay)."),
         ],
         upstream_fn = :robust_vcov,
         upstream_kwargs = Symbol[],
@@ -629,7 +624,7 @@ function register_math_ops!()::Nothing
         pillar = :math,
         summary = "Compute the news impact curve mapping lagged shocks to conditional variance for GARCH-family models.",
         params = [
-            ParamSpec(:handle; type = :handle, required = true, description = "Fitted volatility model handle (GARCH/EGARCH/GJR/IGARCH/APARCH/CGARCH/FIGARCH/FIEGARCH)."),
+            ParamSpec(:handle; type = :handle, required = true, description = "Fitted volatility model handle (ARCH/GARCH/EGARCH/GJR/IGARCH/APARCH/CGARCH/FIGARCH/FIEGARCH)."),
             ParamSpec(:range; type = :array_float, default = [-3.0, 3.0], description = "Lower and upper shock bounds in unconditional std multiples.", upstream_kwarg = :range),
             ParamSpec(:n_points; type = :int, default = 200, description = "Number of grid points along shock range.", upstream_kwarg = :n_points),
         ],
