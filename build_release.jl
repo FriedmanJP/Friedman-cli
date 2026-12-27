@@ -401,7 +401,7 @@ function _parse_smoke_json(src::AbstractString)
     return val
 end
 
-function _verify_relocated_offline_smoke(app_dir::String, expected_version::String)::Nothing
+function _verify_relocated_offline_smoke(app_dir::String, expected_version::String; expect_okf::Bool = false)::Nothing
     println("Running relocated EMPTY_DEPOT offline smoke test...")
     exe_ext = Sys.iswindows() ? ".exe" : ""
     smoke_root = mktempdir(; prefix = "frdc_relocated_smoke_")
@@ -464,6 +464,15 @@ function _verify_relocated_offline_smoke(app_dir::String, expected_version::Stri
         has_dm = ar_patches isa AbstractVector && any(p -> p isa Dict{String,Any} && get(p, "value", "") == "test.diebold-mariano", ar_patches)
         has_dm || error("Smoke schema --op test.dm missing test.diebold-mariano in suggested_patch: $(ar.stdout)")
         println("  [OK] SQLite+FTS5 search (huggett/did/lp) & alias self-heal (test.dm)")
+        if expect_okf
+            osr = _run_captured(frdc_exe, ["schema", "--search", "leontief ghosh", "--okf"]; env_pairs = env_pairs)
+            osr.exit_code == 0 || error("Smoke schema --okf failed (rc=$(osr.exit_code)): $(osr.stderr)")
+            occursin("\"io/classical\"", osr.stdout) || error("Smoke schema --okf missing io/classical: $(osr.stdout)")
+            ocr = _run_captured(frdc_exe, ["schema", "--concept", "io/classical"]; env_pairs = env_pairs)
+            ocr.exit_code == 0 || error("Smoke schema --concept io/classical failed (rc=$(ocr.exit_code)): $(ocr.stderr)")
+            occursin("LeontiefModel", ocr.stdout) || error("Smoke schema --concept missing LeontiefModel: $(ocr.stdout)")
+            println("  [OK] OKF v0.3 search & concept lookup (io/classical)")
+        end
 
         # 3. frdc serve --mcp --mode all (initialize + tools/list = 18 tools)
         mcp_payload =
@@ -652,6 +661,8 @@ const _SEARCH_DB_PATH = joinpath(_APP_DIR, "share", "frdc", "frdc_search.sqlite"
 const _DEFAULT_CPU_TARGET = Sys.isapple() && Sys.ARCH === :aarch64 ? "apple-m1" : "generic"
 const _CPU_TARGET = get(ENV, "FRDC_CPU_TARGET", _DEFAULT_CPU_TARGET)
 const _COMPRESS_SYSIMAGE = lowercase(strip(get(ENV, "FRDC_COMPRESS_SYSIMAGE", "true"))) in ("1", "true", "yes", "on")
+const _OKF_DIR = strip(get(ENV, "FRDC_OKF_DIR", ""))
+const _HAS_OKF_BUNDLE = !isempty(_OKF_DIR)
 if !haskey(ENV, "JULIA_IMAGE_THREADS") || isempty(strip(ENV["JULIA_IMAGE_THREADS"]))
     ENV["JULIA_IMAGE_THREADS"] = "1"
 end
@@ -684,11 +695,18 @@ let wrapper_stage = mktempdir(; prefix = "frdc_wrapper_stage_")
         isfile(built_wrapper) || error("Thin wrapper binary not produced at $(built_wrapper)")
         isfile(built_sqlite_lib) || error("SQLite shared library not produced at $(built_sqlite_lib)")
 
+        search_db_args = String["--output", stage_search_db, "--source-stamp", "0"]
+        if _HAS_OKF_BUNDLE
+            isdir(_OKF_DIR) || error("FRDC_OKF_DIR does not exist: $(_OKF_DIR)")
+            append!(search_db_args, ["--okf-dir", _OKF_DIR])
+        end
         println("Generating deterministic SQLite+FTS5 catalog (staged): $(stage_search_db)...")
         withenv("JULIA_PKG_PRECOMPILE_AUTO" => "0", "FRDC_SQLITE_LIB" => built_sqlite_lib) do
-            run(`$(Base.julia_cmd()) --startup-file=no --project=$(_BUILD_PROJECT_DIR) $(_SEARCH_DB_GEN_SCRIPT) --output $(stage_search_db) --source-stamp 0`)
+            run(`$(Base.julia_cmd()) --startup-file=no --project=$(_BUILD_PROJECT_DIR) $(_SEARCH_DB_GEN_SCRIPT) $search_db_args`)
         end
-        (isfile(stage_search_db) && filesize(stage_search_db) > 0) || error("Failed to generate frdc_search.sqlite at $(stage_search_db)")
+        min_db_bytes = _HAS_OKF_BUNDLE ? 1_500_001 : 1
+        (isfile(stage_search_db) && filesize(stage_search_db) >= min_db_bytes) ||
+            error("Failed to generate frdc_search.sqlite at $(stage_search_db) (size=$(isfile(stage_search_db) ? filesize(stage_search_db) : -1))")
 
         println("Building standalone frdc-engine via PackageCompiler.create_app()...")
         println("  version=$(_CLI_VERSION), cpu_target=$(_CPU_TARGET), compress_sysimage=$(_COMPRESS_SYSIMAGE), JULIA_IMAGE_THREADS=$(get(ENV, "JULIA_IMAGE_THREADS", "default"))")
@@ -760,7 +778,7 @@ end
 rm(_BUILD_PROJECT_DIR; force = true, recursive = true)
 
 # --- Step 7: Relocated EMPTY_DEPOT offline smoke test ---
-_verify_relocated_offline_smoke(_APP_DIR, _CLI_VERSION)
+_verify_relocated_offline_smoke(_APP_DIR, _CLI_VERSION; expect_okf = _HAS_OKF_BUNDLE)
 
 println("\nDone! Wrapper: $(_EXE_PATH) ($(round(filesize(_EXE_PATH) / 1024; digits = 1)) KiB), " *
         "Engine: $(_ENGINE_EXE_PATH) ($(round(filesize(_ENGINE_EXE_PATH) / 1024; digits = 1)) KiB)")
