@@ -726,6 +726,12 @@ static void normalize_op_query(const char *raw, char *out, size_t cap) {
     out[w] = '\0';
 }
 
+static int has_nonempty_trimmed(const char *s) {
+    if (!s) return 0;
+    while (*s == ' ' || *s == '\t' || *s == '\r' || *s == '\n') s++;
+    return s[0] != '\0';
+}
+
 static yyjson_mut_val *build_schema_json_ex(
     yyjson_mut_doc *doc,
     const frdc_pack_t *pack,
@@ -743,7 +749,7 @@ static yyjson_mut_val *build_schema_json_ex(
     char *err_hint,
     size_t err_hint_cap)
 {
-    if (!doc || !pack) return NULL;
+    if (!doc) return NULL;
 
     /* 0. Concept lookup mode (built-in catalog concepts or optional Tier-3 OKF card) */
     if (concept) {
@@ -770,6 +776,8 @@ static yyjson_mut_val *build_schema_json_ex(
                 err_hint, err_hint_cap);
         }
     }
+
+    if (!pack) return NULL;
 
     /* 2. Depth 2: single operation Draft 2020-12 JSON Schema */
     if (op) {
@@ -2353,10 +2361,19 @@ static int check_leading_flags_fastpath(
     return 0;
 }
 
+static int ensure_pack_loaded(
+    const char *exe_dir,
+    frdc_pack_t *pack,
+    int *pack_attempted,
+    int *pack_ok);
+
 /* Fast-path `schema` subcommand handler.
  * Returns >= 0 (process exit code) if handled locally, or -1 to fall back to engine. */
 static int handle_schema_cli(
-    const frdc_pack_t *pack,
+    const char *exe_dir,
+    frdc_pack_t *pack,
+    int *pack_attempted,
+    int *pack_ok,
     int argc,
     char **argv,
     int cmd_idx,
@@ -2366,7 +2383,7 @@ static int handle_schema_cli(
     int saw_format = 0;
     int format_text = env_format_text;
     int lead_rc = check_leading_flags_fastpath(
-        pack, "schema", argc, argv, cmd_idx, 1, &saw_format, &format_text, t0);
+        (*pack_ok) ? pack : NULL, "schema", argc, argv, cmd_idx, 1, &saw_format, &format_text, t0);
     if (lead_rc != 0) return lead_rc;
 
     const char *pillar = NULL;
@@ -2416,7 +2433,7 @@ static int handle_schema_cli(
         if (strcmp(flag, "--okf") == 0 || strcmp(flag, "--no-okf") == 0) {
             if (saw_okf) {
                 frdc_emit_error_envelope(
-                    pack, "schema", "usage/conflicting-options", 2, 1,
+                    (*pack_ok) ? pack : NULL, "schema", "usage/conflicting-options", 2, 1,
                     "Option '--okf' was specified multiple times.", "okf", NULL, flag,
                     "Specify --okf or --no-okf only once.", frdc_monotonic_ms() - t0);
                 return 2;
@@ -2427,7 +2444,7 @@ static int handle_schema_cli(
                 int parsed_b = 0;
                 if (parse_bool_str_local(inline_val, &parsed_b) != 0) {
                     frdc_emit_error_envelope(
-                        pack, "schema", "usage/invalid-type", 2, 1,
+                        (*pack_ok) ? pack : NULL, "schema", "usage/invalid-type", 2, 1,
                         "Invalid boolean value for '--okf'.", "okf", "true or false", inline_val,
                         "Pass true or false for --okf.", frdc_monotonic_ms() - t0);
                     return 2;
@@ -2442,7 +2459,7 @@ static int handle_schema_cli(
                 char msg[160];
                 snprintf(msg, sizeof(msg), "Global option '%s' was specified multiple times.", flag);
                 frdc_emit_error_envelope(
-                    pack, "schema", "usage/conflicting-options", 2, 1,
+                    (*pack_ok) ? pack : NULL, "schema", "usage/conflicting-options", 2, 1,
                     msg, flag, NULL, NULL, "Specify output format only once.",
                     frdc_monotonic_ms() - t0);
                 return 2;
@@ -2455,7 +2472,7 @@ static int handle_schema_cli(
                     snprintf(msg, sizeof(msg), "Flag '%s' requires a value.", flag);
                     snprintf(hint, sizeof(hint), "Provide a value after %s.", flag);
                     frdc_emit_error_envelope(
-                        pack, "schema", "usage/missing-value", 2, 1,
+                        (*pack_ok) ? pack : NULL, "schema", "usage/missing-value", 2, 1,
                         msg, flag, NULL, NULL, hint, frdc_monotonic_ms() - t0);
                     return 2;
                 }
@@ -2491,7 +2508,7 @@ static int handle_schema_cli(
                     snprintf(msg, sizeof(msg), "Flag '%s' requires a value.", flag);
                     snprintf(hint, sizeof(hint), "Provide a value after %s.", flag);
                     frdc_emit_error_envelope(
-                        pack, "schema", "usage/missing-value", 2, 1,
+                        (*pack_ok) ? pack : NULL, "schema", "usage/missing-value", 2, 1,
                         msg, flag, NULL, NULL, hint, frdc_monotonic_ms() - t0);
                     return 2;
                 }
@@ -2501,7 +2518,7 @@ static int handle_schema_cli(
             if (strcmp(flag, "--pillar") == 0) {
                 if (saw_pillar) {
                     frdc_emit_error_envelope(
-                        pack, "schema", "usage/conflicting-options", 2, 1,
+                        (*pack_ok) ? pack : NULL, "schema", "usage/conflicting-options", 2, 1,
                         "Option '--pillar' was specified multiple times.", "pillar", NULL, val,
                         "Specify --pillar only once.", frdc_monotonic_ms() - t0);
                     return 2;
@@ -2511,7 +2528,7 @@ static int handle_schema_cli(
             } else if (strcmp(flag, "--op") == 0) {
                 if (saw_op) {
                     frdc_emit_error_envelope(
-                        pack, "schema", "usage/conflicting-options", 2, 1,
+                        (*pack_ok) ? pack : NULL, "schema", "usage/conflicting-options", 2, 1,
                         "Option '--op' was specified multiple times.", "op", NULL, val,
                         "Specify --op only once.", frdc_monotonic_ms() - t0);
                     return 2;
@@ -2521,7 +2538,7 @@ static int handle_schema_cli(
             } else if (strcmp(flag, "--search") == 0) {
                 if (saw_search) {
                     frdc_emit_error_envelope(
-                        pack, "schema", "usage/conflicting-options", 2, 1,
+                        (*pack_ok) ? pack : NULL, "schema", "usage/conflicting-options", 2, 1,
                         "Option '--search' was specified multiple times.", "search", NULL, val,
                         "Specify --search only once.", frdc_monotonic_ms() - t0);
                     return 2;
@@ -2531,7 +2548,7 @@ static int handle_schema_cli(
             } else if (strcmp(flag, "--concept") == 0) {
                 if (saw_concept) {
                     frdc_emit_error_envelope(
-                        pack, "schema", "usage/conflicting-options", 2, 1,
+                        (*pack_ok) ? pack : NULL, "schema", "usage/conflicting-options", 2, 1,
                         "Option '--concept' was specified multiple times.", "concept", NULL, val,
                         "Specify --concept only once.", frdc_monotonic_ms() - t0);
                     return 2;
@@ -2541,7 +2558,7 @@ static int handle_schema_cli(
             } else if (strcmp(flag, "--pillars") == 0) {
                 if (saw_pillars) {
                     frdc_emit_error_envelope(
-                        pack, "schema", "usage/conflicting-options", 2, 1,
+                        (*pack_ok) ? pack : NULL, "schema", "usage/conflicting-options", 2, 1,
                         "Option '--pillars' was specified multiple times.", "pillars", NULL, val,
                         "Specify --pillars only once.", frdc_monotonic_ms() - t0);
                     return 2;
@@ -2551,7 +2568,7 @@ static int handle_schema_cli(
             } else if (strcmp(flag, "--limit") == 0) {
                 if (saw_limit) {
                     frdc_emit_error_envelope(
-                        pack, "schema", "usage/conflicting-options", 2, 1,
+                        (*pack_ok) ? pack : NULL, "schema", "usage/conflicting-options", 2, 1,
                         "Option '--limit' was specified multiple times.", "limit", NULL, val,
                         "Specify --limit only once.", frdc_monotonic_ms() - t0);
                     return 2;
@@ -2563,7 +2580,7 @@ static int handle_schema_cli(
                     char msg[160];
                     snprintf(msg, sizeof(msg), "Invalid integer value '%s' for '--limit'.", val);
                     frdc_emit_error_envelope(
-                        pack, "schema", "usage/invalid-type", 2, 1,
+                        (*pack_ok) ? pack : NULL, "schema", "usage/invalid-type", 2, 1,
                         msg, "limit", "int", val, "Pass an integer for --limit.",
                         frdc_monotonic_ms() - t0);
                     return 2;
@@ -2572,7 +2589,7 @@ static int handle_schema_cli(
                     char msg[160];
                     snprintf(msg, sizeof(msg), "Parameter 'limit' (--limit) value %ld is out of range: expected >= 1.", lv);
                     frdc_emit_error_envelope(
-                        pack, "schema", "usage/out-of-range", 2, 1,
+                        (*pack_ok) ? pack : NULL, "schema", "usage/out-of-range", 2, 1,
                         msg, "limit", ">= 1", val, "Pass an integer >= 1 for --limit.",
                         frdc_monotonic_ms() - t0);
                     return 2;
@@ -2587,13 +2604,14 @@ static int handle_schema_cli(
     }
 
     if (pos_count > 0) {
+        if (!ensure_pack_loaded(exe_dir, pack, pack_attempted, pack_ok)) return -1;
         if (pos_count == 1) {
             char low[64];
             str_trim_lower(pos_buf, low, sizeof(low));
             if (frdc_pillar_bit(low) != 0U && pack_find_op(pack, low) == NULL) {
                 if (saw_pillar) {
                     frdc_emit_error_envelope(
-                        pack, "schema", "usage/conflicting-options", 2, 1,
+                        (*pack_ok) ? pack : NULL, "schema", "usage/conflicting-options", 2, 1,
                         "Option '--pillar' conflicts with positional pillar argument.", "pillar", NULL, pos_buf,
                         "Specify the pillar either positionally or via --pillar, not both.",
                         frdc_monotonic_ms() - t0);
@@ -2603,7 +2621,7 @@ static int handle_schema_cli(
             } else {
                 if (saw_op) {
                     frdc_emit_error_envelope(
-                        pack, "schema", "usage/conflicting-options", 2, 1,
+                        (*pack_ok) ? pack : NULL, "schema", "usage/conflicting-options", 2, 1,
                         "Option '--op' conflicts with positional operation argument.", "op", NULL, pos_buf,
                         "Specify the operation either positionally or via --op, not both.",
                         frdc_monotonic_ms() - t0);
@@ -2614,7 +2632,7 @@ static int handle_schema_cli(
         } else {
             if (saw_op) {
                 frdc_emit_error_envelope(
-                    pack, "schema", "usage/conflicting-options", 2, 1,
+                    (*pack_ok) ? pack : NULL, "schema", "usage/conflicting-options", 2, 1,
                     "Option '--op' conflicts with positional operation argument.", "op", NULL, pos_buf,
                     "Specify the operation either positionally or via --op, not both.",
                     frdc_monotonic_ms() - t0);
@@ -2629,7 +2647,7 @@ static int handle_schema_cli(
         char perr[256];
         if (frdc_parse_pillar_mask(pillars_raw, &mask, perr, sizeof(perr)) != 0) {
             frdc_emit_error_envelope(
-                pack, "schema", "usage/invalid-pillar", 2, 1,
+                (*pack_ok) ? pack : NULL, "schema", "usage/invalid-pillar", 2, 1,
                 perr, "pillars",
                 "core, math, data, timeseries, multivariate, regression, teststat, structural, io, reporting, plotting, control",
                 pillars_raw,
@@ -2637,6 +2655,53 @@ static int handle_schema_cli(
                 frdc_monotonic_ms() - t0);
             return 2;
         }
+    }
+
+    int has_nonempty_concept = has_nonempty_trimmed(concept);
+    int has_nonempty_search = has_nonempty_trimmed(search);
+
+    /* Fast zero-pack direct JSON search path: stream frdc_search_query_json straight
+     * to stdout without loading cli_cache.bin or re-parsing/re-serializing via yyjson. */
+    if (!has_nonempty_concept && has_nonempty_search && !format_text) {
+        char db_path[FRDC_PATH_MAX];
+        if (resolve_search_db_path(db_path, sizeof(db_path)) != 0) {
+            frdc_emit_error_envelope(
+                (*pack_ok) ? pack : NULL, "schema", "env/search-db-missing", 6, 0,
+                "Could not locate SQLite search catalog 'frdc_search.sqlite'.",
+                NULL, NULL, NULL,
+                "Run tools/build_thin_wrapper.jl or set FRDC_SEARCH_DB to a valid catalog path.",
+                frdc_monotonic_ms() - t0);
+            return 6;
+        }
+        char *out_json = NULL;
+        size_t out_len = 0U;
+        int rc = frdc_search_query_json(
+            db_path, search, (uint32_t)mask, limit, include_okf ? 1 : 0, &out_json, &out_len);
+        if (rc != FRDC_SEARCH_OK || !out_json) {
+            frdc_search_free(out_json);
+            char err_msg[256];
+            snprintf(err_msg, sizeof(err_msg),
+                     "frdc_search_query_json failed with C ABI status %d.", rc);
+            frdc_emit_error_envelope(
+                (*pack_ok) ? pack : NULL, "schema", "env/search-engine-error", 6, 0,
+                err_msg, NULL, NULL, NULL,
+                "Verify frdc_search.sqlite exists and matches the current schema version.",
+                frdc_monotonic_ms() - t0);
+            return 6;
+        }
+        if (out_len > 0U) {
+            (void)fwrite(out_json, 1U, out_len, stdout);
+        }
+        if (out_len == 0U || out_json[out_len - 1U] != '\n') {
+            (void)fputc('\n', stdout);
+        }
+        (void)fflush(stdout);
+        frdc_search_free(out_json);
+        return 0;
+    }
+
+    if (!has_nonempty_concept && !has_nonempty_search) {
+        if (!ensure_pack_loaded(exe_dir, pack, pack_attempted, pack_ok)) return -1;
     }
 
     yyjson_mut_doc *doc = yyjson_mut_doc_new(NULL);
@@ -2648,7 +2713,7 @@ static int handle_schema_cli(
     err_hint[0] = '\0';
 
     yyjson_mut_val *res = build_schema_json_ex(
-        doc, pack, mask, pillar, op, search, limit, include_okf, concept,
+        doc, (*pack_ok) ? pack : NULL, mask, pillar, op, search, limit, include_okf, concept,
         err_code, sizeof(err_code),
         err_msg, sizeof(err_msg),
         err_hint, sizeof(err_hint));
@@ -2657,7 +2722,7 @@ static int handle_schema_cli(
         yyjson_mut_doc_free(doc);
         if (strcmp(err_code, "usage/unknown-op") == 0 && op &&
             emit_suggested_op_error(
-                pack, "schema", "usage/unknown-op", "op", op, mask, "frdc://schema/schema", t0)) {
+                (*pack_ok) ? pack : NULL, "schema", "usage/unknown-op", "op", op, mask, "frdc://schema/schema", t0)) {
             return 2;
         }
         int is_env_err = (strncmp(err_code, "env/", 4) == 0);
@@ -2667,7 +2732,7 @@ static int handle_schema_cli(
                      strcmp(err_code, "usage/pillar-denied") != 0 &&
                      strcmp(err_code, "usage/unknown-op") != 0);
         frdc_emit_error_envelope(
-            pack, "schema",
+            (*pack_ok) ? pack : NULL, "schema",
             err_code[0] ? err_code : "usage/invalid-schema",
             exit_c,
             retry,
@@ -6585,9 +6650,10 @@ static int frdc_run_main(int argc, char **argv) {
     /* 5. Fast-path `schema`, `serve --mcp`, `skill print|install`, and `daemon start|status|stop|restart` */
     if (first_cmd_idx >= 0 && !saw_warranty_or_cond && !saw_version && !saw_help) {
         const char *cmd = eff_argv[first_cmd_idx];
-        if (strcmp(cmd, "schema") == 0 && !format_other &&
-            ensure_pack_loaded(exe_dir, &pack, &pack_attempted, &pack_ok)) {
-            int rc = handle_schema_cli(&pack, eff_argc, eff_argv, first_cmd_idx, format_text, t0);
+        if (strcmp(cmd, "schema") == 0 && !format_other) {
+            int rc = handle_schema_cli(
+                exe_dir, &pack, &pack_attempted, &pack_ok,
+                eff_argc, eff_argv, first_cmd_idx, format_text, t0);
             if (rc >= 0) {
                 frdc_pack_free(&pack);
                 free(filtered_argv);
