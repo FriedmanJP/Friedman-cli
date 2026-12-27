@@ -234,11 +234,12 @@ typedef struct {
     int                   has_edges;
     int                   has_okf_fts;
     int                   has_okf_concepts;
+    int                   has_okf_extended;
     frdc_concept_cache_t *concepts;
     size_t                n_concepts;
 } frdc_db_cache_t;
 
-static frdc_db_cache_t g_db_cache = {NULL, NULL, -1, -1, 0U, 0, 0, 0, 0, 0, NULL, 0U};
+static frdc_db_cache_t g_db_cache = {NULL, NULL, -1, -1, 0U, 0, 0, 0, 0, 0, 0, NULL, 0U};
 
 static int build_padded_tokens(const char *raw, sbuf_t *out);
 
@@ -332,6 +333,7 @@ static void db_cache_reset_locked(void) {
     g_db_cache.has_edges = 0;
     g_db_cache.has_okf_fts = 0;
     g_db_cache.has_okf_concepts = 0;
+    g_db_cache.has_okf_extended = 0;
 }
 
 static void load_cached_concepts(frdc_db_cache_t *c) {
@@ -430,6 +432,22 @@ static void load_db_table_flags(frdc_db_cache_t *c) {
         else if (strcmp(name, "okf_concepts") == 0) c->has_okf_concepts = 1;
     }
     sqlite3_finalize(stmt);
+    if (c->has_okf_concepts) {
+        static const char *sql_info = "PRAGMA table_info(okf_concepts)";
+        sqlite3_stmt *istmt = NULL;
+        int col_mask = 0;
+        if (sqlite3_prepare_v2(c->db, sql_info, -1, &istmt, NULL) == SQLITE_OK) {
+            while (sqlite3_step(istmt) == SQLITE_ROW) {
+                const char *cname = col_text_safe(istmt, 1);
+                if (strcmp(cname, "domain") == 0) col_mask |= 1;
+                else if (strcmp(cname, "primary_ops_json") == 0) col_mask |= 2;
+                else if (strcmp(cname, "body_md") == 0) col_mask |= 4;
+                else if (strcmp(cname, "source_url") == 0) col_mask |= 8;
+            }
+            sqlite3_finalize(istmt);
+        }
+        c->has_okf_extended = (col_mask == 15) ? 1 : 0;
+    }
     load_cached_concepts(c);
 }
 
@@ -1402,23 +1420,41 @@ static void attach_okf_matches(
 
     yyjson_mut_val *arr = yyjson_mut_arr(doc);
     int has_meta = dbc->has_okf_concepts;
-    const char *sql = has_meta
-        ? "SELECT c.okf_id, c.title, c.summary, -bm25(okf_fts) AS rel "
+    int has_ext = has_meta && dbc->has_okf_extended;
+    const char *sql = has_ext
+        ? "SELECT c.okf_id, c.title, c.summary, c.domain, c.primary_ops_json, "
+          "       c.source_url, -bm25(okf_fts) AS rel "
           "FROM okf_fts JOIN okf_concepts c ON c.okf_row = okf_fts.rowid "
           "WHERE okf_fts MATCH ?1 ORDER BY bm25(okf_fts) ASC LIMIT ?2"
-        : "SELECT rowid, '', '', -bm25(okf_fts) AS rel "
-          "FROM okf_fts WHERE okf_fts MATCH ?1 ORDER BY bm25(okf_fts) ASC LIMIT ?2";
+        : (has_meta
+            ? "SELECT c.okf_id, c.title, c.summary, -bm25(okf_fts) AS rel "
+              "FROM okf_fts JOIN okf_concepts c ON c.okf_row = okf_fts.rowid "
+              "WHERE okf_fts MATCH ?1 ORDER BY bm25(okf_fts) ASC LIMIT ?2"
+            : "SELECT rowid, '', '', -bm25(okf_fts) AS rel "
+              "FROM okf_fts WHERE okf_fts MATCH ?1 ORDER BY bm25(okf_fts) ASC LIMIT ?2");
 
     sqlite3_stmt *stmt = NULL;
     if (sqlite3_prepare_v2(db, sql, -1, &stmt, NULL) == SQLITE_OK) {
         sqlite3_bind_text(stmt, 1, qbuf.data, -1, SQLITE_STATIC);
         sqlite3_bind_int64(stmt, 2, (sqlite3_int64)(limit > 0 ? limit : 5));
         while (sqlite3_step(stmt) == SQLITE_ROW) {
+            const char *oid = col_text_safe(stmt, 0);
             yyjson_mut_val *e = yyjson_mut_obj(doc);
-            yyjson_mut_obj_add_strcpy(doc, e, "id", col_text_safe(stmt, 0));
+            yyjson_mut_obj_add_strcpy(doc, e, "id", oid);
+            yyjson_mut_obj_add_strcpy(doc, e, "okf_id", oid);
             yyjson_mut_obj_add_strcpy(doc, e, "title", col_text_safe(stmt, 1));
             yyjson_mut_obj_add_strcpy(doc, e, "summary", col_text_safe(stmt, 2));
-            yyjson_mut_obj_add_real(doc, e, "score", round4(sqlite3_column_double(stmt, 3)));
+            if (has_ext) {
+                char uri_buf[320];
+                snprintf(uri_buf, sizeof(uri_buf), "frdc://okf/%s", oid);
+                yyjson_mut_obj_add_strcpy(doc, e, "uri", uri_buf);
+                yyjson_mut_obj_add_strcpy(doc, e, "domain", col_text_safe(stmt, 3));
+                json_add_parsed_arr_or_empty(doc, e, "primary_ops", col_text_safe(stmt, 4));
+                yyjson_mut_obj_add_strcpy(doc, e, "source_url", col_text_safe(stmt, 5));
+                yyjson_mut_obj_add_real(doc, e, "score", round4(sqlite3_column_double(stmt, 6)));
+            } else {
+                yyjson_mut_obj_add_real(doc, e, "score", round4(sqlite3_column_double(stmt, 3)));
+            }
             yyjson_mut_arr_append(arr, e);
         }
         sqlite3_finalize(stmt);
@@ -1714,7 +1750,8 @@ FRDC_SQLITE_API int frdc_search_query_json(
     }
     yyjson_mut_obj_add_val(doc, root, "matches", arr);
 
-    if (include_okf && !is_blank_utf8(query_utf8)) {
+    int weak_or_empty = (top_k == 0U || matches.items[0].score < 30.0);
+    if (dbc->has_okf_fts && !is_blank_utf8(query_utf8) && (include_okf || weak_or_empty)) {
         attach_okf_matches(dbc, query_utf8, eff_limit, doc, root);
     }
 
@@ -2007,6 +2044,7 @@ FRDC_SQLITE_API int frdc_search_read_concept_json(
             if (sqlite3_step(stmt) == SQLITE_ROW) {
                 found = 1;
                 yyjson_mut_obj_add_bool(doc, root, "found", true);
+                yyjson_mut_obj_add_str(doc, root, "source", "catalog");
                 yyjson_mut_obj_add_strcpy(doc, root, "concept_id", col_text_safe(stmt, 0));
                 yyjson_mut_obj_add_strcpy(doc, root, "title", col_text_safe(stmt, 1));
                 json_add_parsed_arr_or_empty(doc, root, "phrases", col_text_safe(stmt, 2));
@@ -2017,11 +2055,80 @@ FRDC_SQLITE_API int frdc_search_read_concept_json(
     }
 
     yyjson_mut_val *ops_arr = yyjson_mut_arr(doc);
+    if (!found && dbc->has_okf_concepts && dbc->has_okf_extended) {
+        static const char *sql_okf =
+            "SELECT okf_id, title, summary, domain, primary_ops_json, body_md, source_url "
+            "FROM okf_concepts WHERE okf_id = ?1 LIMIT 1";
+        sqlite3_stmt *ostmt = NULL;
+        if (sqlite3_prepare_v2(db, sql_okf, -1, &ostmt, NULL) == SQLITE_OK) {
+            sqlite3_bind_text(ostmt, 1, concept_id_utf8, -1, SQLITE_STATIC);
+            if (sqlite3_step(ostmt) == SQLITE_ROW) {
+                const char *oid = col_text_safe(ostmt, 0);
+                const char *pops_raw = col_text_safe(ostmt, 4);
+                char uri_buf[320];
+                snprintf(uri_buf, sizeof(uri_buf), "frdc://okf/%s", oid);
+                found = 2;
+                yyjson_mut_obj_add_bool(doc, root, "found", true);
+                yyjson_mut_obj_add_str(doc, root, "source", "okf");
+                yyjson_mut_obj_add_strcpy(doc, root, "concept_id", oid);
+                yyjson_mut_obj_add_strcpy(doc, root, "title", col_text_safe(ostmt, 1));
+                yyjson_mut_obj_add_strcpy(doc, root, "summary", col_text_safe(ostmt, 2));
+                yyjson_mut_obj_add_strcpy(doc, root, "domain", col_text_safe(ostmt, 3));
+                json_add_parsed_arr_or_empty(doc, root, "primary_ops", pops_raw);
+                yyjson_mut_obj_add_strcpy(doc, root, "body_md", col_text_safe(ostmt, 5));
+                yyjson_mut_obj_add_strcpy(doc, root, "source_url", col_text_safe(ostmt, 6));
+                yyjson_mut_obj_add_strcpy(doc, root, "uri", uri_buf);
+
+                yyjson_doc *pdoc = yyjson_read(pops_raw, strlen(pops_raw), 0);
+                yyjson_val *proot = pdoc ? yyjson_doc_get_root(pdoc) : NULL;
+                if (proot && yyjson_is_arr(proot)) {
+                    static const char *sql_op_lookup =
+                        "SELECT op_id, pillar, summary, authority "
+                        "FROM ops WHERE op_id = ?1 AND (pillar_bit & ?2) != 0 LIMIT 1";
+                    sqlite3_stmt *op_st = NULL;
+                    if (sqlite3_prepare_v2(db, sql_op_lookup, -1, &op_st, NULL) == SQLITE_OK) {
+                        int has_edges = dbc->has_edges;
+                        size_t idx = 0U, max = 0U;
+                        yyjson_val *ov = NULL;
+                        int rank = 1;
+                        yyjson_arr_foreach(proot, idx, max, ov) {
+                            if (!ov || !yyjson_is_str(ov)) continue;
+                            const char *op_s = yyjson_get_str(ov);
+                            sqlite3_reset(op_st);
+                            sqlite3_clear_bindings(op_st);
+                            sqlite3_bind_text(op_st, 1, op_s, -1, SQLITE_STATIC);
+                            sqlite3_bind_int64(op_st, 2, (sqlite3_int64)pillar_mask);
+                            if (sqlite3_step(op_st) == SQLITE_ROW) {
+                                const char *op_id = col_text_safe(op_st, 0);
+                                yyjson_mut_val *e = yyjson_mut_obj(doc);
+                                yyjson_mut_obj_add_strcpy(doc, e, "op", op_id);
+                                yyjson_mut_obj_add_int(doc, e, "rank", rank);
+                                yyjson_mut_obj_add_str(doc, e, "role", rank == 1 ? "primary" : "core");
+                                yyjson_mut_obj_add_strcpy(doc, e, "pillar", col_text_safe(op_st, 1));
+                                yyjson_mut_obj_add_strcpy(doc, e, "summary", col_text_safe(op_st, 2));
+                                yyjson_mut_obj_add_real(doc, e, "authority", round4(sqlite3_column_double(op_st, 3)));
+                                attach_related_ops(db, has_edges, pillar_mask, op_id, doc, e);
+                                yyjson_mut_arr_append(ops_arr, e);
+                                rank++;
+                            }
+                        }
+                        sqlite3_finalize(op_st);
+                    }
+                }
+                if (pdoc) yyjson_doc_free(pdoc);
+            }
+            sqlite3_finalize(ostmt);
+        }
+        if (found == 2) {
+            yyjson_mut_obj_add_val(doc, root, "ops", ops_arr);
+        }
+    }
+
     if (!found) {
         yyjson_mut_obj_add_bool(doc, root, "found", false);
         yyjson_mut_obj_add_strcpy(doc, root, "concept_id", concept_id_utf8);
         yyjson_mut_obj_add_val(doc, root, "ops", ops_arr);
-    } else {
+    } else if (found == 1) {
         int has_edges = dbc->has_edges;
         if (dbc->has_concept_ops) {
             static const char *sql_ops =
@@ -2050,6 +2157,93 @@ FRDC_SQLITE_API int frdc_search_read_concept_json(
             }
         }
         yyjson_mut_obj_add_val(doc, root, "ops", ops_arr);
+        if (dbc->has_okf_concepts && dbc->has_okf_extended) {
+            static const char *sql_enrich =
+                "SELECT okf_id, title, summary, domain, primary_ops_json, body_md, source_url "
+                "FROM okf_concepts WHERE okf_id = ?1 LIMIT 1";
+            sqlite3_stmt *estmt = NULL;
+            if (sqlite3_prepare_v2(db, sql_enrich, -1, &estmt, NULL) == SQLITE_OK) {
+                sqlite3_bind_text(estmt, 1, concept_id_utf8, -1, SQLITE_STATIC);
+                if (sqlite3_step(estmt) == SQLITE_ROW) {
+                    const char *oid = col_text_safe(estmt, 0);
+                    char uri_buf[320];
+                    snprintf(uri_buf, sizeof(uri_buf), "frdc://okf/%s", oid);
+                    yyjson_mut_val *okf_obj = yyjson_mut_obj(doc);
+                    yyjson_mut_obj_add_strcpy(doc, okf_obj, "okf_id", oid);
+                    yyjson_mut_obj_add_strcpy(doc, okf_obj, "uri", uri_buf);
+                    yyjson_mut_obj_add_strcpy(doc, okf_obj, "title", col_text_safe(estmt, 1));
+                    yyjson_mut_obj_add_strcpy(doc, okf_obj, "summary", col_text_safe(estmt, 2));
+                    yyjson_mut_obj_add_strcpy(doc, okf_obj, "domain", col_text_safe(estmt, 3));
+                    json_add_parsed_arr_or_empty(doc, okf_obj, "primary_ops", col_text_safe(estmt, 4));
+                    yyjson_mut_obj_add_strcpy(doc, okf_obj, "body_md", col_text_safe(estmt, 5));
+                    yyjson_mut_obj_add_strcpy(doc, okf_obj, "source_url", col_text_safe(estmt, 6));
+                    yyjson_mut_obj_add_val(doc, root, "okf", okf_obj);
+                }
+                sqlite3_finalize(estmt);
+            }
+        }
+    }
+
+    rc = json_finalize_doc(doc, out_json, out_len);
+    yyjson_mut_doc_free(doc);
+    release_cached_db();
+    return rc;
+}
+
+FRDC_SQLITE_API int frdc_search_read_okf_json(
+    const char *db_path,
+    const char *okf_id_utf8,
+    char **out_json,
+    size_t *out_len)
+{
+    if (out_json) *out_json = NULL;
+    if (out_len) *out_len = 0;
+    if (!db_path || db_path[0] == '\0' || !okf_id_utf8 || !out_json) {
+        return FRDC_SEARCH_ERR_ARGS;
+    }
+
+    const frdc_db_cache_t *dbc = NULL;
+    int rc = acquire_cached_db(db_path, &dbc);
+    if (rc != FRDC_SEARCH_OK) return rc;
+    sqlite3 *db = dbc->db;
+
+    yyjson_mut_doc *doc = yyjson_mut_doc_new(NULL);
+    if (!doc) {
+        release_cached_db();
+        return FRDC_SEARCH_ERR_NOMEM;
+    }
+    yyjson_mut_val *root = yyjson_mut_obj(doc);
+    yyjson_mut_doc_set_root(doc, root);
+
+    int found = 0;
+    if (dbc->has_okf_concepts && dbc->has_okf_extended && okf_id_utf8[0] != '\0') {
+        static const char *sql_okf =
+            "SELECT okf_id, title, summary, domain, primary_ops_json, body_md, source_url "
+            "FROM okf_concepts WHERE okf_id = ?1 LIMIT 1";
+        sqlite3_stmt *stmt = NULL;
+        if (sqlite3_prepare_v2(db, sql_okf, -1, &stmt, NULL) == SQLITE_OK) {
+            sqlite3_bind_text(stmt, 1, okf_id_utf8, -1, SQLITE_STATIC);
+            if (sqlite3_step(stmt) == SQLITE_ROW) {
+                const char *oid = col_text_safe(stmt, 0);
+                char uri_buf[320];
+                snprintf(uri_buf, sizeof(uri_buf), "frdc://okf/%s", oid);
+                found = 1;
+                yyjson_mut_obj_add_bool(doc, root, "found", true);
+                yyjson_mut_obj_add_strcpy(doc, root, "okf_id", oid);
+                yyjson_mut_obj_add_strcpy(doc, root, "uri", uri_buf);
+                yyjson_mut_obj_add_strcpy(doc, root, "title", col_text_safe(stmt, 1));
+                yyjson_mut_obj_add_strcpy(doc, root, "summary", col_text_safe(stmt, 2));
+                yyjson_mut_obj_add_strcpy(doc, root, "domain", col_text_safe(stmt, 3));
+                json_add_parsed_arr_or_empty(doc, root, "primary_ops", col_text_safe(stmt, 4));
+                yyjson_mut_obj_add_strcpy(doc, root, "body_md", col_text_safe(stmt, 5));
+                yyjson_mut_obj_add_strcpy(doc, root, "source_url", col_text_safe(stmt, 6));
+            }
+            sqlite3_finalize(stmt);
+        }
+    }
+    if (!found) {
+        yyjson_mut_obj_add_bool(doc, root, "found", false);
+        yyjson_mut_obj_add_strcpy(doc, root, "okf_id", okf_id_utf8);
     }
 
     rc = json_finalize_doc(doc, out_json, out_len);

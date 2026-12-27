@@ -10,7 +10,7 @@ using Friedman
 
 const _VALID_OP_ID_RE = r"^[a-z][a-z0-9-]*(\.[a-z0-9][a-z0-9-]*){0,2}$"
 const _VALID_CLI_FLAG_RE = r"^--[a-z][a-z0-9-]+$"
-const _VALID_SCHEMA_REF_RE = r"^frdc://schema/[a-z0-9._-]+$"
+const _VALID_SCHEMA_REF_RE = r"^frdc://(schema/[a-z0-9._-]+|docs/(quickref|footguns|recipes|skill))$"
 const _PROSE_FLAG_RE = r"(?<![A-Za-z0-9_])(--[a-z][a-z0-9-]+)"
 const _RAW_JULIA_TYPE_TOKENS = ("Vector{", "Matrix{", "Array{", "Dict{", "NamedTuple", "JSON3.")
 

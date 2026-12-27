@@ -26,9 +26,13 @@ function _handle_report(params::Dict{Symbol,Any}, ctx::ExecutionContext)
         "backend" => string(eff_backend),
         "bytes" => ncodeunits(text),
     )
+    reports = Dict{String,String}(string(eff_backend) => text)
+    if ctx.format == :text && eff_backend != :text
+        reports["text"] = text
+    end
     return HandlerResult(
         summary;
-        reports = Dict{String,String}(string(eff_backend) => text),
+        reports = reports,
         warnings = warns,
     )
 end
@@ -96,7 +100,7 @@ function _handle_report_refs(params::Dict{Symbol,Any}, ctx::ExecutionContext)
         "references" => ref_text,
     )
     reports = Dict{String,String}(string(fmt) => ref_text)
-    if fmt == :bibtex
+    if fmt == :bibtex || ctx.format == :text
         reports["text"] = ref_text
     end
     return HandlerResult(summary; reports = reports)

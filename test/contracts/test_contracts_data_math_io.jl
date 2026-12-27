@@ -423,26 +423,25 @@ end
             @test maximum(abs.(L_cli .- L_exact)) < 1e-10
             @test maximum(abs.(L_cli * vec(Y3) .- x3)) < 1e-10
 
-            # LeontiefModel is intentionally excluded from JLD2 serialization (data/not-serializable, exit 3)
-            env_leo_nosave = Friedman.execute_op(
-                "io.leontief",
-                Dict{String,Any}("handle" => "io3.jld2"),
-                ctx;
-                save = "leo3_fail.jld2",
-            )
-            @test env_leo_nosave.status == "error"
-            @test env_leo_nosave.error !== nothing
-            @test env_leo_nosave.error.code == "data/not-serializable"
-            assert_error_self_healing(env_leo_nosave.error; expected_exit = 3)
+            # LeontiefModel & GhoshModel are JLD2 v2 serializable in MEM v2.2.2 (M222-03)
+            _dmi_exec_ok("io.leontief", Dict{String,Any}("handle" => "io3.jld2"), ctx; save = "leo3.jld2")
+            leo3 = Friedman.load_handle("leo3.jld2"; ctx = ctx, cache = nothing)
+            @test leo3 isa _MEM.LeontiefModel
+            @test maximum(abs.(leo3.L .- L_exact)) < 1e-10
 
-            # io.ghosh + closed-form (I - B)^(-1) analytical oracle via wire JSON table
-            _, env_gh = _dmi_exec_ok("io.ghosh", Dict{String,Any}("handle" => "io3.jld2"), ctx)
+            # io.ghosh + closed-form (I - B)^(-1) analytical oracle via wire JSON table + JLD2 save/load + plot
+            _, env_gh = _dmi_exec_ok("io.ghosh", Dict{String,Any}("handle" => "io3.jld2"), ctx; save = "gh3.jld2")
+            gh3 = Friedman.load_handle("gh3.jld2"; ctx = ctx, cache = nothing)
+            @test gh3 isa _MEM.GhoshModel
             B_exact = Diagonal(1.0 ./ x3) * Z3
             G_exact = inv(Matrix{Float64}(I, 3, 3) - B_exact)
             B_cli = _dmi_pair_table_to_matrix(env_gh["tables"][1], sectors3, "B")
             G_cli = _dmi_pair_table_to_matrix(env_gh["tables"][1], sectors3, "G")
             @test maximum(abs.(B_cli .- B_exact)) < 1e-12
             @test maximum(abs.(G_cli .- G_exact)) < 1e-10
+            @test maximum(abs.(gh3.G .- G_exact)) < 1e-10
+            _dmi_exec_ok("plot", Dict{String,Any}("handle" => "gh3.jld2", "out" => "gh3.svg"), ctx)
+            @test isfile(joinpath(dir, "gh3.svg")) && filesize(joinpath(dir, "gh3.svg")) > 100
 
             # io.multipliers (output multipliers equal column sums of Leontief inverse)
             _dmi_exec_ok(

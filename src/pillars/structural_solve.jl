@@ -258,20 +258,7 @@ function _handle_structural_solve(params::Dict{Symbol,Any}, ctx::ExecutionContex
         params[:horizon] !== nothing && push!(kws, :horizon => params[:horizon])
         MEM.solve(obj; _ss_append_opts!(kws, opts)...)
     else
-        slv_opts, extra = copy(opts), Dict{String,Any}()
-        slv_raw == "perturbation" && !haskey(slv_opts, "order") && (slv_opts["order"] = params[:order])
-        if slv_raw in ("rational_inattention", "ri")
-            sc_val !== nothing && !haskey(slv_opts, "strategic_complementarity") && (slv_opts["strategic_complementarity"] = sc_val)
-            params[:horizon] !== nothing && !haskey(slv_opts, "horizon") && (slv_opts["horizon"] = params[:horizon])
-        elseif slv_raw == "ssj"
-            params[:horizon] !== nothing && !haskey(slv_opts, "T_horizon") && (slv_opts["T_horizon"] = params[:horizon])
-            for k in ("observables", "exogenous", "params", "rho", "sigma"); haskey(slv_opts, k) && (extra[k] = pop!(slv_opts, k)); end
-        elseif _ss_is_sovereign_econ(obj) && slv_raw == "howard_vfi"
-            for k in ("mode", "damping", "init_horizon", "threaded"); haskey(slv_opts, k) && (extra[k] = pop!(slv_opts, k)); end
-        end
-        kws = ss_obj === nothing ? Pair{Symbol,Any}[] : Pair{Symbol,Any}[:ss => ss_obj]
-        !isempty(extra) && _ss_append_opts!(kws, extra)
-        MEM.solve(obj, build_solver(slv_raw, slv_opts); kws...)
+        _ss_solve_with_builder(obj, slv_raw, opts, sc_val, ss_obj, params)
     end
 end
 
@@ -338,7 +325,13 @@ function _handle_structural_simulate(params::Dict{Symbol,Any}, ctx::ExecutionCon
     elseif obj isa MEM.SovereignDefaultSolution
         return wrap_sim(_ss_sov_sim_table(MEM.simulate(obj; T_sim = n_per, burnin = burn, n_paths = n_paths, rng = ctx.rng)))
     elseif obj isa MEM.PerturbationSolution || obj isa MEM.DSGESolution || obj isa MEM.ProjectionSolution || obj isa MEM.HADSGESolution || obj isa MEM.SSJEconomySolution || obj isa MEM.Economy
-        raw = obj isa MEM.PerturbationSolution ? MEM.simulate(obj, n_per + burn; rng = ctx.rng, antithetic = params[:antithetic]) : MEM.simulate(obj, n_per + burn; rng = ctx.rng)
+        raw = if obj isa MEM.PerturbationSolution
+            MEM.simulate(obj, n_per + burn; rng = ctx.rng, antithetic = params[:antithetic])
+        elseif obj isa MEM.DSGESolution
+            MEM.simulate(obj, n_per + burn; rng = ctx.rng, allow_indeterminate = get(params, :allow_indeterminate, false))
+        else
+            MEM.simulate(obj, n_per + burn; rng = ctx.rng)
+        end
         mat = burn > 0 ? Matrix{Float64}(raw[(burn + 1):end, :]) : Matrix{Float64}(raw)
         return wrap_sim(MEM.TimeSeriesData(mat; varnames = _ss_solution_varnames(obj, size(mat, 2))))
     end
@@ -389,7 +382,7 @@ function _handle_structural_abcd(params::Dict{Symbol,Any}, ctx::ExecutionContext
 end
 
 function _handle_structural_determinacy(params::Dict{Symbol,Any}, ctx::ExecutionContext)
-    obj = load_handle(params[:handle]; ctx = ctx); sol = obj isa MEM.Economy ? MEM.solve(obj) : obj
+    obj = load_handle(params[:handle]; ctx = ctx); sol = obj isa MEM.Economy ? MEM.solve(obj; silent = true) : obj
     hasmethod(MEM.is_determined, Tuple{typeof(sol)}) || _ss_err("spec/unsupported-model", "Determinacy check unsupported for '$(nameof(typeof(sol)))'.", "handle"; exit_code = 4)
     det = Bool(MEM.is_determined(sol))
     lsol = hasproperty(sol, :linear_solution) ? getproperty(sol, :linear_solution) : sol
@@ -450,7 +443,7 @@ function _handle_structural_information(params::Dict{Symbol,Any}, ctx::Execution
         _ss_err("spec/wrong-handle-type", "Action 'capacity' does not support $(nameof(typeof(obj))).", "handle"; exit_code = 4)
     elseif act === Symbol("cg-slope") || act === Symbol("implied-cg-slope")
         params[:handle] === nothing && _ss_err("usage/missing-required", "Action '$(act)' requires --handle.", "handle")
-        obj = load_handle(params[:handle]; ctx = ctx); sol = obj isa MEM.Economy ? MEM.solve(obj) : obj; blk_raw = params[:block]
+        obj = load_handle(params[:handle]; ctx = ctx); sol = obj isa MEM.Economy ? MEM.solve(obj; silent = true) : obj; blk_raw = params[:block]
         slope = if sol isa MEM.GERISolution
             MEM.implied_cg_slope(sol; channel = params[:channel], block = (blk_raw === nothing || isempty(strip(blk_raw))) ? nothing : Symbol(strip(blk_raw)), horizon = params[:horizon])
         elseif sol isa MEM.DispersedInfoSolution; MEM.implied_cg_slope(sol; channel = params[:channel])
@@ -635,7 +628,7 @@ function register_structural_solve_ops!()::Nothing
             _ss_p(:solver, :string; default = "auto", desc = _ss_build_solver_desc()),
             _ss_p(:order, :int; default = 1, desc = "Perturbation order (1, 2, or 3).", uk = :order),
             _ss_p(:pruning, :bool; default = true, desc = "Always true: higher-order perturbation uses pruned state-space evaluation (--no-pruning is unsupported)."),
-            _ss_p(:solver_opts, :json; desc = "Optional JSON object of solver or sovereign-default options (damping, howard_steps, init_horizon, mode, threaded).", bag = true),
+            _ss_p(:solver_opts, :json; desc = "Optional JSON object of solver, determinacy (allow_indeterminate, check_determinacy, strict, silent for 1st-order perturbation), Reiter (capital_timing), or sovereign-default options.", bag = true),
             _ss_p(:steady_state, :handle; desc = "Optional precomputed steady-state handle.", uk = :ss),
             _ss_p(:strategic_complementarity, :json; desc = "Optional RI strategic complementarity weight (scalar float or float array for multi-block RI).", uk = :strategic_complementarity),
             _ss_p(:horizon, :int; desc = "Optional horizon for RI or SSJ solvers.", uk = :horizon),
@@ -668,13 +661,14 @@ function register_structural_solve_ops!()::Nothing
             _ss_p(:antithetic, :bool; default = false, desc = "Use antithetic shock variates (PerturbationSolution only).", uk = :antithetic),
             _ss_p(:levels, :bool; default = false, desc = "Return levels instead of SS deviations (Sticky/Dispersed/GE-RI solutions only).", uk = :levels),
             _ss_p(:n_paths, :int; default = 1, desc = "Number of paths (SovereignDefaultSolution) or agents N_agents (HASteadyState/MultiBlockSteadyState panel simulation).", uk = :n_paths),
+            _ss_p(:allow_indeterminate, :bool; default = false, desc = "Allow simulating a non-determinate DSGESolution (eu != [1, 1]).", uk = :allow_indeterminate),
             _ss_p(:block, :string; desc = "Optional agent block name (Symbol) for MultiBlockSteadyState panel simulation (simulate_panel)."),
-        ], :simulate, [:burn, :antithetic, :levels, :n_paths, :rng], ["structural", "simulate", "stochastic"]; plot = true)
+        ], :simulate, [:burn, :antithetic, :levels, :n_paths, :allow_indeterminate, :rng], ["structural", "simulate", "stochastic"]; plot = true)
 
     _ss_reg!("structural.abcd", _handle_structural_abcd,
         "Extract ABCD state-space representation and test invertibility, shock recoverability, or forecast sufficiency.",
         ParamSpec[
-            _ss_p(:handle, :handle; required = true, desc = "Solved structural model (including Sticky/Dispersed/GE-RI), ABCDSystem, StateSpaceModel, Economy, or EstimationProblem handle."),
+            _ss_p(:handle, :handle; required = true, desc = "Solved structural model (including SSJEconomySolution and Sticky/Dispersed/GE-RI), ABCDSystem, StateSpaceModel, Economy, or EstimationProblem handle."),
             _ss_p(:action, :symbol; default = :abcd, choices = _SS_ABCD_ACTIONS, desc = "ABCD diagnostic action."),
             _ss_p(:observables, :array_string; desc = "Observed variable names.", uk = :observables),
             _ss_p(:reduction, :symbol; desc = "Optional state-space reduction method.", uk = :reduction),

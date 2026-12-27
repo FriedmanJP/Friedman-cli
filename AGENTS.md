@@ -1,6 +1,6 @@
 # AGENTS.md — Friedman-cli (`frdc`)
 
-Dual agent contract: **Part 1** operates `frdc` v2.1.0 (`MacroEconometricModels.jl` `=2.2.0`); **Part 2** develops this repo.
+Dual agent contract: **Part 1** operates `frdc` v2.1.1 (`MacroEconometricModels.jl` `=2.2.2`); **Part 2** develops this repo.
 
 ## Part 1 — Operating `frdc` as an Agent
 
@@ -8,9 +8,9 @@ Dual agent contract: **Part 1** operates `frdc` v2.1.0 (`MacroEconometricModels.
 - **Form**: `frdc [leading global flags] <op (1..3 tokens|dot-ID)> [--kebab val|--flag=val|--params '{...}'|@file|-] [trailing globals]`.
 - **Long-only**: Short flags (`-f`) fail (`usage/short-flag-unsupported`, exit `2`); negative numbers (`-1`, `-.5`) are valid; bools support `--no-<flag>`.
 - **Shadowing & Aliases**: Trailing op flags shadow globals (`--vars`, `--horizons`, `--view`, `--seed`, `--shocks`, `--agent-id`, `--max-rows`, `--format`, `--conditions`, `--params`, `--save`, `--budget-wall-ms`, `--budget-ram-mb`). Put colliding globals **before** op or use 7 aliases anywhere (`--out-format`, `--slice-{horizons,shocks,vars,view,max-rows}`, `--caller-agent-id`).
-- **Contracts**: Same key in `--params` + CLI fails (`usage/conflicting-options` + RFC 6902 patch); regressions require `--depvar`; frequentist reg/VAR/LP coef tables default to `95%` (`--conf-level` overrides), macro/spectral/Bayesian `68%`, did/rdd/micro `90%`; VAR/LP IRF reports use 0-based `h=0..H-1`; numeric bounds throw `usage/out-of-range`.
+- **Contracts**: Same key in `--params` + CLI fails (`usage/conflicting-options` + RFC 6902 patch); regressions require `--depvar`; frequentist reg/VAR/LP coef tables default to `95%` (`--conf-level` overrides), macro/spectral/Bayesian `68%`, did/rdd/micro `90%`; IRF is `0..H-1` (VAR/truth) vs `0..H` (LP); bounds throw `usage/out-of-range`.
 - **6 positionals only**: `run <spec>`, `schema [<pillar>|<op>]`, `job.{status,result,cancel} <id>`, `job.wait <id>...`.
-- **Discovery (`< 10 ms` CLI / `< 1 ms` MCP & `--version`)**: `frdc schema` -> `--search "<kw>"` (SQLite+FTS5) -> `--op <id>` (`structural.preset --list`, `plot --describe`); offline `skill install|print`; MCP `frdc://docs/*` & `frdc://schema/{op_id}`. Never dump all 461 schemas.
+- **Discovery (`< 10 ms` CLI / `< 1 ms` MCP & `--version`)**: `frdc schema` -> `--search "<kw>"` (`--okf` / `--concept`, FTS5) -> `--op <id>` (`structural.preset --list`, `plot --describe`); `skill install|print`; MCP `frdc://docs/*`, `frdc://schema/{op_id}`, `frdc://okf/{id}`. Never dump 461 schemas.
 
 ### JLD2 v2 Handles & Confinement
 - `m.jld2` (single handle; rejects `#key`), `ws.jld2#key` (bundle; requires `#key`, list via `handle.keys`), `$step_id` / `$step_id.field` (DAG arena).
@@ -23,7 +23,7 @@ Dual agent contract: **Part 1** operates `frdc` v2.1.0 (`MacroEconometricModels.
 | 1 | Op flag shadows global (13 flags: `--vars`, `--horizons`, `--view`, `--seed`, `--format`, etc.) | Put global **before** op or use `--out-format`, `--slice-*`, `--caller-agent-id` |
 | 2 | JSON int array for `array_string` (`policy_shocks: [1]`) | Pass strings `["1"]` in JSON or `--policy-shocks 1` on CLI |
 | 3 | Missing `:` on `:example` or adding `:` on `data.example` | `--data :denmark` on compute ops; `data.example --dataset denmark` |
-| 4 | Mixing single `.jld2` & `#key`, or saving non-serializable types | Separate single & bundle files; never `--save` `LeontiefModel`/`GhoshModel`/`CompiledEconomy` |
+| 4 | Mixing single `.jld2` & `#key`, or saving non-serializable types | Separate single & bundle files; never `--save` `CompiledEconomy`/`PlotOutput` |
 | 5 | `--select` fails on multi-table envelopes | Pair `--view <name> --select <cols>` |
 | 6 | Structural param spelling, `E_expect`, or `Presets.*` SAM blocks | Presets use ASCII kwargs; `E_expect` is JSON-only (`𝔼[...]` in `.jl`); 8 SAM blocks are bare in DSL |
 | 7 | Estimator option traps | `HMC`/`NUTS`=`burnin`, `SMC`=`n_smc`, `SMC2`=`n_smc`+`n_particles`, `DSGEVAR`=`n_particles`, `tpf`=`--measurement-error` |
@@ -39,7 +39,7 @@ Pointers: [docs/src/quickref.md](docs/src/quickref.md) | [skills/friedman-cli/SK
 ## Part 2 — Developing `Friedman-cli`
 
 ### Constitutional Laws (C1–C6) — See [docs/clirule.md](docs/clirule.md)
-- **C1**: Pin `MacroEconometricModels = "=2.2.0"` (`const MEM`); 100% live `upstream_fn`/`kwarg_decl` parity; all 8 `MacroModelError` subtypes mapped in `map_exception`.
+- **C1**: Pin `MacroEconometricModels = "=2.2.2"` (`const MEM`); 100% live `upstream_fn`/`kwarg_decl` parity; all 8 `MacroModelError` subtypes mapped in `map_exception`.
 - **C2**: 1–3 kebab dot-IDs, long-only `--kebab-case`, Draft 2020-12 schemas (`additionalProperties = false`), handlers `(params::Dict{Symbol,Any}, ctx::ExecutionContext)`.
 - **C3**: Request state in `ExecutionContext` (`Base.ScopedValues`); zero `redirect_std*`, `Random.seed!`, runtime `ENV` writes, `threadid()`, `@eval`/`Core.eval`, bare `error`/`@assert`, or unlocked globals (`invokelatest` only in `src/engine/distributed_burst.jl`). Caps: **`<= 800 LOC`** (`src/`/`test/`), **`<= 750 LOC`** (`docs/`).
 - **C4**: Direct `MEM.report()`, columnar `Tables.jl` (`"NaN"`/`"Inf"`/`"-Inf"` vs `null`), headless `plot_result`/`save_plot` only.

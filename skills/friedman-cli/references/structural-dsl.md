@@ -1,4 +1,4 @@
-# Structural Macro, Mode A JSON & Mode B Zero-`eval` DSL (`frdc` v2.1.0)
+# Structural Macro, Mode A JSON & Mode B Zero-`eval` DSL (`frdc` v2.1.1)
 
 Reference for the `structural` pillar (`38` operations, `48` presets/blocks = `33` canonical models across `9` families + `7` shared `Presets` blocks + `8` modular SAM blocks).
 
@@ -7,7 +7,7 @@ Reference for the `structural` pillar (`38` operations, `48` presets/blocks = `3
 | Dimension | Mode A — Declarative JSON | Mode B — Zero-`eval` `.jl` AST Sandbox |
 |:---|:---|:---|
 | Entrypoint | `structural.build --spec '{...}'` / `--spec-file m.json` | `structural.build --code '...'` / `--dsl m.jl` |
-| Expectations | `E_expect(...)` **or** Unicode `𝔼[...]` (`E_expect` rewrite is **JSON-only**) | Unicode `𝔼[...]` **only** (`E_expect` fails with `usage/dsl-sandbox-denied`) |
+| Expectations | `E_expect(...)` **or** Unicode `𝔼[...]` (`E_expect` rewrite is **JSON-only**) | Unicode `𝔼[...]` **only** (`E_expect` in `@equations` fails `spec/invalid`; bare hits `usage/dsl-sandbox-denied`) |
 | Presets & Blocks | `"kind": "preset"` or `"economy"` / `"blocks"` JSON specs (`ge_unknowns`, `ge_targets`, `ge_shocks` supported) | `Presets.<name>(...)` for 40 `MEM.Presets` exports; **bare** top-level calls for 8 SAM blocks |
 | Info structures | `full`, `shannon`, `sticky`, `cognitive`, `noisy` (`build_info_structure`) | `FullInformation`, `Shannon`, `StickyInformation`, `CognitiveDiscounting`, `NoisyChannel(...; signal=...)` |
 | Priors, Obs & Moments | `build_observation_from_json`, `build_priors_from_json` (marginals + `MvNormal` `JointPrior`); `--priors`/`--observe`/`--moments`/`--moments-vcov` accept handle paths, JSON strings, or inline JSON objects (`:handle_or_json`) | `@observe`, `@priors`, `NormalMS`/`BetaMS`/`GammaMS`/`InvGamma1MS`/`InvGamma2MS`/`UniformMS`, `JointPrior` |
@@ -49,7 +49,7 @@ Executes via a 3-stage capability-bound AST interpreter with zero `Core.eval` an
   - `dsge-var`: uses **`n_particles`** (never `n_smc`).
   - `irf-matching` / `smm` / `analytical-gmm`: valid `weighting` values are `identity`, `diagonal`, `two_step`, `optimal`, `efficient`; pass empirical target moments and optional covariance via `--moments` and `--moments-vcov` (IRF/Array `.jld2` handle, CSV/TSV matrix, or 1D/2D/3D JSON array; preserved across `--resume-from`).
 - **4 nonlinear DSGE filters (`structural.likelihood --method` / `structural.estimate --filter`)**: `inversion`, `qkf`, `ckf`, `tpf` (**`tpf` requires `--measurement-error`**); `structural.smoother` is the linear Durbin–Koopman RTS Kalman smoother.
-- **OccBin & perturbation pruning**: `structural.occbin` defaults to `--no-anticipated` (`anticipated = false`, GI-2015 sequential unanticipated multi-shock path; pass `--anticipated` for perfect foresight), supports `--curb-retrench`, and accepts parameter-symbol RHS bounds (e.g. `i[t] >= i_min`). Higher-order perturbation always uses pruned state-space evaluation (`--no-pruning` is unsupported, exit `2`).
+- **OccBin, `Reiter`, BK guard & perturbation pruning**: `reiter` accepts `capital_timing` (`auto`, `end_of_period`, `predetermined`) in `--solver-opts`. Indeterminate `DSGESolution` handles fail `irf`/`fevd`/`structural.simulate` with `model/dsge-solve` unless `--allow-indeterminate` is passed. `structural.occbin` defaults to `--no-anticipated` (`anticipated = false`, GI-2015 sequential unanticipated multi-shock path; pass `--anticipated` for perfect foresight), supports `--curb-retrench`, and accepts parameter-symbol RHS bounds (e.g. `i[t] >= i_min`). Higher-order perturbation always uses pruned state-space evaluation (`--no-pruning` is unsupported, exit `2`).
 
 ## 4. `--problem-only`, `--scout`, Checkpoints & Parallel Execution
 
@@ -63,8 +63,8 @@ Executes via a 3-stage capability-bound AST interpreter with zero `Core.eval` an
 ## 5. Policy Counterfactuals & Optimal Policy Perturbations (OPP)
 
 - **Structural news matrix**: `structural.policy.news-matrix --handle econ.jld2 --policy-shock eps_r --outcomes '{"pi":"pi","y":"y"}' --horizon 40` -> `PolicyCausalEffects`.
-- **Empirical causal effects**: `structural.policy.causal-effects --handle ws.jld2#irf --policy-shocks 1 --outcomes '{"pi":"IBO","y":"LRY"}' --instruments '["IDE"]'` (in JSON `--params`/DAG, pass `"policy_shocks": ["1"]`).
+- **Empirical causal effects**: `structural.policy.causal-effects --handle ws.jld2#irf --policy-shocks 1 --outcomes '{"pi":"IBO","y":"LRY"}' --instruments '["IDE"]' [--normalize unit]` (in JSON `--params`/DAG, pass `"policy_shocks": ["1"]`).
 - **McKay–Wolf counterfactuals**: `structural.policy.counterfactual-rule --action rule|forecast|history|moments|behavioral --causal-effects ce.jld2 --mode news|surprise [--floor ...] [--cognitive-discount m] --rule '{"type":"taylor"|"stack",...}'`.
-- **v2.2.0 policy extensions**: `structural.policy.optimal` (`--action policy|rule`), `structural.policy.modesty` (`ModestyDiagnostic`), `structural.policy.lucas-wedge` (`LucasWedgeDecomposition`), `structural.policy.spanning` (`SpanningDiagnostic`).
+- **v2.2.2 policy extensions**: `structural.policy.optimal` (`--action policy|rule`), `structural.policy.modesty` (`ModestyDiagnostic`), `structural.policy.lucas-wedge` (`LucasWedgeDecomposition`), `structural.policy.spanning` (`SpanningDiagnostic`).
 - **Barnichon–Mesters OPP**: `structural.policy.opp --action opp|constrained|sensitivity|loss --causal-effects ce.jld2 --forecast fc.jld2 --loss '{"type":"quadratic",...}'` (`--action constrained` returns plottable `ConstrainedOPPResult` directly).
 - **Model averaging & DSGE-vs-SVAR audit**: `structural.policy.model-average --action average|compare-svar`.

@@ -38,6 +38,31 @@ function _is_zero_based_irf_object(obj)::Bool
     return _has_zero_based_horizon_table(obj)
 end
 
+function _dedup_did_outcome_header(obj, text::String)::String
+    dv = strip(String(obj.depvar))
+    ov = strip(String(obj.outcome_var))
+    (isempty(dv) || dv != ov) && return text
+    has_dep = occursin(Regex("Dependent variable\\s+\\Q$(dv)\\E(?:\\s|[│|]|\$)"), text)
+    has_dep || return text
+    pat = Regex("^([\\s│|]*)(Outcome)(\\s+)(\\Q$(ov)\\E)(?=\\s|[│|]|\$)")
+    out_lines = String[]
+    for line in split(text, '\n'; keepempty = true)
+        m = match(pat, line)
+        if m === nothing
+            push!(out_lines, String(line))
+            continue
+        end
+        prefix = m.captures[1]
+        matched_span = m.captures[2] * m.captures[3] * m.captures[4]
+        rest = line[(ncodeunits(prefix) + ncodeunits(matched_span) + 1):end]
+        if isempty(replace(rest, r"[\s│|]+" => ""))
+            continue
+        end
+        push!(out_lines, prefix * (" "^textwidth(matched_span)) * rest)
+    end
+    return join(out_lines, '\n')
+end
+
 """
     normalize_upstream_report(obj, text::AbstractString, backend::Symbol=:text) -> String
 
@@ -46,9 +71,10 @@ Ensure 0-based horizon labels (`h=0`, `h = 0..H-1`) across `:text`, `:latex`, an
 such as `ImpulseResponse`, `BayesianImpulseResponse`, `StructuralLP`,
 `QuantileImpulseResponse`, `OccBinIRF`, `PolicyCausalEffects`, and
 `WoldRepresentation`). Reports that already include `h=0` or `h = 0` (emitted
-natively in `MacroEconometricModels` `v2.2.0+`, including `PolicyCausalEffects`
+natively in `MacroEconometricModels` `v2.2.2+`, including `PolicyCausalEffects`
 and `WoldRepresentation`) return verbatim; any residual 1-based `h=1` column
-headers are shifted to 0-based `h=0`.
+headers are shifted to 0-based `h=0`. Also deduplicates identical
+`Dependent variable` and `Outcome` header entries on `DIDResult` text reports.
 """
 function normalize_upstream_report(
     obj,
@@ -57,6 +83,9 @@ function normalize_upstream_report(
 )::String
     s = String(text)
     isempty(s) && return s
+    if obj isa MEM.DIDResult && backend === :text
+        return _dedup_did_outcome_header(obj, s)
+    end
     _is_zero_based_irf_object(obj) || return s
     occursin(_HORIZON_ZERO_RE, s) && return s
     occursin(_HORIZON_ONE_RE, s) || return s

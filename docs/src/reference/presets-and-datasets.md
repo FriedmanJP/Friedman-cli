@@ -1,6 +1,6 @@
 # [Presets, Datasets & Structural Catalog](@id frdc_ref_presets_datasets)
 
-Auto-generated from live `Friedman` v2.1.0 / `MacroEconometricModels.jl` v2.2.0 (`docs/generate_reference.jl`). Covers **33** structural presets (**9** families), **15** blocks, **16** solvers, **10** estimators, **23** datasets, **36** DGPs, and **8** truth oracles.
+Auto-generated from live `Friedman` v2.1.1 / `MacroEconometricModels.jl` v2.2.2 (`docs/generate_reference.jl`). Covers **33** structural presets (**9** families), **15** blocks, **16** solvers, **10** estimators, **23** datasets, **36** DGPs, and **8** truth oracles.
 
 ## Structural Model Presets (33 Models, 9 Families)
 

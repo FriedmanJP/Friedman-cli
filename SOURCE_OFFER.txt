@@ -1,4 +1,4 @@
-CORRESPONDING SOURCE OFFER — Friedman-cli (frdc) v2.1.0
+CORRESPONDING SOURCE OFFER — Friedman-cli (frdc) v2.1.1
 =======================================================
 
 License: GNU General Public License, version 3 (GPL-3.0-only)
@@ -17,7 +17,7 @@ SBOM — is publicly hosted at:
   - Friedman-cli:
       https://github.com/FriedmanJP/Friedman-cli
       https://github.com/FriedmanJP/Friedman-cli/releases
-  - MacroEconometricModels.jl v2.2.0 (GPL-3.0-only):
+  - MacroEconometricModels.jl v2.2.2 (GPL-3.0-only):
       https://github.com/FriedmanJP/MacroEconometricModels.jl
   - Julia runtime (1.13+):
       https://github.com/JuliaLang/julia

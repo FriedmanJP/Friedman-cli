@@ -5,6 +5,7 @@
 # Licensed under GPL-3.0-only. See LICENSE for details.
 
 const _OPTIONAL_WEAKDEPS = ("NonlinearSolve", "Ipopt", "PATHSolver", "XLSX", "ZipFile")
+const _DEFAULT_QUICKREF_SCHEMA_REF = "frdc://docs/quickref"
 
 """
     FrdcError <: Exception
@@ -91,11 +92,31 @@ function _extract_exc_message(ex)::String
     return sprint(showerror, ex)
 end
 
-function _schema_ref_for(op::Union{Nothing,AbstractString})::Union{Nothing,String}
-    op === nothing && return nothing
-    s = strip(String(op))
-    isempty(s) && return nothing
-    return "frdc://schema/" * s
+function _schema_ref_for(op::Union{Nothing,AbstractString})::String
+    if op !== nothing
+        s = strip(String(op))
+        if !isempty(s) && get_op(s) !== nothing
+            return "frdc://schema/" * s
+        end
+    end
+    return _DEFAULT_QUICKREF_SCHEMA_REF
+end
+
+function _strip_internal_exc_prefix(msg::AbstractString)::String
+    return replace(String(msg), r"^_validate_data:\s*" => "")
+end
+
+function _spec_error_fix_hint(msg::AbstractString, fld::Union{Nothing,String})::String
+    low_msg = lowercase(String(msg))
+    low_fld = fld === nothing ? "" : lowercase(fld)
+    if (occursin("@parameters", low_msg) || occursin("@parameters", low_fld) ||
+        occursin("@observe", low_msg) || occursin("@observe", low_fld)) &&
+       (occursin("comma", low_msg) || occursin("tuple assignment", low_msg))
+        return "Comma-separated assignments in @parameters/@observe parse as Julia tuple assignment. Use space-separated '@parameters a = 1.0 b = 2.0' or a '@parameters begin ... end' block."
+    elseif occursin("e_expect", low_msg) || occursin("e_expect", low_fld)
+        return "Use Unicode '𝔼[...]' in Mode B .jl DSL files (for example '𝔼[y[t+1]]'), or use Mode A JSON (--spec) where 'E_expect(...)' is supported."
+    end
+    return "Review model specification, lag order, sample size, and parameter bounds."
 end
 
 function _match_optional_weakdep(msg::AbstractString)::Union{Nothing,String}
@@ -142,7 +163,7 @@ function map_exception(ex; op::Union{Nothing,AbstractString} = nothing)::FrdcErr
         got_s = nmiss !== nothing ? "n_missing=$(nmiss)" : nothing
         return FrdcError(
             "data/validation",
-            _extract_exc_message(ex);
+            _strip_internal_exc_prefix(_extract_exc_message(ex));
             exit_code = 3,
             retryable = false,
             mems_exception = "DataValidationError",
@@ -165,14 +186,15 @@ function map_exception(ex; op::Union{Nothing,AbstractString} = nothing)::FrdcErr
     elseif ex isa MEM.SpecificationError
         ctx_val = hasproperty(ex, :context) ? getproperty(ex, :context) : nothing
         fld = (ctx_val !== nothing && !isempty(string(ctx_val))) ? string(ctx_val) : nothing
+        msg = _extract_exc_message(ex)
         return FrdcError(
             "spec/invalid",
-            _extract_exc_message(ex);
+            msg;
             exit_code = 4,
             retryable = true,
             mems_exception = "SpecificationError",
             field = fld,
-            fix_hint = "Review model specification, lag order, sample size, and parameter bounds.",
+            fix_hint = _spec_error_fix_hint(msg, fld),
             schema_ref = sref,
         )
     elseif ex isa MEM.ConvergenceError
@@ -245,13 +267,20 @@ function map_exception(ex; op::Union{Nothing,AbstractString} = nothing)::FrdcErr
             schema_ref = sref,
         )
     elseif ex isa MEM.DSGESolveError
+        msg = _extract_exc_message(ex)
+        low_msg = lowercase(msg)
+        hint = if occursin("allow_indeterminate", low_msg) || occursin("non-determinate", low_msg) || occursin("indeterminate", low_msg)
+            "Equilibrium is non-determinate under Blanchard-Kahn conditions. Recalibrate policy parameters (e.g., Taylor principle) to restore determinacy, or pass --allow-indeterminate (or solver_opts.allow_indeterminate=true for 1st-order solves) to evaluate the particular QZ solution."
+        else
+            "Check steady-state calibration, Blanchard-Kahn determinacy conditions, or solver settings."
+        end
         return FrdcError(
             "model/dsge-solve",
-            _extract_exc_message(ex);
+            msg;
             exit_code = 5,
             retryable = true,
             mems_exception = "DSGESolveError",
-            fix_hint = "Check steady-state calibration, Blanchard-Kahn determinacy conditions, or solver settings.",
+            fix_hint = hint,
             schema_ref = sref,
         )
     elseif ex isa MEM.StochasticSingularityError
@@ -275,7 +304,7 @@ function map_exception(ex; op::Union{Nothing,AbstractString} = nothing)::FrdcErr
             schema_ref = sref,
         )
     elseif ex isa ArgumentError
-        msg = _extract_exc_message(ex)
+        msg = _strip_internal_exc_prefix(_extract_exc_message(ex))
         dep = _match_optional_weakdep(msg)
         if dep !== nothing
             return FrdcError(
@@ -315,6 +344,18 @@ function map_exception(ex; op::Union{Nothing,AbstractString} = nothing)::FrdcErr
             exit_code = 5,
             retryable = true,
             fix_hint = "Verify parameter bounds, positive-definiteness, and valid numeric domains for the requested operation.",
+            schema_ref = sref,
+        )
+    elseif ex isa MethodError && ex.f === MEM.solve
+        sig_s = try join(string.(nameof.(typeof.(ex.args))), ", ") catch; "" end
+        sig_note = isempty(sig_s) ? "" : " ($(sig_s))"
+        return FrdcError(
+            "spec/invalid",
+            _extract_exc_message(ex);
+            exit_code = 4,
+            retryable = true,
+            field = "solver",
+            fix_hint = "Selected solver is not compatible with this model type$(sig_note). Inspect valid solvers via 'frdc schema --op structural.solve' or use --solver auto.",
             schema_ref = sref,
         )
     elseif ex isa DimensionMismatch
@@ -365,6 +406,6 @@ function error_to_dict(e::FrdcError)::Dict{String,Any}
     e.got !== nothing && (d["got"] = e.got)
     e.fix_hint !== nothing && (d["fix_hint"] = e.fix_hint)
     e.suggested_patch !== nothing && (d["suggested_patch"] = e.suggested_patch)
-    e.schema_ref !== nothing && (d["schema_ref"] = e.schema_ref)
+    d["schema_ref"] = (e.schema_ref === nothing || isempty(e.schema_ref)) ? _DEFAULT_QUICKREF_SCHEMA_REF : e.schema_ref
     return d
 end

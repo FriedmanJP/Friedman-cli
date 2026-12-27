@@ -273,14 +273,45 @@ const _TABULAR_CF_MULTI_VIEW_TYPES = Union{
     MEM.LucasWedgeDecomposition,
 }
 
-function _views_for_tabular_counterfactual(obj, conf_level::Union{Nothing,Real})::Vector{_TableView}
+const _SVAR_MULTI_VIEW_TYPES = Union{
+    MEM.AbstractNonGaussianSVAR,
+    MEM.AriasSVARResult,
+    MEM.UhligSVARResult,
+    MEM.BayesianSetIdentifiedSVAR,
+    MEM.SignIdentifiedSet,
+    MEM.RobustBayesResult,
+    MEM.MaxShareResult,
+    MEM.SVECResult,
+}
+
+const _IO_MULTI_VIEW_TYPES = Union{
+    MEM.AbstractIOResult,
+    MEM.ProductionNetwork,
+}
+
+const _STRUCT_MULTI_VIEW_TYPES = Union{
+    MEM.NegativeWeightResult,
+    MEM.BrantTestResult,
+}
+
+function _prepend_result_view(
+    obj,
+    conf_level::Union{Nothing,Real},
+    extra_views::Vector{_TableView},
+)::Vector{_TableView}
     ct = reconcile_table_confint(obj, Tables.columntable(obj), conf_level)
     views = _TableView[(name = "result", columns = _sanitize_namedtuple_columns(ct))]
-    for v in _views_for_counterfactual(obj)
-        v.name == "result" && continue
+    seen = Set{String}(["result"])
+    for v in extra_views
+        v.name in seen && continue
+        push!(seen, v.name)
         push!(views, v)
     end
     return views
+end
+
+function _views_for_tabular_counterfactual(obj, conf_level::Union{Nothing,Real})::Vector{_TableView}
+    return _prepend_result_view(obj, conf_level, _views_for_counterfactual(obj))
 end
 
 function _views_for_conditional_forecast(obj, conf_level::Union{Nothing,Real})::Vector{_TableView}
@@ -669,6 +700,12 @@ function _all_tables_for(obj; conf_level::Union{Nothing,Real} = nothing)::Vector
         return _views_for_tabular_counterfactual(obj, conf_level)
     elseif obj isa MEM.ConditionalForecast && Tables.istable(obj)
         return _views_for_conditional_forecast(obj, conf_level)
+    elseif obj isa _SVAR_MULTI_VIEW_TYPES && Tables.istable(obj)
+        return _prepend_result_view(obj, conf_level, _views_for_svar_id(obj))
+    elseif obj isa _IO_MULTI_VIEW_TYPES && Tables.istable(obj)
+        return _prepend_result_view(obj, conf_level, _views_for_io_result(obj))
+    elseif obj isa _STRUCT_MULTI_VIEW_TYPES && Tables.istable(obj)
+        return _prepend_result_view(obj, conf_level, _views_for_generic_struct(obj))
     end
 
     if Tables.istable(obj)
@@ -681,9 +718,9 @@ function _all_tables_for(obj; conf_level::Union{Nothing,Real} = nothing)::Vector
         return _views_for_economy(obj)
     elseif obj isa MEM.AbstractSteadyState
         return _views_for_steady_state(obj)
-    elseif obj isa Union{MEM.AbstractNonGaussianSVAR,MEM.AriasSVARResult,MEM.UhligSVARResult,MEM.BayesianSetIdentifiedSVAR,MEM.SignIdentifiedSet,MEM.RobustBayesResult,MEM.MaxShareResult,MEM.SVECResult}
+    elseif obj isa _SVAR_MULTI_VIEW_TYPES
         return _views_for_svar_id(obj)
-    elseif obj isa MEM.AbstractIOResult || obj isa MEM.ProductionNetwork; return _views_for_io_result(obj)
+    elseif obj isa _IO_MULTI_VIEW_TYPES; return _views_for_io_result(obj)
     elseif obj isa MEM.AbstractCounterfactual; return _views_for_counterfactual(obj)
     elseif obj isa MEM.StochasticSteadyState; return _views_for_stochastic_ss(obj)
     elseif obj isa MEM.AssetPricingMoments; return _views_for_asset_pricing_moments(obj)

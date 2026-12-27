@@ -283,9 +283,11 @@ end
             A2 = [[0.5, 0.1], [0.0, 0.4]]
             B02 = [[1.0, 0.0], [0.2, 1.0]]
             r_irf = _dmi_ok("data.truth", Dict{String,Any}("truth" => "var_irf", "spec" => Dict("A" => A2, "B0" => B02), "horizon" => 4), ctx)
-            @test r_irf.tables[1].nrows_total == 5 * 2 * 2
+            @test r_irf.tables[1].nrows_total == 4 * 2 * 2
+            @test sort!(unique(Int[Int(h) for h in r_irf.tables[1].columns[:horizon]])) == collect(0:3)
             r_fevd = _dmi_ok("data.truth", Dict{String,Any}("truth" => "var_fevd", "spec" => Dict("A" => A2, "B0" => B02), "horizon" => 4), ctx)
             fc = r_fevd.tables[1].columns
+            @test sort!(unique(Int[Int(h) for h in fc.horizon])) == collect(1:4)
             h4_v1 = [fc.share[i] for i in eachindex(fc.share) if fc.horizon[i] == 4 && fc.variable[i] == "v1"]
             @test isapprox(sum(h4_v1), 1.0; atol = 1e-8)
 

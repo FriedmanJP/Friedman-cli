@@ -156,6 +156,23 @@ function _batch_opt_strvec(
     ))
 end
 
+function _batch_opt_var_labels(job::AbstractDict, key::String, fallback)
+    v = get(job, key, nothing)
+    v === nothing && return fallback
+    if v isa AbstractDict || v isa AbstractVector || v isa AbstractString
+        return v
+    end
+    throw(FrdcError(
+        "usage/invalid-type",
+        "Invalid variable-label specification for batch.$(key).";
+        exit_code = 2,
+        retryable = true,
+        field = "batch.$(key)",
+        expected = "array of strings, CSV string, or {\"old\":\"new\"} object",
+        got = human_json_type(v),
+    ))
+end
+
 function _handle_plot(params::Dict{Symbol,Any}, ctx::ExecutionContext)
     obj = load_handle(params[:handle]; ctx = ctx)
 
@@ -218,7 +235,7 @@ function _handle_plot(params::Dict{Symbol,Any}, ctx::ExecutionContext)
                 x = bx,
                 y = by,
                 vars = _batch_opt_strvec(raw_job, "vars", params[:vars]),
-                var_labels = _batch_opt_strvec(raw_job, "var_labels", params[:var_labels]),
+                var_labels = _batch_opt_var_labels(raw_job, "var_labels", params[:var_labels]),
                 view = _batch_opt_string(raw_job, "view", params[:view]),
                 kind = _batch_opt_string(raw_job, "kind", params[:kind]),
                 group = _batch_opt_index_or_name(raw_job, "group", params[:group]),
@@ -227,6 +244,7 @@ function _handle_plot(params::Dict{Symbol,Any}, ctx::ExecutionContext)
                 max_vars = _batch_opt_int(raw_job, "max_vars", params[:max_vars]),
                 ncols = _batch_opt_int(raw_job, "ncols", params[:ncols]),
                 conf_level = _batch_opt_float(raw_job, "conf_level", params[:conf_level]),
+                alpha = _batch_opt_float(raw_job, "alpha", params[:alpha]),
                 width = _batch_opt_int(raw_job, "width", params[:width]),
                 height = _batch_opt_int(raw_job, "height", params[:height]),
                 dpi = _batch_opt_int(raw_job, "dpi", params[:dpi]),
@@ -277,6 +295,7 @@ function _handle_plot(params::Dict{Symbol,Any}, ctx::ExecutionContext)
         max_vars = params[:max_vars],
         ncols = params[:ncols],
         conf_level = params[:conf_level],
+        alpha = params[:alpha],
         width = params[:width],
         height = params[:height],
         dpi = params[:dpi],
@@ -368,10 +387,10 @@ function register_plotting_ops!()::Nothing
             ),
             ParamSpec(
                 :var_labels;
-                type = :array_string,
+                type = :json,
                 required = false,
                 default = nothing,
-                description = "Explicit variable labels (e.g. for KalmanSmootherResult).",
+                description = "Explicit variable labels (ordered array/CSV string, or JSON object rename map {\"old\":\"new\"}).",
                 upstream_kwarg = :var_labels,
             ),
             ParamSpec(
@@ -442,6 +461,16 @@ function register_plotting_ops!()::Nothing
                 upstream_kwarg = :conf_level,
             ),
             ParamSpec(
+                :alpha;
+                type = :float,
+                required = false,
+                default = nothing,
+                exclusive_min = 0.0,
+                exclusive_max = 1.0,
+                description = "Significance level alpha in (0, 1) for test critical-value lines (cannot be combined with --conf-level).",
+                upstream_kwarg = :alpha,
+            ),
+            ParamSpec(
                 :width;
                 type = :int,
                 required = false,
@@ -482,11 +511,11 @@ function register_plotting_ops!()::Nothing
                 type = :json,
                 required = false,
                 default = nothing,
-                description = "JSON array of plot specifications ({out, view, kind, group, dates, max_rows, max_vars, ncols, conf_level, var, shock, x_var, y_var, vars, var_labels, title, theme, width, height, dpi}).",
+                description = "JSON array of plot specifications ({out, view, kind, group, dates, max_rows, max_vars, ncols, conf_level, alpha, var, shock, x_var, y_var, vars, var_labels, title, theme, width, height, dpi}).",
             ),
         ],
         upstream_fn = :plot_result,
-        upstream_kwargs = [:var, :shock, :x, :y, :vars, :var_labels, :view, :kind, :group, :dates, :max_rows, :max_vars, :ncols, :conf_level, :title],
+        upstream_kwargs = [:var, :shock, :x, :y, :vars, :var_labels, :view, :kind, :group, :dates, :max_rows, :max_vars, :ncols, :conf_level, :alpha, :title],
         accepts_handle = true,
         supports_plot = true,
         tags = ["plot", "figure", "svg", "png", "pdf", "html", "headless", "plotting"],

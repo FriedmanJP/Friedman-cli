@@ -273,6 +273,38 @@ function sqlite_read_concept(
     return _take_c_json_dict(out_ptr, out_len, rc, "frdc_search_read_concept_json")
 end
 
+"""
+    sqlite_read_okf(okf_id; db_path=nothing) -> Dict{String,Any}
+
+Fetch a Tier-3 OKF v0.3 concept card (including `body_md`) via
+`frdc_search_read_okf_json` in `libfrdc_sqlite`.
+"""
+function sqlite_read_okf(
+    okf_id::AbstractString;
+    db_path::Union{Nothing,AbstractString} = nothing,
+)::Dict{String,Any}
+    resolved_db = _resolve_search_db_path(db_path)
+    isfile(resolved_db) || throw(FrdcError(
+        "env/search-db-missing",
+        "SQLite search catalog does not exist at '$(resolved_db)'.";
+        exit_code = 6,
+        fix_hint = "Run tools/build_thin_wrapper.jl or set FRDC_SEARCH_DB.",
+    ))
+    fn = _sqlite_sym(:frdc_search_read_okf_json)
+    out_ptr = Ref{Ptr{Cchar}}(C_NULL)
+    out_len = Ref{Csize_t}(0)
+    rc = ccall(
+        fn,
+        Cint,
+        (Cstring, Cstring, Ref{Ptr{Cchar}}, Ref{Csize_t}),
+        resolved_db,
+        String(okf_id),
+        out_ptr,
+        out_len,
+    )
+    return _take_c_json_dict(out_ptr, out_len, rc, "frdc_search_read_okf_json")
+end
+
 # ---------------------------------------------------------------------------
 # Build-time writer wrapper (used by tools/gen_search_db.jl and verification)
 # ---------------------------------------------------------------------------

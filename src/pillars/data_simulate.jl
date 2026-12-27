@@ -615,8 +615,8 @@ function _handle_data_truth(params::Dict{Symbol,Any}, ctx::ExecutionContext)
         B0 = _sim_to_matrix(_truth_require(sp, ("B0", "b0"), "B0"), "B0")
         spec_has_h = _truth_check_dup(params[:horizon] !== nothing, sp, ("H", "horizon"), "horizon")
         H = params[:horizon] !== nothing ? params[:horizon] : (spec_has_h ? Int(haskey(sp, "H") ? sp["H"] : sp["horizon"]) : 12)
-        H >= 0 || throw(FrdcError("usage/out-of-range", "Parameter '--horizon' must be >= 0 for var_irf (got $(H)).";
-            exit_code = 2, retryable = true, field = "horizon", expected = ">= 0", got = string(H)))
+        H >= 1 || throw(FrdcError("usage/out-of-range", "Parameter '--horizon' must be >= 1 for var_irf (got $(H)).";
+            exit_code = 2, retryable = true, field = "horizon", expected = ">= 1", got = string(H)))
         return _truth_3d_table(MEM.true_var_irf(A, B0, H), :horizon, :value, true)
     elseif t == "var_fevd"
         A = _sim_to_mat_or_mats(_truth_require(sp, ("A", "a"), "A"), "A")
@@ -625,7 +625,7 @@ function _handle_data_truth(params::Dict{Symbol,Any}, ctx::ExecutionContext)
         H = params[:horizon] !== nothing ? params[:horizon] : (spec_has_h ? Int(haskey(sp, "H") ? sp["H"] : sp["horizon"]) : 12)
         H >= 1 || throw(FrdcError("usage/out-of-range", "Parameter '--horizon' must be >= 1 for var_fevd (got $(H)).";
             exit_code = 2, retryable = true, field = "horizon", expected = ">= 1", got = string(H)))
-        return _truth_3d_table(MEM.true_var_fevd(A, B0, H - 1), :horizon, :share, false)
+        return _truth_3d_table(MEM.true_var_fevd(A, B0, H), :horizon, :share, false)
     elseif t == "var_hd"
         A = _sim_to_mat_or_mats(_truth_require(sp, ("A", "a"), "A"), "A")
         B0 = _sim_to_matrix(_truth_require(sp, ("B0", "b0"), "B0"), "B0")
@@ -732,7 +732,7 @@ function register_data_simulate_ops!()::Nothing
             ParamSpec(:truth; type = :string, default = nothing, choices = _TRUTH_CHOICES, description = "Analytical truth oracle name (required unless --list is set)."),
             ParamSpec(:list; type = :bool, default = false, description = "Enumerate all 8 supported analytical truth oracles and their inputs."),
             ParamSpec(:spec; type = :json, default = nothing, description = "JSON object supplying oracle inputs (A, B0, Sigma, eps, F, Lambda_Q, etc.)."),
-            ParamSpec(:horizon; type = :int, default = nothing, description = "Maximum horizon H for var_irf (0..H) and var_fevd (1..H); defaults to 12 when omitted in both flag and --spec."),
+            ParamSpec(:horizon; type = :int, default = nothing, description = "Horizon count H >= 1 for var_irf (0..H-1) and var_fevd (1..H); defaults to 12 when omitted in both flag and --spec."),
             ParamSpec(:phi; type = :array_float, default = nothing, description = "AR polynomial coefficients for arma_spectrum."),
             ParamSpec(:theta; type = :array_float, default = nothing, description = "MA polynomial coefficients for arma_spectrum."),
             ParamSpec(:sigma; type = :float, default = nothing, description = "Innovation standard deviation for arma_spectrum; defaults to 1.0 when omitted in both flag and --spec."),

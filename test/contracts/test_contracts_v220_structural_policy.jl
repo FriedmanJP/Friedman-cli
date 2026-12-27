@@ -233,6 +233,14 @@ end
                 "instruments" => ["y3"],
                 "horizon" => H,
             ), ctx; save = "ce_var.jld2")
+            _v22p_ok("structural.policy.causal-effects", Dict{String,Any}(
+                "handle" => "irf_v.jld2",
+                "policy_shocks" => ["3"],
+                "outcomes" => ["y1", "y2"],
+                "instruments" => ["y3"],
+                "horizon" => H,
+                "normalize" => "unit",
+            ), ctx)
 
             _v22p_ok("structural.policy.opp", Dict{String,Any}(
                 "action" => "constrained",

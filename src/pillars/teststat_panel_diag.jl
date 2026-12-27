@@ -11,7 +11,7 @@ _tp_p(name::Symbol, ptype::Symbol; req::Bool = false, def = nothing, ch = nothin
     ParamSpec(name; type = ptype, required = req, default = def, choices = ch, description = desc, upstream_kwarg = ukw)
 
 function _tp_reg!(id::String, fn_sym::Symbol, handler::Function, params::Vector{ParamSpec}, summary::String, tags::Vector{String};
-                  extra_ukw::Vector{Symbol} = Symbol[], acc::Bool = false, prod::Bool = true, plot::Bool = false)::Nothing
+                  extra_ukw::Vector{Symbol} = Symbol[], acc::Bool = false, prod::Bool = true, plot::Bool = true)::Nothing
     ukw = Symbol[]
     for p in params; p.upstream_kwarg !== nothing && !(p.upstream_kwarg in ukw) && push!(ukw, p.upstream_kwarg); end
     for kw in extra_ukw; !(kw in ukw) && push!(ukw, kw); end
@@ -585,7 +585,7 @@ function register_teststat_panel_diag_ops!()::Nothing
         ("test.shock-gaussianity", :test_shock_gaussianity, MEM.test_shock_gaussianity, "Test recovered SVAR shocks for non-Gaussianity.", ["test", "svar", "nongaussian"]),
         ("test.symmetry", :test_symmetry, MEM.test_symmetry, "Long-run and short-run asymmetry Wald tests for NARDLModel.", ["test", "nardl", "symmetry"]),
     )
-        _tp_reg!(id, sym, _tp_h1(fn), h1_p(), desc, tags; acc = true, prod = (id != "test.granger-all"))
+        _tp_reg!(id, sym, _tp_h1(fn), h1_p(), desc, tags; acc = true, prod = (id != "test.granger-all"), plot = (id != "test.granger-all"))
     end
     _tp_reg!("test.hausman", :test_hausman, _tp_h2(MEM.test_hausman), h2_p(), "Hausman specification test (FE vs RE, or PMG vs MG).", ["test", "panel", "hausman"]; acc = true)
     _tp_reg!("test.lr", :test_lr, _tp_h2(MEM.test_lr), h2_p(), "Likelihood-ratio (LR) test for nested models.", ["test", "comparison", "lr"]; acc = true)
@@ -593,7 +593,7 @@ function register_teststat_panel_diag_ops!()::Nothing
 
     # Parameterized handle diagnostics (11 ops)
     _tp_reg!("test.arellano-bond-ar", :test_arellano_bond_ar, _h_tp_ab_ar, vcat(h1_p(), [_tp_p(:order, :int; def = 2, desc = "AR order (1 or 2).", ukw = :order)]),
-        "Arellano-Bond AR(1)/AR(2) test on dynamic panel residuals.", ["test", "panel", "arellano-bond"]; acc = true)
+        "Arellano-Bond AR(1)/AR(2) test on dynamic panel or PVARModel residuals.", ["test", "panel", "arellano-bond"]; acc = true)
     _tp_reg!("test.granger", :test_granger, _h_tp_granger, vcat(h1_p(), ParamSpec[
         _tp_p(:cause, :array_string; req = true, desc = "Cause variable name(s) or 1-based index(es)."),
         _tp_p(:effect, :string; req = true, desc = "Effect variable name or 1-based index."),
@@ -603,16 +603,16 @@ function register_teststat_panel_diag_ops!()::Nothing
     _tp_reg!("test.sargan", :test_sargan, _h_tp_sargan, vcat(h1_p(), ParamSpec[
         _tp_p(:horizon, :int; def = 0, desc = "LP-IV horizon h."),
         _tp_p(:response, :int; desc = "Optional 1-based LP-IV response index.", ukw = :response),
-    ]), "Sargan-Hansen J-test for overidentifying IV restrictions.", ["test", "iv", "sargan"]; acc = true, prod = false)
+    ]), "Sargan-Hansen J-test for overidentifying IV restrictions.", ["test", "iv", "sargan"]; acc = true, prod = false, plot = false)
     _tp_reg!("test.anderson-rubin", :test_anderson_rubin, _h_tp_ar, vcat(h1_p(), ParamSpec[
         _tp_p(:beta0, :array_float; req = true, desc = "Hypothesized endogenous slope(s)."),
-        _tp_p(:cov_type, :symbol; ch = ["ols", "hc0", "hc1", "hc2", "hc3", "cluster"], desc = "Covariance override.", ukw = :cov_type),
+        _tp_p(:cov_type, :symbol; ch = ["ols", "hc0", "hc1", "hc2", "hc3", "cluster", "twoway", "driscoll_kraay"], desc = "Covariance override.", ukw = :cov_type),
         _tp_p(:clusters, :array_int; desc = "Cluster ids.", ukw = :clusters),
     ]), "Anderson-Rubin weak-instrument-robust test.", ["test", "iv", "anderson-rubin"]; acc = true)
     _tp_reg!("test.weak-instruments", :test_weak_instruments, _h_tp_weak_iv, ParamSpec[
         _tp_p(:handle, :handle; desc = "LPIVModel or IV RegModel handle."), _tp_p(:f_stats, :array_float; desc = "First-stage F vector."),
         _tp_p(:threshold, :float; def = 10.0, desc = "Weak-IV F threshold.", ukw = :threshold),
-    ], "Stock-Yogo weak-instrument F diagnostic.", ["test", "iv", "weak-instruments"]; acc = true, prod = false)
+    ], "Stock-Yogo weak-instrument F diagnostic.", ["test", "iv", "weak-instruments"]; acc = true, prod = false, plot = false)
     _tp_reg!("test.overidentification", :test_overidentification, _h_tp_overid, ParamSpec[
         _tp_p(:handle, :handle; req = true, desc = "SVAR/ICA/non-Gaussian identification handle."), _tp_p(:var_handle, :handle; desc = "Parent VARModel handle."),
         _tp_p(:restrictions, :json; desc = "Optional restriction matrix.", ukw = :restrictions), _tp_p(:n_boot, :int; def = 999, desc = "Bootstrap reps.", ukw = :n_boot),
@@ -646,10 +646,10 @@ function register_teststat_panel_diag_ops!()::Nothing
     port_p = () -> vcat(ser_p(), ParamSpec[_tp_p(:lags, :int; def = 0, desc = "Lags (0=auto).", ukw = :lags), _tp_p(:fitdf, :int; def = 0, desc = "Fitted df.", ukw = :fitdf)])
     _tp_reg!("test.ljung-box", :test_ljung_box, _tp_port(MEM.test_ljung_box), port_p(), "Ljung-Box Q serial correlation test.", ["test", "serial", "ljung-box"]; acc = true)
     _tp_reg!("test.ljung-box-squared", :test_ljung_box_squared, _h_tp_lb_sq, vcat(ser_p(), [_tp_p(:lags, :int; def = 10, desc = "Lags >= 1.", ukw = :lags)]),
-        "McLeod-Li Ljung-Box test on squared series/residuals.", ["test", "volatility", "arch"]; acc = true)
+        "McLeod-Li Ljung-Box test on squared series/residuals.", ["test", "volatility", "arch"]; acc = true, plot = false)
     _tp_reg!("test.box-pierce", :test_box_pierce, _tp_port(MEM.test_box_pierce), port_p(), "Box-Pierce portmanteau serial correlation test.", ["test", "serial", "box-pierce"]; acc = true)
     _tp_reg!("test.arch-lm", :test_arch_lm, _h_tp_arch_lm, vcat(ser_p(), [_tp_p(:lags, :int; def = 5, desc = "ARCH lag order q >= 1.")]),
-        "Engle (1982) ARCH-LM conditional heteroskedasticity test.", ["test", "volatility", "arch-lm"]; acc = true)
+        "Engle (1982) ARCH-LM conditional heteroskedasticity test.", ["test", "volatility", "arch-lm"]; acc = true, plot = false)
     _tp_reg!("test.durbin-watson", :test_durbin_watson, _h_tp_dw, ser_p(), "Durbin-Watson first-order autocorrelation test.", ["test", "serial", "durbin-watson"]; acc = true)
     _tp_reg!("test.sign-bias", :test_sign_bias, _h_tp_sign_bias, ser_p(), "Engle-Ng sign and size bias asymmetry test.", ["test", "volatility", "sign-bias"]; acc = true)
     _tp_reg!("test.bds", :test_bds, _h_tp_bds, vcat(ser_p(), ParamSpec[

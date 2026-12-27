@@ -1,6 +1,6 @@
-# Verified Agent Recipes (`frdc` v2.1.0)
+# Verified Agent Recipes (`frdc` v2.1.1)
 
-Copy-paste commands verified against live `Friedman` v2.1.0 (`MacroEconometricModels.jl` `=2.2.0`) across all 11 domain pillars and `control`.
+Copy-paste commands verified against live `Friedman` v2.1.1 (`MacroEconometricModels.jl` `=2.2.2`) across all 11 domain pillars and `control`.
 
 ## 1. Progressive Discovery (`control`)
 
@@ -50,7 +50,7 @@ frdc estimate timeseries garch --data garch_data.jld2 --save garch.jld2         
 # Fit VAR(2) on :denmark into a workspace bundle
 frdc estimate multivariate var --data :denmark --cols LRM,LRY,IBO,IDE --lags 2 --save ws.jld2#var2     # frdc-op-smoke
 
-# Leading global --horizons slices output; trailing op --horizons H computes horizons 0..H-1 (Bayesian handles also accept --n-draws posterior subsampling)
+# Leading --horizons slices output; op --horizons H gives 0..H-1 (VAR/truth) vs 0..H (LP); Bayesian supports --n-draws
 frdc --horizons 0,1,4,8,12 irf --handle ws.jld2#var2 --horizons 20 \
   --method cholesky --ci-method bootstrap --n-boot 200 --save ws.jld2#irf                              # frdc-op-smoke
 
@@ -81,7 +81,7 @@ frdc test pesaran-cips --data :pwt --col rgdpe --lags auto                      
 
 ## 8. Input-Output & Baqaee-Farhi Production Networks (`io`)
 
-Note: `LeontiefModel` and `GhoshModel` are non-serializable — omit `--save` on `io.leontief` or persist parent `IOData` / `ProductionNetwork`:
+Note: `LeontiefModel`/`GhoshModel` support JLD2 v2 `--save` in v2.2.2 (`io.ghosh` is plottable):
 
 ```bash
 frdc io leontief --handle :wiot                                                                        # frdc-op-smoke
@@ -167,7 +167,7 @@ frdc job wait <job_id> --emit-result
 ## 12. Headless Plotting (`plotting`) & Tri-Backend Reporting (`reporting`)
 
 ```bash
-# v2.2.0: data.{diagnose-missing,impute*,pool-mi}, structural.policy.{optimal,modesty,lucas-wedge,spanning}
+# v2.2.2: data.{diagnose-missing,impute*,pool-mi}, structural.policy.{optimal,modesty,lucas-wedge,spanning}, schema --okf/--concept
 frdc plot --handle ws.jld2#irf --describe                                                              # frdc-op-smoke
 frdc plot --handle ws.jld2#irf --out irf.svg --theme dark                                              # frdc-op-smoke
 frdc --format latex report --handle ws.jld2#var2                                                       # frdc-op-smoke

@@ -64,7 +64,7 @@ def _read_build_versions(repo_root: Path) -> Tuple[str, str, str]:
     if proj_path.is_file():
         with proj_path.open("rb") as fh:
             proj = tomllib.load(fh)
-    cli_ver = str(proj.get("version", "2.1.0"))
+    cli_ver = str(proj.get("version", "2.1.1"))
 
     mems_ver = ""
     mf_path = repo_root / "Manifest.toml"
@@ -80,8 +80,8 @@ def _read_build_versions(repo_root: Path) -> Tuple[str, str, str]:
                     mems_ver = str(v)
     if not mems_ver:
         compat = proj.get("compat", {})
-        raw = str(compat.get("MacroEconometricModels", "=2.2.0")) if isinstance(compat, dict) else "=2.2.0"
-        mems_ver = raw.lstrip("=~^ >") or "2.2.0"
+        raw = str(compat.get("MacroEconometricModels", "=2.2.2")) if isinstance(compat, dict) else "=2.2.2"
+        mems_ver = raw.lstrip("=~^ >") or "2.2.2"
 
     ver_file = repo_root / "VERSION"
     jl_ver = ver_file.read_text(encoding="utf-8").strip() if ver_file.is_file() else "1.13"

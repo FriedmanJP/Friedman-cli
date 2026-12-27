@@ -173,7 +173,10 @@ function _handle_run(params::Dict{Symbol,Any}, ctx::ExecutionContext)
 end
 
 function _handle_schema(params::Dict{Symbol,Any}, ctx::ExecutionContext)
-    return build_schema_response(params, ctx)
+    resp = build_schema_response(params, ctx)
+    return ctx.format == :text ?
+        HandlerResult(resp; reports = Dict{String,String}("text" => _format_schema_text(resp))) :
+        resp
 end
 
 function _handle_serve(params::Dict{Symbol,Any}, ctx::ExecutionContext)
@@ -619,6 +622,20 @@ function register_core_ops!()::Nothing
                 default = 15,
                 description = "Maximum number of search matches to return.",
             ),
+            ParamSpec(
+                :okf;
+                type = :bool,
+                required = false,
+                default = false,
+                description = "Include optional Tier-3 OKF concept matches in --search results.",
+            ),
+            ParamSpec(
+                :concept;
+                type = :string,
+                required = false,
+                default = nothing,
+                description = "Inspect a built-in concept ID or OKF card (e.g. 'timeseries/arima').",
+            ),
         ],
         tags = ["schema", "discover", "search", "introspection", "control"],
     ))
@@ -671,6 +688,7 @@ function register_core_ops!()::Nothing
             ParamSpec(:idle_seconds; type = :int, required = false, default = 1800, description = "Idle auto-shutdown timeout in seconds."),
             ParamSpec(:soft_rss_mb; type = :int, required = false, default = 1536, description = "Soft RSS threshold in MiB triggering cache eviction."),
             ParamSpec(:hard_rss_mb; type = :int, required = false, default = 2048, description = "Hard RSS threshold in MiB triggering graceful recycle."),
+            ParamSpec(:foreground; type = :bool, required = false, default = false, description = "Run the single-process Julia daemon in the foreground instead of detaching Overwatch."),
         ],
         tags = ["daemon", "start", "ipc", "server", "control"],
     ))
