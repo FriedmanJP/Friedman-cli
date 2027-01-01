@@ -27,6 +27,11 @@ function _opt_finite_float(x)::Union{Nothing,Float64}
     return isfinite(xf) ? xf : nothing
 end
 
+function _opt_conf_level(x)::Union{Nothing,Float64}
+    xf = _opt_finite_float(x)
+    return (xf !== nothing && 0.0 < xf < 1.0) ? xf : nothing
+end
+
 function _opt_nonempty_str(x)::Union{Nothing,String}
     x === nothing && return nothing
     s = String(x isa Symbol ? String(x) : string(x))
@@ -51,7 +56,7 @@ function TablePayload(
         nrows_returned,
         truncated,
         columns,
-        _opt_finite_float(conf_level),
+        _opt_conf_level(conf_level),
         _opt_nonempty_str(band_type),
         _opt_finite_float(crit_value),
     )
@@ -635,7 +640,7 @@ function write_table_json(
     print(io, tp.nrows_returned)
     write(io, ",\"truncated\":")
     write(io, tp.truncated ? "true" : "false")
-    if tp.conf_level !== nothing && isfinite(tp.conf_level)
+    if tp.conf_level !== nothing && isfinite(tp.conf_level) && 0.0 < tp.conf_level < 1.0
         write(io, ",\"conf_level\":")
         write_json_value(io, tp.conf_level; precision = nothing, nonfinite = nonfinite)
     end

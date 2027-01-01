@@ -128,6 +128,30 @@ function extract_test_metadata(obj)::Union{Nothing,Dict{String,Any}}
         return d
     end
 
+    # Special case: MEM.unit_root_summary returns (results=Dict{Symbol,AbstractUnitRootTest}, conclusion=String).
+    if obj isa NamedTuple &&
+       hasproperty(obj, :results) &&
+       hasproperty(obj, :conclusion) &&
+       obj.results isa AbstractDict &&
+       all(k -> k isa Symbol, keys(obj.results)) &&
+       (valtype(typeof(obj.results)) <: MEM.AbstractUnitRootTest ||
+        (!isempty(obj.results) && all(v -> v isa MEM.AbstractUnitRootTest, values(obj.results))))
+        tkeys = sort!(collect(keys(obj.results)); by = string)
+        per_test = Dict{String,Any}()
+        for k in tkeys
+            md = extract_test_metadata(obj.results[k])
+            md !== nothing && (per_test[String(k)] = md)
+        end
+        d = Dict{String,Any}(
+            "test" => "unit_root_summary",
+            "tests" => String[String(k) for k in tkeys],
+            "conclusion" => string(obj.conclusion),
+            "note" => "ADF and PP use MacKinnon (1996) + Cheung & Lai (1995) finite-sample adjustments; KPSS/ZA/Ng-Perron/Fourier-ADF/DFGLS map trend=:none to :constant.",
+        )
+        !isempty(per_test) && (d["per_test"] = per_test)
+        return d
+    end
+
     T = typeof(obj)
     is_ur = obj isa MEM.AbstractUnitRootTest
     is_mem = parentmodule(T) === MEM
@@ -147,11 +171,11 @@ function extract_test_metadata(obj)::Union{Nothing,Dict{String,Any}}
     elseif tname === :PPResult
         d["h0"] = "unit root (non-stationary)"
         d["h1"] = "stationary"
-        d["cv_method"] = "mackinnon1996"
-        d["pvalue_method"] = "mackinnon1996"
+        d["cv_method"] = "mackinnon1996+cheung_lai1995"
+        d["pvalue_method"] = "mackinnon1996+cheung_lai1995"
         d["tail"] = "left"
         d["kernel"] = "bartlett"
-        d["reference"] = "Phillips & Perron (1988); MacKinnon (1996)"
+        d["reference"] = "Phillips & Perron (1988); Cheung & Lai (1995); MacKinnon (1996)"
         _tm_put_spec_fields!(d, obj)
     elseif tname === :KPSSResult
         d["h0"] = "stationary"
@@ -534,6 +558,21 @@ function extract_test_metadata(obj)::Union{Nothing,Dict{String,Any}}
         _tm_put!(d, "reference", _tm_normality_ref(tn))
         _tm_put_spec_fields!(d, obj)
         !has_df && delete!(d, "df")
+    elseif tname === :NormalityTestSuite
+        d["test"] = "normality_summary"
+        d["h0"] = "residuals are multivariate normal"
+        d["h1"] = "residuals are non-normal"
+        d["tail"] = "right"
+        d["reference"] = "Jarque & Bera (1980); Mardia (1970); Doornik & Hansen (2008); Henze & Zirkler (1990)"
+        _tm_put_spec_fields!(d, obj)
+        !haskey(d, "nobs") && _tm_put!(d, "nobs", _tm_prop(obj, :T_obs))
+        !haskey(d, "n_vars") && _tm_put!(d, "n_vars", _tm_prop(obj, :k))
+        res_vec = _tm_prop(obj, :results)
+        if res_vec isa AbstractVector
+            d["tests"] = String[
+                string(_tm_prop(r, :test_name)) for r in res_vec if _tm_prop(r, :test_name) !== nothing
+            ]
+        end
     elseif tname === :RegDiagnosticResult
         d["cv_method"] = "chisq_or_f_asymptotic"
         d["pvalue_method"] = "asymptotic_upper_tail"
