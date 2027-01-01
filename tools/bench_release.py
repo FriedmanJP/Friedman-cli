@@ -1,13 +1,16 @@
 #!/usr/bin/env python3
-"""Release latency benchmark harness for Friedman-cli (frdc) v2.1.1.
+"""Release latency benchmark harness for Friedman-cli (frdc) v2.1.2.
 
 Measures four agent-critical latency budgets against a built standalone `frdc`
-binary (zero external Python dependencies):
+binary (zero external Python dependencies), plus a warm-daemon first-call
+estimator latency suite covering Tier-A precompiled paths:
 
     1. --version                        (cold C99 fast path,    budget 30 ms)
     2. schema --search huggett          (cold C99 SQLite+FTS5,   budget 35 ms)
     3. serve --mcp --mode all           (cold C99 MCP list,      budget 30 ms)
     4. data example --dataset denmark   (warm FRDIPC daemon,     budget 150 ms)
+    5. first-call estimators            (fresh warm daemon,      budget 2500 ms each)
+       ms-ar, did (callaway_santanna), local-level, iv (:mroz cleaned), test.adf
 
 Outputs a Markdown summary table to stdout (and appends to $GITHUB_STEP_SUMMARY
 when set), optionally writes a structured JSON report via --json-out, and exits
@@ -24,6 +27,7 @@ import platform
 import statistics
 import subprocess
 import sys
+import tempfile
 import time
 import uuid
 from pathlib import Path
@@ -35,7 +39,7 @@ _STDERR_LIMIT = 4000
 _MCP_BENCH_STDIN = (
     '{"jsonrpc":"2.0","id":1,"method":"initialize",'
     '"params":{"protocolVersion":"2024-11-05",'
-    '"clientInfo":{"name":"bench","version":"2.1.1"},"capabilities":{}}}\n'
+    '"clientInfo":{"name":"bench","version":"2.1.2"},"capabilities":{}}}\n'
     '{"jsonrpc":"2.0","method":"notifications/initialized"}\n'
     '{"jsonrpc":"2.0","id":2,"method":"tools/list"}\n'
 )
@@ -87,6 +91,14 @@ def _validate_data_example(stdout: str, _stderr: str) -> None:
     obj = json.loads(stdout)
     if obj.get("status") != "ok" or obj.get("op") != "data.example":
         sys.exit(f"FAIL: unexpected data example envelope: {_clip(stdout, 500)}")
+
+
+def _make_op_validator(expected_op: str) -> Callable[[str, str], None]:
+    def _validate(stdout: str, _stderr: str) -> None:
+        obj = json.loads(stdout)
+        if obj.get("status") != "ok" or obj.get("op") != expected_op:
+            sys.exit(f"FAIL: unexpected {expected_op} envelope: {_clip(stdout, 500)}")
+    return _validate
 
 
 def _run_once(
@@ -168,14 +180,142 @@ def _run_warm_daemon_case(bin_path: str, runs: int, base_env: Dict[str, str]) ->
                 pass
 
 
+def _run_first_call_estimator_suite(
+    bin_path: str,
+    base_env: Dict[str, str],
+    budget_ms: float,
+) -> List[Dict[str, object]]:
+    """Measure true first-call latency for Tier-A estimators on one fresh isolated daemon."""
+    sock = _isolated_socket_path()
+    daemon_env = dict(base_env)
+    daemon_env["FRDC_DAEMON"] = "1"
+    daemon_env["FRDC_NO_AUTOSTART"] = "0"
+    daemon_env["FRDC_SOCKET"] = sock
+    daemon_env["FRDC_DAEMON_START_TIMEOUT_MS"] = "60000"
+
+    out: List[Dict[str, object]] = []
+    with tempfile.TemporaryDirectory(prefix="frdc_bench_est_") as tmp_dir:
+        mroz_clean = os.path.join(tmp_dir, "mroz_clean.jld2")
+        try:
+            # Unmeasured daemon startup + fixture cleaning so timed calls reflect first estimator dispatch.
+            _run_once(
+                [bin_path, "--log-level", "error", "data", "example", "--dataset", "denmark"],
+                daemon_env,
+                validator=_validate_data_example,
+                timeout_s=120.0,
+            )
+            _run_once(
+                [
+                    bin_path, "--log-level", "error", "data", "dropna",
+                    "--handle", ":mroz",
+                    "--vars", "lwage,educ,exper,expersq,fatheduc,motheduc",
+                    "--save", mroz_clean,
+                ],
+                daemon_env,
+                validator=_make_op_validator("data.dropna"),
+                timeout_s=60.0,
+            )
+
+            est_specs: List[Tuple[str, List[str], str]] = [
+                (
+                    "first-call: ms-ar (:gnp_hamilton)",
+                    [
+                        bin_path, "--log-level", "error",
+                        "estimate", "timeseries", "ms-ar",
+                        "--data", ":gnp_hamilton", "--ar-order", "2",
+                        "--switching-variance", "false",
+                    ],
+                    "estimate.timeseries.ms-ar",
+                ),
+                (
+                    "first-call: did callaway_santanna (:mpdta)",
+                    [
+                        bin_path, "--log-level", "error", "--seed", "7",
+                        "estimate", "regression", "did",
+                        "--data", ":mpdta", "--outcome", "lemp",
+                        "--treatment", "first_treat", "--method", "callaway_santanna",
+                        "--horizon", "2", "--leads", "2", "--n-boot", "50",
+                    ],
+                    "estimate.regression.did",
+                ),
+                (
+                    "first-call: local-level (:nile)",
+                    [
+                        bin_path, "--log-level", "error",
+                        "estimate", "timeseries", "local-level",
+                        "--data", ":nile", "--init-mode", "diffuse",
+                    ],
+                    "estimate.timeseries.local-level",
+                ),
+                (
+                    "first-call: iv (:mroz cleaned)",
+                    [
+                        bin_path, "--log-level", "error",
+                        "estimate", "regression", "iv",
+                        "--data", mroz_clean, "--depvar", "lwage",
+                        "--exog", "exper,expersq", "--endog", "educ",
+                        "--instruments", "fatheduc,motheduc", "--cov-type", "hc1",
+                    ],
+                    "estimate.regression.iv",
+                ),
+                (
+                    "first-call: test.adf (:nile)",
+                    [
+                        bin_path, "--log-level", "error",
+                        "test", "adf",
+                        "--data", ":nile", "--lags", "1", "--trend", "constant",
+                    ],
+                    "test.adf",
+                ),
+            ]
+            for label, cmd, expected_op in est_specs:
+                dt_ms = _run_once(
+                    cmd,
+                    daemon_env,
+                    validator=_make_op_validator(expected_op),
+                    timeout_s=120.0,
+                )
+                out.append({
+                    "name": label,
+                    "best_ms": round(dt_ms, 2),
+                    "median_ms": round(dt_ms, 2),
+                    "budget_ms": budget_ms,
+                    "passed": dt_ms <= budget_ms,
+                    "runs_ms": [round(dt_ms, 2)],
+                })
+        finally:
+            stop_env = dict(base_env)
+            stop_env["FRDC_SOCKET"] = sock
+            stop_env["FRDC_NO_AUTOSTART"] = "1"
+            try:
+                subprocess.run(
+                    [bin_path, "daemon", "stop", "--socket", sock],
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    env=stop_env,
+                    timeout=15.0,
+                )
+            except Exception:
+                pass
+            if os.name != "nt":
+                try:
+                    if os.path.exists(sock):
+                        os.unlink(sock)
+                except OSError:
+                    pass
+    return out
+
+
 def main() -> int:
-    ap = argparse.ArgumentParser(description="Friedman-cli v2.1.1 release latency benchmark harness")
+    ap = argparse.ArgumentParser(description="Friedman-cli v2.1.2 release latency benchmark harness")
     ap.add_argument("--bin", default=_default_bin_path(), help="Path to built frdc binary")
     ap.add_argument("--runs", type=int, default=5, help="Timed runs per case (default: 5)")
     ap.add_argument("--budget-version-ms", type=float, default=30.0)
     ap.add_argument("--budget-schema-ms", type=float, default=35.0)
     ap.add_argument("--budget-mcp-ms", type=float, default=30.0)
     ap.add_argument("--budget-daemon-ms", type=float, default=150.0)
+    ap.add_argument("--budget-estimator-ms", type=float, default=2500.0)
+    ap.add_argument("--skip-estimators", action="store_true", help="Skip fresh-daemon first-call estimator latency suite")
     ap.add_argument("--json-out", default=None, help="Optional path to write JSON benchmark report")
     ap.add_argument("--enforce", action="store_true", help="Exit non-zero if any latency budget is breached")
     args = ap.parse_args()
@@ -247,6 +387,12 @@ def main() -> int:
         "runs_ms": [round(t, 2) for t in daemon_times],
     })
 
+    if not args.skip_estimators:
+        for est_res in _run_first_call_estimator_suite(bin_path, base_env, args.budget_estimator_ms):
+            if not est_res["passed"]:
+                breached.append(str(est_res["name"]))
+            results.append(est_res)
+
     lines = [
         "| case | best (ms) | median (ms) | budget (ms) | status | runs (ms) |",
         "|------|-----------|-------------|-------------|--------|-----------|",
@@ -264,7 +410,7 @@ def main() -> int:
     summary_path = os.environ.get("GITHUB_STEP_SUMMARY")
     if summary_path:
         with open(summary_path, "a", encoding="utf-8") as fh:
-            fh.write("## Friedman-cli v2.1.1 Latency Benchmarks\n\n" + table + "\n\n")
+            fh.write("## Friedman-cli v2.1.2 Latency Benchmarks\n\n" + table + "\n\n")
 
     if args.json_out:
         out_path = Path(args.json_out)

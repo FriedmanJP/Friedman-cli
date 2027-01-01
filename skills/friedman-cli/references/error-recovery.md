@@ -1,50 +1,48 @@
-# Error Recovery, RFC 6902 Patches & Spill Protocol (`frdc` v2.1.1)
+# Error Recovery, RFC 6902 Patches & Spill Protocol (`frdc` v2.1.2)
 
-Deterministic error handling contract for Envelope v2 (`schema/envelope-v2.json`), exit codes, MCP auto-spill, and silent `sweep` failures.
+Deterministic error handling contract for Envelope v2 (`schema/envelope-v2.json`), exit codes, `nonfinite` maps, MCP auto-spill, and silent `sweep` failures.
 
 ## 1. Exit Codes (`0..6`, `130`) & Error Namespaces
 
-There is **no exit code `7`**. Every `FrdcError` maps its namespace prefix deterministically:
+There is **no exit code `7`**. Every `FrdcError` maps its namespace deterministically via `error_policy` (1:1 Julia/C99 parity): `retryable` is `true` **strictly** for transient `env/*` faults (excl. `unsupported-platform`, `missing-binary`, `permission-denied`); `fixable_by_args` is `true` for `usage/*`, `spec/*`, `model/*`, most `data/*` (excl. `corrupt-handle`, `integrity-failed`, `io-error`), and `env/budget-exceeded`/`env/timeout`.
 
-| Exit | Namespace | Retryable? | Meaning & Canonical Examples |
+| Exit | Namespace | `retryable` / `fixable_by_args` | Meaning & Canonical Examples |
 |:---|:---|:---|:---|
 | `0` | — | — | Success (`status: "ok"`) or detached `--async` acceptance (`sweep` still requires checking row status!) |
-| `1` | `internal/*` | `false` | Unexpected internal runtime error (`internal/unexpected`) |
-| `2` | `usage/*` | Usually `true` | CLI grammar (`usage/short-flag-unsupported`, `usage/unexpected-positional`, `usage/unknown-flag`), schema/param (`usage/unknown-param`, `usage/missing-required`, `usage/invalid-choice`, `usage/invalid-type`, `usage/out-of-range`, `usage/conflicting-options`, `usage/ambiguous-view`), DAG validation, DSL sandbox (`usage/dsl-sandbox-denied`), confinement (`usage/path-denied`, including `--params @file` resolved relative to caller CWD with sanitized JSON parse errors), MCP cap (`usage/mcp-flat-cap`, `retryable=true`), or pre-flight memory guardrail (`usage/resource-limit-exceeded`) |
-| `3` | `data/*` | Usually `false` | File/IO (`data/io-error`), format (`data/unsupported-format`, `data/not-serializable`), bundle key (`data/bundle-key-required`, `data/not-a-bundle`), or upstream `DataValidationError` (`data/validation`) / `SerializationError` (`data/serialization`); note `data/already-exists` (`skill.install`) is `retryable=true` (`--force`) |
-| `4` | `spec/*` | Varies | Upstream `SpecificationError` (`spec/invalid`, `retryable=true`), `ArgumentError` (e.g. unestimated `vcov` on `RDDResult`/`EventStudyLP`/`LPDiDResult`), `DimensionMismatch` (`spec/dimension-mismatch`), or incompatible handle type (`spec/wrong-handle-type`, `retryable=false`) |
-| `5` | `model/*` | Varies | Upstream `ConvergenceError` (`model/convergence`, retryable), `IdentificationError` (`model/identification`), `SingularSystemError` / `ZeroPivotException` (`model/singular`), `DSGESolveError` (`model/dsge-solve`), `StochasticSingularityError` (`model/stochastic-singularity`, not retryable), `DomainError` (`model/domain`) |
-| `6` | `env/*` | Varies | Missing optional weak dep (`env/missing-optional-dep`; note `Ipopt`/`PATHSolver` are excluded from `GPL-3.0-only` standalone bundles), Overwatch/daemon faults (`env/overwatch-required`, `env/queue-full`, `env/agent-quota-exceeded`, `env/memory-pressure`, `env/oom-killed`, `env/budget-exceeded`, `env/broker-restarted`), `env/cancelled` (Envelope v2 cancellation), or `env/distributed-unsupported` |
-| `130` | — | `true` | C99 `SIGINT` / signal termination (Envelope v2 `env/cancelled` uses exit `6`) |
+| `1` | `internal/*` | `false` / `false` | Unexpected internal runtime error (`internal/unexpected`) |
+| `2` | `usage/*` | `false` / `true` | CLI grammar (`usage/short-flag-unsupported`, `usage/unexpected-positional`, `usage/unknown-flag`), schema/param (`usage/unknown-param`, `usage/missing-required`, `usage/invalid-choice`, `usage/invalid-type`, `usage/out-of-range`, `usage/conflicting-options`, `usage/ambiguous-view`), DAG validation, DSL sandbox (`usage/dsl-sandbox-denied`), confinement (`usage/path-denied`, incl. `--params @file` relative to caller CWD), MCP cap (`usage/mcp-flat-cap`), or pre-flight memory guardrail (`usage/resource-limit-exceeded`) |
+| `3` | `data/*` | `false` / most `true` | File/IO (`data/io-error`, `corrupt-handle`, `integrity-failed` -> `fixable=false`), format (`data/unsupported-format`, `data/not-serializable`), bundle key (`data/bundle-key-required`, `data/not-a-bundle`), `data/already-exists` (`skill.install --force`), or upstream `DataValidationError` (`data/validation`) / `SerializationError` (`data/serialization`) |
+| `4` | `spec/*` | `false` / `true` | Upstream `SpecificationError` (`spec/invalid`), `ArgumentError`, `DimensionMismatch` (`spec/dimension-mismatch`), incompatible `--ci-method` (`spec/unsupported-model`), or wrong handle type (`spec/wrong-handle-type`) |
+| `5` | `model/*` | `false` / `true` | Upstream `ConvergenceError` (`model/convergence`), `IdentificationError` (`model/identification`), `SingularSystemError` / pre-fit `cond(X) > 1e7` (`model/singular`), `DSGESolveError` (`model/dsge-solve`), `StochasticSingularityError` (`model/stochastic-singularity`), `DomainError` (`model/domain`) |
+| `6` | `env/*` | transient `true` / `budget`/`timeout` `true` | Missing optional weak dep (`env/missing-optional-dep`; `Ipopt`/`PATHSolver` excluded from `GPL-3.0-only` standalone bundles), Overwatch/daemon faults (`env/overwatch-required`, `env/queue-full`, `env/agent-quota-exceeded`, `env/memory-pressure`, `env/oom-killed`, `env/budget-exceeded`, `env/broker-restarted`), `env/cancelled`, or `env/distributed-unsupported` |
+| `130` | — | `true` / `false` | C99 `SIGINT` / signal termination (Envelope v2 `env/cancelled` uses exit `6`) |
 
 ## 2. `ErrorPayload` Schema & Self-Heal Algorithm
 
 On failure, stdout emits one JSON Envelope v2 with `"status": "error"` and `"error"`:
-`{code, exit_code, retryable, message, mems_exception?, field?, expected?, got?, fix_hint?, suggested_patch?, schema_ref?}`.
+`{code, exit_code, retryable, fixable_by_args, message, mems_exception?, field?, expected?, got?, fix_hint?, suggested_patch?, schema_ref?}`.
 
 Note: 100% of `ErrorPayload.schema_ref` values across Julia and C99 use the canonical MCP URI `"frdc://schema/<op_id>"` (dereferenceable via `resources/read`; strip the prefix for `frdc schema --op <op_id>`).
 
 ### Automated Agent Self-Heal Loop
 1. If `exit_code == 0`, verify `status == "ok"` (and for `sweep`, verify 0-based `tables[0].columns.status` below).
-2. If `error.suggested_patch` is present (JSON array of canonical `/params/...` or virtual-ID `/op` RFC 6902 `{op, path, value?}` objects with `retryable == true`):
-   - Apply `add` / `replace` / `remove` verbatim (e.g. `"estimate.regression.ols"` -> `estimate.regression.reg`, `"test.dm"` -> `test.diebold-mariano`, `"estimate.panel.fe"` -> `estimate.regression.panel-reg`).
+2. If `error.suggested_patch` is present (JSON array of canonical `/params/...` or virtual-ID `/op` RFC 6902 `{op, path, from?, value?}` objects):
+   - Apply `move` (`from` -> `path`), `add`, `replace`, or `remove` verbatim (e.g. `"estimate.regression.ols"` -> `estimate.regression.reg`, `"test.dm"` -> `test.diebold-mariano`, `"estimate.panel.fe"` -> `estimate.regression.panel-reg`, or typo rename `move`).
    - Retry once (max 2 retries per operation).
-3. If `error.suggested_patch` is absent and `error.retryable == true`:
-   - Inspect `error.field`, `error.expected`, `error.fix_hint`, and `frdc schema --op <id>`.
-   - Adjust inputs (e.g. switch handle type, add `--view`, change choice, increase `--max-iter`, or run `--scout`).
-4. If `error.retryable == false` (exit `1`, most `data/*` except `data/already-exists`, `spec/wrong-handle-type`, `model/stochastic-singularity`, `env/missing-optional-dep`):
-   - Do **not** blindly retry; fix the underlying data/file/model/environment issue first.
+3. If `error.suggested_patch` is absent and `error.fixable_by_args == true`:
+   - Inspect `error.field`, `error.expected`, `error.fix_hint`, and `frdc schema --op <id>`, adjust inputs, and retry.
+4. If `error.retryable == true` (transient `env/*`), retry after backoff/wait; if both flags are `false`, do **not** blindly retry.
 
 ## 3. Common RFC 6902 `suggested_patch` Patterns
 
-| Trigger Condition | Error Code | Emitted `suggested_patch` Pattern (`retryable = true`) |
+| Trigger Condition | Error Code | Emitted `suggested_patch` Pattern (`fixable_by_args = true`) |
 |:---|:---|:---|
-| Misspelled/unknown param | `usage/unknown-param` | Two-op `remove`+`add` on close typo match; safe `remove`-only when no close match |
+| Misspelled/unknown param | `usage/unknown-param` | `move` (`from` -> `path`) on close typo/synonym match; safe `remove`-only when no close match |
 | Missing required param | `usage/missing-required` | `add` `/params/<key>` with placeholder/default |
 | Invalid enum / preset / solver / estimator / filter | `usage/invalid-choice`, `usage/unknown-*` | `replace` `/params/<field>` with closest canonical candidate |
-| Invalid preset override kwarg | `usage/invalid-preset-override` | Two-op `remove` `/params/overrides/<bad>` + `add` `/params/overrides/<closest>` |
+| Invalid preset override kwarg | `usage/invalid-preset-override` | `move` `/params/overrides/<bad>` -> `/params/overrides/<closest>` (`remove` if target exists) |
 | Same key in `--params` and CLI flag | `usage/conflicting-options` | `remove` `/params/<key>` |
-| Estimator option trap (`n_warmup`, `SMC n_particles`, `DSGEVAR n_smc`) | `usage/invalid-estimator-option` | Two-op `remove` `/params/estimator_opts/<bad>` + `add` `/params/estimator_opts/<canon>` (`burnin`, `n_smc`, `n_particles`) |
+| Estimator option trap (`n_warmup`, `SMC n_particles`, `DSGEVAR n_smc`) | `usage/invalid-estimator-option` | `move` `/params/estimator_opts/<bad>` -> `/params/estimator_opts/<canon>` (`burnin`, `n_smc`, `n_particles`; `remove` if target exists) |
 | Pre-flight memory guardrail tripped (`bvar`, `smc`, huge grid) | `usage/resource-limit-exceeded` | `replace` `/params/n_draws` (etc.) with safe clamped ceiling (or bypass via `--unsafe-allow-heavy`) |
 | `Distributed` worker RAM ceiling exceeded | `usage/resource-limit-exceeded` | `replace` `/params/dist_workers` with safe worker count |
 | Iterative solver/estimator failed to converge | `model/convergence` | `[{"op":"add","path":"/params/solver_opts/max_iter","value":2000}]` on `structural.solve` or `/params/max_iter` if present (`2000` floor when `<= 1000`, else `2x`) |

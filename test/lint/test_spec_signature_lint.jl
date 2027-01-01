@@ -600,4 +600,24 @@ end
         end
         @test isempty(rt_errs)
     end
+
+    @testset "2.9 schema/envelope-v2.json supports move patch, fixable_by_args & TablePayload nonfinite (#451-#453)" begin
+        env_schema_path = joinpath(_repo_root(), "schema", "envelope-v2.json")
+        @test isfile(env_schema_path)
+        es = JSON3.read(read(env_schema_path, String))
+        defs = es["\$defs"]
+
+        jp = defs["JsonPatchOp"]
+        @test "move" in String[String(x) for x in jp["properties"]["op"]["enum"]]
+        @test haskey(jp["properties"], :from)
+
+        ep = defs["ErrorPayload"]
+        @test "fixable_by_args" in String[String(x) for x in ep["required"]]
+        @test String(ep["properties"]["fixable_by_args"]["type"]) == "boolean"
+
+        tp_props = defs["TablePayload"]["properties"]
+        for k in (:nonfinite, :conf_level, :band_type, :crit_value)
+            @test haskey(tp_props, k)
+        end
+    end
 end

@@ -6,16 +6,16 @@
 
 const MCP_BOOTSTRAP_INSTRUCTIONS::String = """
 Friedman-cli (frdc) over MacroEconometricModels.jl.
-DISCOVERY: frdc_discover (or frdc schema) -> search -> op schema. Read guides via frdc://docs/{quickref,footguns,recipes,skill} and schemas via frdc://schema/{op_id}.
-HANDLES: JLD2 v2: m.jld2 (no #key), ws.jld2#key (needs #key), \$step_id (DAG). 23 built-ins need ':' in --data/--handle (:denmark, :mpdta, :wiot); bare ONLY in data.example --dataset. Confine paths (incl. --params @file) to FRDC_DATA_ROOT.
+DISCOVERY: frdc_discover (frdc schema) -> search -> op schema; frdc://docs/{quickref,footguns,recipes,skill}, frdc://schema/{op_id}.
+HANDLES: JLD2 v2: m.jld2 (no #key), ws.jld2#key (needs #key), \$step_id (DAG). Built-ins need ':' in --data/--handle (:denmark, :mpdta, :wiot); bare ONLY on data.example --dataset. Confine paths to FRDC_DATA_ROOT.
 TOP FOOTGUNS:
-1. Shadowing & IRF: put colliding globals BEFORE <op> or use --out-format/--slice-*/--caller-agent-id; VAR irf --horizons H is 0..H-1. Regressions need --depvar; reg/VAR/LP CIs default 95% (did/rdd 90%, spectral/bai-perron 68%).
-2. array_string rejects JSON ints: pass ["1"], never [1].
-3. Silent sweep exit 0: check tables[0].columns.status (0-based) and warnings[].
-4. Bayesian: run structural.estimate --scout first (--economy prob.jld2; priors/observe take handles/JSON); keep --parallel auto on <32 GiB.
+1. Shadowing/IRF: colliding globals BEFORE <op> or --out-format/--slice-*/--caller-agent-id; VAR irf --horizons H is 0..H-1. Regs need --depvar; CIs: reg/VAR/LP 95%, did/rdd 90%, macro/MSModel 68%.
+2. array_string rejects ints: ["1"], never [1].
+3. Silent sweep exit 0: check tables[0].columns.status (0-based) & warnings[].
+4. Bayesian: run --scout first (--economy prob.jld2); keep --parallel auto on <32 GiB.
 5. MCP 64 KiB spill: narrow select/max_rows/slice_*, max_output_bytes=0, or handle.show spill .jld2.
-6. Never --save CompiledEconomy/PlotOutput; pair --view with --select (presets: handle.show --view parameters).
-SELF-HEAL: On retryable=true, apply /params/... RFC 6902 suggested_patch or read frdc://schema/{op_id} and retry (max 2x)."""
+6. Never --save CompiledEconomy/PlotOutput; pair --view+--select (presets: --view parameters).
+SELF-HEAL: Non-finite floats = null+nonfinite. On fixable_by_args, apply /params/... RFC 6902 suggested_patch (move/add/replace/remove) or read frdc://schema/{op_id} (max 2x). retryable = transient env/* only."""
 
 const DOC_RESOURCE_SPECS = (
     ("frdc://docs/quickref", "Agent Quick Reference", "CLI grammar, global flags, JLD2 handles, golden recipes, exit codes, and Top-16 footguns.", "docs/src/quickref.md"),
@@ -257,6 +257,7 @@ function read_doc_resource(
                 "Operation '$(spec.id)' belongs to disabled pillar '$(spec.pillar)'.";
                 exit_code = 2,
                 retryable = false,
+                fixable_by_args = true,
                 field = "uri",
                 got = u,
                 fix_hint = "Enable pillar '$(spec.pillar)' when starting the MCP session (e.g. 'frdc serve --pillars all' or include '$(spec.pillar)').",
@@ -341,7 +342,7 @@ function read_skill_file(file_arg::AbstractString; env::Union{Nothing,AbstractDi
     rel = get(_SKILL_FILE_ALIASES, lowercase(strip(replace(String(file_arg), '\\' => '/'))), nothing)
     rel === nothing && throw(FrdcError(
         "usage/invalid-choice", "Unknown skill file '$(file_arg)'.";
-        exit_code = 2, retryable = true, field = "file", expected = _SKILL_FILE_CHOICES_STR,
+        exit_code = 2, retryable = false, fixable_by_args = true, field = "file", expected = _SKILL_FILE_CHOICES_STR,
         got = String(file_arg), fix_hint = "Choose one of: $(_SKILL_FILE_CHOICES_STR) (or references/<name>.md).",
         suggested_patch = Dict{String,Any}[Dict{String,Any}("op" => "replace", "path" => "/params/file", "value" => "SKILL.md")],
         schema_ref = "frdc://schema/skill.print",
@@ -369,7 +370,7 @@ function install_skill_bundle(
 )::Dict{String,Any}
     agent in (:generic, :claude, :codex, :antigravity, :cursor) || throw(FrdcError(
         "usage/invalid-choice", "Unknown target agent ':$(agent)'.";
-        exit_code = 2, retryable = true, field = "agent",
+        exit_code = 2, retryable = false, fixable_by_args = true, field = "agent",
         expected = "generic, claude, codex, antigravity, cursor", got = string(agent),
         fix_hint = "Choose one of: generic, claude, codex, antigravity, cursor.",
         schema_ref = "frdc://schema/skill.install",
@@ -387,7 +388,7 @@ function install_skill_bundle(
     if isfile(joinpath(dest, "SKILL.md")) && !force
         throw(FrdcError(
             "data/already-exists", "Skill bundle already installed at '$(dest)'.";
-            exit_code = 3, retryable = true, field = "force", expected = "true", got = "false",
+            exit_code = 3, retryable = false, fixable_by_args = true, field = "force", expected = "true", got = "false",
             fix_hint = "Pass --force to overwrite the existing skill installation.",
             suggested_patch = Dict{String,Any}[Dict{String,Any}("op" => "add", "path" => "/params/force", "value" => true)],
             schema_ref = "frdc://schema/skill.install",

@@ -34,6 +34,7 @@ const _GEN_ENV_META = Dict{String,Tuple{String,String,String}}(
     "FRDC_ACTIVE_OBJCACHE_DIR" => ("Internal", "driver-set", "Active per-build LMDB objcache dir exported by standalone frdc_driver.c"),
     "FRDC_AGENT_ID" => ("Runtime", "\"default\"", "Caller agent ID for spill dir isolation (.frdc-spill/<agent>/) and DRR"),
     "FRDC_BLAS_THREADS" => ("Overwatch", "1", "OPENBLAS_NUM_THREADS per Overwatch worker (1..64; 1 prevents oversubscription)"),
+    "FRDC_BUILD_GIT_SHA" => ("Build", "git rev-parse HEAD", "Override git commit SHA stamped into share/frdc/build_info.json during standalone builds"),
     "FRDC_CACHE_DIR" => ("Runtime", "OS cache dir", "Override local per-user directory for standalone JULIA_OBJCACHE"),
     "FRDC_CACHE_MAX_MB" => ("Overwatch", "worker/8 (96..2048)", "Per-worker JLD2 handle cache soft ceiling in MiB (0..65536)"),
     "FRDC_CACHE_PACK" => ("Runtime", "share/frdc/cli_cache.bin", "Override path to FRDCACHE v3 metadata pack for C99 thin wrapper"),
@@ -340,12 +341,12 @@ function _gen_render_errors_and_env(root::AbstractString)::String
     end
 
     ns_order = (
-        ("internal", 1, "Unexpected runtime or internal invariant error (non-retryable)"),
-        ("usage", 2, "CLI grammar, unknown op/param, invalid choice/type, pillar/path denial, DSL sandbox, guardrails (usually retryable with `suggested_patch`)"),
-        ("data", 3, "Missing file, CSV/JSON parse failure, corrupt/missing JLD2 handle, `DataValidationError`, `SerializationError`"),
-        ("spec", 4, "Invalid model specification, wrong handle type, non-plottable object, `SpecificationError`, dimension mismatch"),
-        ("model", 5, "Numerical convergence, identification rank, singularity, DSGE solve, stochastic singularity, domain errors"),
-        ("env", 6, "Daemon/Overwatch IPC, job queue, cancellation, budget exceeded, missing optional dep, distributed unsupported"),
+        ("internal", 1, "Unexpected runtime or internal invariant error (`retryable=false`, `fixable_by_args=false`)"),
+        ("usage", 2, "CLI grammar, unknown op/param, invalid choice/type, pillar/path denial, DSL sandbox, guardrails (`retryable=false`, `fixable_by_args=true`)"),
+        ("data", 3, "Missing file, CSV/JSON parse failure, corrupt/missing JLD2 handle, `DataValidationError`, `SerializationError` (`retryable=false`; most `fixable_by_args=true`)"),
+        ("spec", 4, "Invalid model specification, wrong handle type, non-plottable object, `SpecificationError`, dimension mismatch (`retryable=false`, `fixable_by_args=true`)"),
+        ("model", 5, "Numerical convergence, identification rank, singularity, DSGE solve, stochastic singularity, domain errors (`retryable=false`, `fixable_by_args=true`)"),
+        ("env", 6, "Daemon/Overwatch IPC, job queue, cancellation, budget exceeded, missing optional dep, distributed unsupported (transient `retryable=true`)"),
     )
 
     io = IOBuffer()
@@ -372,7 +373,7 @@ function _gen_render_errors_and_env(root::AbstractString)::String
 
     println(io, "## Canonical Error Codes ($(length(codes)) Codes)")
     println(io)
-    println(io, "Every error envelope carries `error.code`, `error.exit_code`, `error.retryable`, `error.fix_hint`, and optional RFC 6902 `error.suggested_patch`.")
+    println(io, "Every error envelope carries `error.code`, `error.exit_code`, `error.retryable` (transient `env/*` only), `error.fixable_by_args`, `error.fix_hint`, and optional RFC 6902 `error.suggested_patch` (`add`/`remove`/`replace`/`move`).")
     println(io)
     for (ns, ec, _) in ns_order
         ns_codes = sort!(copy(get(by_ns, ns, String[])))

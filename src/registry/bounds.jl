@@ -356,14 +356,104 @@ _value_compatible_with_param(raw_v, p::ParamSpec)::Bool =
     first(_coerce_compatible_patch_value(p, raw_v))
 
 const _PARAM_SYNONYMS = Dict{Symbol,Tuple{Vararg{Symbol}}}(
+    :data => (:handle, :dataset),
+    :handle => (:data, :dataset),
+    :dataset => (:data, :handle),
     :depvar => (:outcome,),
     :outcome => (:depvar,),
-    :horizons => (:horizon,),
+    :var => (:vars,),
+    :vars => (:var,),
     :horizon => (:horizons,),
+    :horizons => (:horizon,),
+    :lag => (:lags,),
+    :lags => (:lag,),
+    :shock => (:shocks,),
+    :shocks => (:shock,),
+    :n_burn => (:burnin,),
+    :burnin => (:n_burn,),
+    :bw => (:bandwidth,),
+    :bandwidth => (:bw,),
     :format => (:backend, :export_format),
     :backend => (:format, :export_format),
     :handles => (:left, :handle1),
 )
+
+function _supports_data_handle_alias(spec::OpSpec)::Bool
+    (spec.pillar === :data || spec.pillar === :io) || return false
+    has_handle = false
+    for p in spec.params
+        p.name === :data && return false
+        p.name === :handle && (has_handle = true)
+    end
+    return has_handle
+end
+
+function _apply_data_handle_alias(spec::OpSpec, raw::AbstractDict)
+    _supports_data_handle_alias(spec) || return raw
+    has_data = any(k -> string(k) == "data", keys(raw))
+    has_data || return raw
+    has_handle = any(k -> string(k) == "handle", keys(raw))
+    if has_handle
+        throw(FrdcError(
+            "usage/conflicting-options",
+            "Cannot specify both '--data' and '--handle'; they refer to the same input.";
+            exit_code = 2,
+            field = "data",
+            expected = "either --data or --handle",
+            got = "--data and --handle",
+            fix_hint = "Pass either '--data' or '--handle', not both.",
+            suggested_patch = Dict{String,Any}[
+                Dict{String,Any}("op" => "remove", "path" => "/params/data"),
+            ],
+            schema_ref = schema_uri(spec),
+        ))
+    end
+    out = Dict{Any,Any}()
+    for (k, v) in pairs(raw)
+        if string(k) == "data"
+            if haskey(out, "handle")
+                throw(FrdcError(
+                    "usage/conflicting-options",
+                    "Parameter 'data' was supplied under multiple spellings in '$(spec.id)'.";
+                    exit_code = 2,
+                    field = "data",
+                    expected = "single --data or --handle",
+                    got = "duplicate data",
+                    fix_hint = "Pass either '--data' or '--handle' once.",
+                    suggested_patch = Dict{String,Any}[
+                        Dict{String,Any}("op" => "remove", "path" => "/params/data"),
+                    ],
+                    schema_ref = schema_uri(spec),
+                ))
+            end
+            out["handle"] = v
+        else
+            out[k] = v
+        end
+    end
+    return out
+end
+
+function _singular_plural_candidate(
+    norm_sym::Symbol,
+    by_key::Dict{String,ParamSpec},
+    present_canon::Set{Symbol},
+)::Union{Nothing,String}
+    s = string(norm_sym)
+    alt = (length(s) > 1 && endswith(s, "s")) ? s[1:(end - 1)] : (s * "s")
+    p_cand = get(by_key, alt, nothing)
+    (p_cand === nothing || p_cand.name in present_canon) && return nothing
+    return alt
+end
+
+@inline _move_param_patch(bad_k::String, canon_k::String)::Vector{Dict{String,Any}} =
+    Dict{String,Any}[
+        Dict{String,Any}(
+            "op" => "move",
+            "from" => "/params/$(json_pointer_escape(bad_k))",
+            "path" => "/params/$(json_pointer_escape(canon_k))",
+        ),
+    ]
 
 function _throw_unknown_param_error(
     spec::OpSpec,
@@ -386,16 +476,25 @@ function _throw_unknown_param_error(
         p_cand = get(by_key, cand_str, nothing)
         (p_cand === nothing || p_cand.name in present_canon) && continue
         hint_cand === nothing && (hint_cand = cand_str)
-        ok, coerced_v = _coerce_compatible_patch_value(p_cand, raw_v)
+        ok, _ = _coerce_compatible_patch_value(p_cand, raw_v)
         if ok
             hint_cand = cand_str
-            push!(patch, Dict{String,Any}(
-                "op" => "add",
-                "path" => "/params/$(json_pointer_escape(cand_str))",
-                "value" => _json_safe_value(coerced_v),
-            ))
+            patch = _move_param_patch(k_str, cand_str)
             syn_matched = true
             break
+        end
+    end
+
+    if !syn_matched
+        sp_cand = _singular_plural_candidate(norm_sym, by_key, present_canon)
+        if sp_cand !== nothing
+            hint_cand === nothing && (hint_cand = sp_cand)
+            ok, _ = _coerce_compatible_patch_value(by_key[sp_cand], raw_v)
+            if ok
+                hint_cand = sp_cand
+                patch = _move_param_patch(k_str, sp_cand)
+                syn_matched = true
+            end
         end
     end
 
@@ -403,16 +502,12 @@ function _throw_unknown_param_error(
         nearest_any = _nearest_candidate(norm_k, valid_names)
         if raw_v isa Bool
             # Valueless CLI flag or boolean value: keep spelling hint for any close candidate,
-            # but only emit an "add" patch when the candidate parameter is itself :bool.
+            # but only emit a "move" patch when the candidate parameter is itself :bool.
             hint_cand = nearest_any
             if nearest_any !== nothing
                 p_cand = by_key[nearest_any]
                 if p_cand.type == :bool && !(p_cand.name in present_canon)
-                    push!(patch, Dict{String,Any}(
-                        "op" => "add",
-                        "path" => "/params/$(json_pointer_escape(nearest_any))",
-                        "value" => raw_v,
-                    ))
+                    patch = _move_param_patch(k_str, nearest_any)
                 end
             end
         else
@@ -424,13 +519,9 @@ function _throw_unknown_param_error(
                 hint_cand = nearest_compat
                 p_cand = by_key[nearest_compat]
                 if !(p_cand.name in present_canon)
-                    ok, coerced_v = _coerce_compatible_patch_value(p_cand, raw_v)
+                    ok, _ = _coerce_compatible_patch_value(p_cand, raw_v)
                     if ok
-                        push!(patch, Dict{String,Any}(
-                            "op" => "add",
-                            "path" => "/params/$(json_pointer_escape(nearest_compat))",
-                            "value" => _json_safe_value(coerced_v),
-                        ))
+                        patch = _move_param_patch(k_str, nearest_compat)
                     end
                 end
             elseif nearest_any !== nothing

@@ -291,6 +291,7 @@ function _handle_irf(params::Dict{Symbol,Any}, ctx::ExecutionContext)
         :central => params[:central],
         :ci_method => params[:ci_method],
         :n_boot => params[:n_boot],
+        :dof_adjust => params[:dof_adjust],
         :n_draws => params[:n_draws],
         :conf_level => eff_conf,
         :quantiles => params[:quantiles],
@@ -304,6 +305,7 @@ function _handle_irf(params::Dict{Symbol,Any}, ctx::ExecutionContext)
     ]
     extra_keys = Set{Symbol}()
     _pe_append_extra!(cands, params[:extra], extra_keys)
+    _pe_validate_irf_options!(obj, eff_method, params, cands)
     out = _pe_invoke_dynamic(MEM.irf, args, cands, ctx; op_id = "irf", extra_keys = extra_keys)
     if params[:cumulative]
         val = out isa HandlerResult ? out.value : out
@@ -331,15 +333,8 @@ function _handle_fevd(params::Dict{Symbol,Any}, ctx::ExecutionContext)
         _pe_choose_horizon_args(fn, obj, params[:horizons], 20, "fevd")
     end
 
-    norm_val = if params[:normalize] === nothing
-        nothing
-    elseif gen
-        low = lowercase(strip(params[:normalize]))
-        low in ("true", "1", "yes") ? true : (low in ("false", "0", "no") ? false :
-            _pe_err("usage/invalid-type", "For --generalized FEVD, --normalize must be true or false.", "normalize"; got = params[:normalize]))
-    else
-        Symbol(strip(params[:normalize]))
-    end
+    _pe_validate_fevd_options!(obj, gen, params)
+    norm_val = _pe_fevd_normalize(gen, params[:normalize])
 
     cands = Pair{Symbol,Any}[
         :method => params[:method],
@@ -384,11 +379,13 @@ function _handle_hd(params::Dict{Symbol,Any}, ctx::ExecutionContext)
         quants = Float64[half_a, 0.5, 1.0 - half_a]
     end
 
+    _pe_validate_hd_options!(obj, params)
     cands = Pair{Symbol,Any}[
         :post => id_post,
         :method => params[:method],
         :central => params[:central],
         :ci_method => params[:ci_method],
+        :dof_adjust => params[:dof_adjust],
         :n_draws => params[:n_draws],
         :quantiles => quants,
         :shock_names => params[:shock_names],
@@ -415,6 +412,7 @@ function _handle_forecast_run(params::Dict{Symbol,Any}, ctx::ExecutionContext)
     else
         (obj, h)
     end
+    _pe_validate_forecast_options!(obj, params)
     tvar = _pe_resolve_target_var(params[:target_var], obj)
     cands = Pair{Symbol,Any}[
         :central => params[:central],
@@ -517,6 +515,7 @@ end
 function _handle_predict(params::Dict{Symbol,Any}, ctx::ExecutionContext)
     _pe_check_horizons(params)
     obj = load_handle(params[:handle]; ctx = ctx)
+    _pe_validate_predict_options!(obj, params)
     if params[:fitted]
         hasmethod(MEM.fitted, Tuple{typeof(obj)}) || _pe_err("spec/unsupported-model",
             "Model type '$(nameof(typeof(obj)))' has no fitted() method.", "handle";
@@ -549,6 +548,7 @@ end
 function _handle_residuals(params::Dict{Symbol,Any}, ctx::ExecutionContext)
     _pe_check_horizons(params; min_h = 0)
     obj = load_handle(params[:handle]; ctx = ctx)
+    _pe_validate_residuals_options!(obj, params)
     if params[:horizons] !== nothing && hasmethod(MEM.residuals, Tuple{typeof(obj),Int})
         return MEM.residuals(obj, params[:horizons])
     end
@@ -576,17 +576,18 @@ function register_post_estimation_ops!()::Nothing
         ParamSpec[
             h_model,
             _pe_p(:horizons, :int; desc = "Forecast horizon H >= 1 (defaults to 20 when required by model; 0..H-1 (H rows) for VAR/SVAR/BVAR/MF-VAR/FAVAR/VECM/PVAR vs 0..H (H + 1 rows) for LP)."),
-            _pe_p(:method, :symbol; desc = "Structural identification method (e.g. cholesky, long_run, sign, fastica, oirf, girf).", uk = :method),
+            _pe_p(:method, :symbol; choices = _PE_IRF_METHODS, desc = "Structural identification method (e.g. cholesky, long_run, sign, fastica, oirf, girf, analytical, simulation, dsge_qr).", uk = :method),
             _pe_p(:shock, :string; desc = "Shock index or name (used by QVAR and single-shock models).", uk = :shock),
             _pe_p(:central, :symbol; choices = ["mean", "median"], desc = "Posterior central tendency for Bayesian handles.", uk = :central),
-            _pe_p(:ci_method, :symbol; desc = "Confidence band method (none, analytical, theoretical, bootstrap).", uk = :ci_method),
+            _pe_p(:ci_method, :symbol; choices = _PE_IRF_CI_METHODS, desc = "Confidence band method (per-model: none; bootstrap; theoretical [VAR/VECM/FAVAR with --method cholesky]; analytical [LPModel only]; credible [VBQuantileFAVARPosterior only]). Simulation bands apply to forecast.run, not irf.", uk = :ci_method),
             _pe_p(:n_boot, :int; desc = "Bootstrap replications.", uk = :n_boot),
+            _pe_p(:dof_adjust, :bool; desc = "Apply Stine (1987) finite-sample DoF residual rescaling during bootstrap.", uk = :dof_adjust),
             _pe_p(:n_draws, :int; desc = "Optional cap on posterior draws processed for Bayesian handles.", uk = :n_draws),
             _pe_p(:conf_level, :float; desc = "Confidence level in (0, 1).", uk = :conf_level),
             _pe_p(:quantiles, :array_float; desc = "Posterior quantile levels for Bayesian handles.", uk = :quantiles),
             _pe_p(:shock_names, :array_string; desc = "Structural shock labels.", uk = :shock_names),
             _pe_p(:space, :symbol; choices = ["factor", "panel"], desc = "Response space for FAVAR/SDFM models.", uk = :space),
-            _pe_p(:regime, :symbol; desc = "Regime selector for state-dependent LP models.", uk = :regime),
+            _pe_p(:regime, :symbol; choices = _PE_IRF_REGIMES, desc = "Regime selector for StateLPModel (both, expansion, recession, difference).", uk = :regime),
             _pe_p(:normalize, :symbol; choices = ["unit_variance", "unit_effect"], desc = "Shock impact normalization.", uk = :normalize),
             _pe_p(:from, :symbol; choices = ["deterministic_ss", "stochastic_ss"], desc = "Starting point for higher-order perturbation IRFs (deterministic_ss or stochastic_ss).", uk = :from),
             _pe_p(:sss_method, :symbol; choices = ["pruned", "fixed_point"], desc = "Stochastic steady-state method when --from stochastic_ss (pruned or fixed_point).", uk = :sss_method),
@@ -595,7 +596,7 @@ function register_post_estimation_ops!()::Nothing
             _pe_p(:orth, :bool; desc = "Orthogonalized (true) vs generalized (false) IRF where supported."),
             _pe_p(:extra, :json; desc = "Optional model-specific keyword overrides forwarded via Base.kwarg_decl."),
         ],
-        :irf, [:method, :shock, :central, :ci_method, :n_boot, :n_draws, :conf_level, :quantiles, :shock_names, :space, :regime, :normalize, :from, :sss_method, :allow_indeterminate, :rng],
+        :irf, [:method, :shock, :central, :ci_method, :n_boot, :dof_adjust, :n_draws, :conf_level, :quantiles, :shock_names, :space, :regime, :normalize, :from, :sss_method, :allow_indeterminate, :rng],
         ["irf", "impulse-response", "post-estimation", "handle", "multivariate"])
 
     _pe_reg!("fevd", _handle_fevd,
@@ -605,9 +606,9 @@ function register_post_estimation_ops!()::Nothing
             _pe_p(:identified, :handle; desc = "Optional identified SVAR handle (SignIdentifiedSet, AriasSVARResult, UhligSVARResult)."),
             _pe_p(:horizons, :int; desc = "Forecast horizon H >= 1 (defaults to 20 when required by model; covers horizons 1..H)."),
             _pe_p(:generalized, :bool; default = false, desc = "Compute order-invariant Pesaran-Shin generalized FEVD."),
-            _pe_p(:method, :symbol; desc = "Structural identification method.", uk = :method),
+            _pe_p(:method, :symbol; choices = _PE_FEVD_METHODS, desc = "Structural identification method (or r2, lp_a, lp_b for StructuralLP).", uk = :method),
             _pe_p(:central, :symbol; choices = ["mean", "median"], desc = "Posterior central tendency for Bayesian handles.", uk = :central),
-            _pe_p(:ci_method, :symbol; desc = "Optional inference band method when supported by model."),
+            _pe_p(:ci_method, :symbol; choices = _PE_FEVD_CI_METHODS, desc = "Optional inference band method (none supported on fevd)."),
             _pe_p(:conf_level, :float; desc = "Confidence level in (0, 1).", uk = :conf_level),
             _pe_p(:n_boot, :int; desc = "Bootstrap replications.", uk = :n_boot),
             _pe_p(:n_draws, :int; desc = "Optional cap on posterior draws processed for Bayesian handles.", uk = :n_draws),
@@ -627,9 +628,10 @@ function register_post_estimation_ops!()::Nothing
             h_model,
             _pe_p(:identified, :handle; desc = "Optional identified SVAR handle (SignIdentifiedSet, AriasSVARResult, UhligSVARResult, BayesianSetIdentifiedSVAR)."),
             _pe_p(:horizons, :int; desc = "Optional decomposition window length (defaults to full sample)."),
-            _pe_p(:method, :symbol; desc = "Structural identification method.", uk = :method),
+            _pe_p(:method, :symbol; choices = _PE_HD_METHODS, desc = "Structural identification method.", uk = :method),
             _pe_p(:central, :symbol; choices = ["mean", "median"], desc = "Posterior central tendency for Bayesian handles.", uk = :central),
-            _pe_p(:ci_method, :symbol; desc = "Optional band method when supported by concrete model.", uk = :ci_method),
+            _pe_p(:ci_method, :symbol; choices = _PE_HD_CI_METHODS, desc = "Optional band method (SVARModel supports none, bootstrap).", uk = :ci_method),
+            _pe_p(:dof_adjust, :bool; desc = "Apply Stine (1987) finite-sample DoF residual rescaling during SVARModel bootstrap.", uk = :dof_adjust),
             _pe_p(:n_draws, :int; desc = "Optional cap on posterior draws processed for Bayesian handles.", uk = :n_draws),
             _pe_p(:conf_level, :float; desc = "Nominal credible interval probability converted to quantiles for Bayesian handles."),
             _pe_p(:quantiles, :array_float; desc = "Posterior quantile levels.", uk = :quantiles),
@@ -637,7 +639,7 @@ function register_post_estimation_ops!()::Nothing
             _pe_p(:space, :symbol; choices = ["factor", "panel"], desc = "Decomposition space for factor models.", uk = :space),
             _pe_p(:include_idiosyncratic, :bool; desc = "Include idiosyncratic component.", uk = :include_idiosyncratic),
         ],
-        :historical_decomposition, [:method, :central, :ci_method, :n_draws, :quantiles, :shock_names, :space, :include_idiosyncratic, :post, :rng],
+        :historical_decomposition, [:method, :central, :ci_method, :dof_adjust, :n_draws, :quantiles, :shock_names, :space, :include_idiosyncratic, :post, :rng],
         ["hd", "historical-decomposition", "post-estimation", "handle", "multivariate"])
 
     _pe_reg!("forecast.run", _handle_forecast_run,
@@ -646,12 +648,12 @@ function register_post_estimation_ops!()::Nothing
             h_model,
             _pe_p(:horizons, :int; default = 12, desc = "Forecast horizon H >= 1."),
             _pe_p(:central, :symbol; choices = ["mean", "median"], desc = "Posterior central tendency for Bayesian handles.", uk = :central),
-            _pe_p(:ci_method, :symbol; desc = "Confidence interval method.", uk = :ci_method),
+            _pe_p(:ci_method, :symbol; choices = _PE_FC_CI_METHODS, desc = "Confidence interval method (per-model: VAR/FAVAR=none|bootstrap|analytic; LP/StructuralLP=none|bootstrap|analytical; VECM=none|bootstrap|simulation; DynamicFactor=none|theoretical|bootstrap|simulation; GDFM/CointegratedGDFM/Factor=none|theoretical|bootstrap; QFM/StructuralDFM=none|bootstrap).", uk = :ci_method),
             _pe_p(:conf_level, :float; desc = "Confidence level in (0, 1).", uk = :conf_level),
             _pe_p(:n_boot, :int; desc = "Bootstrap replications.", uk = :n_boot),
             _pe_p(:n_draws, :int; desc = "Posterior forecast draws.", uk = :n_draws),
             _pe_p(:n_sim, :int; desc = "Simulation paths.", uk = :n_sim),
-            _pe_p(:method, :symbol; desc = "Model-specific forecast algorithm.", uk = :method),
+            _pe_p(:method, :symbol; choices = _PE_FC_METHODS, desc = "Forecast algorithm for GeneralizedDynamicFactorModel (ar, one_sided, spectral).", uk = :method),
             _pe_p(:space, :symbol; choices = ["factor", "panel"], desc = "Forecast space for FAVAR/QFAVAR.", uk = :space),
             _pe_p(:target_var, :string; desc = "Target variable 1-based index or column name for nowcast models.", uk = :target_var),
             _pe_p(:stationary_only, :bool; desc = "Filter non-stationary bootstrap draws.", uk = :stationary_only),
@@ -758,7 +760,7 @@ function register_post_estimation_ops!()::Nothing
             _pe_p(:newdata, :handle; desc = "Optional new predictor matrix handle for out-of-sample prediction."),
             _pe_p(:horizons, :int; desc = "Optional forecast horizon for time-series predict() methods."),
             _pe_p(:fitted, :bool; default = false, desc = "Return in-sample fitted values via fitted()."),
-            _pe_p(:kind, :symbol; desc = "Optional prediction kind for discrete/limited dependent variable models.", uk = :kind),
+            _pe_p(:kind, :symbol; choices = _PE_PREDICT_KINDS, desc = "Prediction kind for RILogitModel (auto, conditional, unconditional).", uk = :kind),
         ],
         :predict, [:kind],
         ["predict", "fitted", "post-estimation", "handle", "multivariate"]; produces = false, plot = false)
@@ -768,7 +770,7 @@ function register_post_estimation_ops!()::Nothing
         ParamSpec[
             h_model,
             _pe_p(:horizons, :int; desc = "Optional horizon index for Local Projection residual extraction."),
-            _pe_p(:kind, :symbol; desc = "Optional residual kind for ordered/multinomial models.", uk = :kind),
+            _pe_p(:kind, :symbol; choices = _PE_RESID_KINDS, desc = "Residual kind (OrderedLogit/OrderedProbit/MultinomialLogit: response, pearson, deviance; RILogitModel: response).", uk = :kind),
         ],
         :residuals, [:kind],
         ["residuals", "diagnostics", "post-estimation", "handle", "multivariate"]; produces = false, plot = false)

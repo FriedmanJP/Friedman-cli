@@ -233,17 +233,23 @@ end
 """
     _strip_unestimated_did_horizons(obj)
 
-Drop unestimated zero-padded `DIDResult` event horizons (`iszero(se) && iszero(att)`,
-excluding the omitted universal reference period) before rendering so empty cells do
-not appear as spurious zero point estimates with missing whiskers.
+Drop unestimated `DIDResult` event horizons (marked in `did.omitted`, non-finite
+`att`/`se`, or legacy zero-padded `iszero(se) && iszero(att)`, excluding the omitted
+universal reference period) before rendering so empty cells do not appear as spurious
+points with missing whiskers.
 """
 function _strip_unestimated_did_horizons(did::MEM.DIDResult{T}) where {T}
     n = length(did.event_times)
     (n == 0 || length(did.att) != n || length(did.se) != n ||
      length(did.ci_lower) != n || length(did.ci_upper) != n) && return did
+    has_omitted = hasproperty(did, :omitted) && length(did.omitted) == n
     keep = Bool[
         (did.event_times[i] == did.reference_period && did.base_period != :varying) ||
-        !(iszero(did.se[i]) && iszero(did.att[i]))
+        !(
+            (has_omitted && Bool(did.omitted[i])) ||
+            (!isfinite(did.att[i]) && !isfinite(did.se[i])) ||
+            (iszero(did.se[i]) && iszero(did.att[i]))
+        )
         for i in 1:n
     ]
     (all(keep) || !any(keep)) && return did

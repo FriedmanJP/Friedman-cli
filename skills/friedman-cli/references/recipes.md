@@ -1,6 +1,6 @@
-# Verified Agent Recipes (`frdc` v2.1.1)
+# Verified Agent Recipes (`frdc` v2.1.2)
 
-Copy-paste commands verified against live `Friedman` v2.1.1 (`MacroEconometricModels.jl` `=2.2.2`) across all 11 domain pillars and `control`.
+Copy-paste commands verified against live `Friedman` v2.1.2 (`MacroEconometricModels.jl` `=2.2.3`) across all 11 pillars and `control`.
 
 ## 1. Progressive Discovery (`control`)
 
@@ -81,7 +81,7 @@ frdc test pesaran-cips --data :pwt --col rgdpe --lags auto                      
 
 ## 8. Input-Output & Baqaee-Farhi Production Networks (`io`)
 
-Note: `LeontiefModel`/`GhoshModel` support JLD2 v2 `--save` in v2.2.2 (`io.ghosh` is plottable):
+Note: `LeontiefModel`/`GhoshModel` save to JLD2 v2 (`io.ghosh` plottable); `data.*`/`io.*` accept `--data` alias:
 
 ```bash
 frdc io leontief --handle :wiot                                                                        # frdc-op-smoke
@@ -167,7 +167,7 @@ frdc job wait <job_id> --emit-result
 ## 12. Headless Plotting (`plotting`) & Tri-Backend Reporting (`reporting`)
 
 ```bash
-# v2.2.2: data.{diagnose-missing,impute*,pool-mi}, structural.policy.{optimal,modesty,lucas-wedge,spanning}, schema --okf/--concept
+# v2.2.3: null+nonfinite JSON, --cband/--aggregate CS-DiD, MSModel 6 views, meta.test_metadata, schema --okf/--concept
 frdc plot --handle ws.jld2#irf --describe                                                              # frdc-op-smoke
 frdc plot --handle ws.jld2#irf --out irf.svg --theme dark                                              # frdc-op-smoke
 frdc --format latex report --handle ws.jld2#var2                                                       # frdc-op-smoke

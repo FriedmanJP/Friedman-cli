@@ -6,6 +6,29 @@
 
 const _DEFAULT_CLI_COEF_CONF_LEVEL = 0.95
 const _COEF_TABLE_REQUIRED_COLS = (:estimate, :std_error, :ci_lower, :ci_upper)
+const _REPORT_CONF_LEVEL_CACHE = Base.Lockable(Dict{DataType,Bool}(), ReentrantLock())
+
+function _report_supports_conf_level(::Type{T})::Bool where {T}
+    cached = lock(_REPORT_CONF_LEVEL_CACHE) do tbl
+        get(tbl, T, nothing)
+    end
+    cached !== nothing && return cached
+
+    supported = false
+    if hasmethod(MEM.report, Tuple{IO,T})
+        try
+            m = which(MEM.report, Tuple{IO,T})
+            kws = Base.kwarg_decl(m)
+            supported = (:conf_level in kws) || any(k -> endswith(string(k), "..."), kws)
+        catch
+            supported = false
+        end
+    end
+    lock(_REPORT_CONF_LEVEL_CACHE) do tbl
+        tbl[T] = supported
+    end
+    return supported
+end
 
 function _is_excluded_from_default_coef_ci(obj)::Bool
     obj === nothing && return true
@@ -64,6 +87,7 @@ and non-coefficient tables.
 """
 function default_coef_conf_level(obj)::Union{Nothing,Float64}
     _is_excluded_from_default_coef_ci(obj) && return nothing
+    _report_supports_conf_level(typeof(obj)) || return nothing
     hasmethod(MEM.confint, Tuple{typeof(obj)}) || return nothing
     cnames = _table_column_names(obj)
     cnames === nothing && return nothing
@@ -71,6 +95,21 @@ function default_coef_conf_level(obj)::Union{Nothing,Float64}
         (req in cnames) || return nothing
     end
     return _DEFAULT_CLI_COEF_CONF_LEVEL
+end
+
+function effective_coef_conf_level(obj, conf_level::Union{Nothing,Real})::Union{Nothing,Float64}
+    conf_level !== nothing && return _validate_cli_conf_level(conf_level)
+    d = default_coef_conf_level(obj)
+    d !== nothing && return d
+    if isdefined(MEM, :default_ci_level)
+        lv = try
+            Float64(MEM.default_ci_level(obj))
+        catch
+            NaN
+        end
+        (isfinite(lv) && 0.0 < lv < 1.0) && return lv
+    end
+    return nothing
 end
 
 function _validate_cli_conf_level(level::Real)::Float64
@@ -167,5 +206,8 @@ function reconcile_table_confint(
         end
     end
 
+    if conf_level !== nothing
+        @warn "Confidence level $(lv) is not supported for $(nameof(typeof(obj))); retaining native table intervals."
+    end
     return ct
 end

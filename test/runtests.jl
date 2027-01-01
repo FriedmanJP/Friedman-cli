@@ -4,7 +4,7 @@
 # This file is part of Friedman-cli.
 # Licensed under GPL-3.0-only. See LICENSE for details.
 
-# ParallelTestRunner.jl test entry point for Friedman-cli v2.1.1.
+# ParallelTestRunner.jl test entry point for Friedman-cli v2.1.2.
 #
 # Usage:
 #   julia --project=. -e 'using Pkg; Pkg.test(; test_args=["--lint"])'
@@ -54,10 +54,11 @@ const _DEFAULT_LPT_SECONDS = Dict{String,Float64}(
     "concurrency/test_engine_hardening" => 60.0,
     "concurrency/test_mcp_mux_v2" => 50.0,
     "concurrency/test_context_and_cache_stress" => 35.0,
-    # Unit (15)
+    # Unit (16)
     "unit/test_output_and_plotting" => 55.0,
     "unit/test_structural_dsl_builders_presets_contracts" => 50.0,
     "unit/test_dsl_sandbox" => 40.0,
+    "unit/test_v212_contracts" => 35.0,
     "unit/test_storage_io_core_plot_report" => 35.0,
     "unit/test_engine_cli_storage_io_edge_contracts" => 32.0,
     "unit/test_jobs_compare_and_coverage" => 30.0,

@@ -1,4 +1,4 @@
-# Overwatch Pool, Async WAL & Environment Variables (`frdc` v2.1.1)
+# Overwatch Pool, Async WAL & Environment Variables (`frdc` v2.1.2)
 
 Operational reference for the C99 Overwatch supervisor (`frdc __overwatch`), `FRDIPC v3` worker pool, `--parallel distributed` guardrails, async `job.*` WAL, SQLite+FTS5 discovery (`frdc_search.sqlite` + `libfrdc_sqlite`), and all **32 user-configurable `FRDC_*` env vars**.
 

@@ -232,7 +232,8 @@ function _handle_est_reg(params::Dict{Symbol,Any}, ctx::ExecutionContext)
     (params[:coords] !== nothing && !isempty(params[:coords])) &&
         push!(kw, :coords => Matrix{Float64}(mat[:, Int[_rc_find_col(names, c, "coords") for c in params[:coords]]]))
     tv = _rc_resolve_vec(params[:time_col], mat, names, "time_col"); tv !== nothing && push!(kw, :time => Int[_rc_strict_int(v, "time_col") for v in tv])
-    return MEM.estimate_reg(y, X; kw...)
+    X_chk = (w !== nothing && length(w) == size(X, 1) && all(x -> isfinite(x) && x >= 0.0, w)) ? (sqrt.(w) .* X) : X
+    return _rc_guarded_fit(() -> MEM.estimate_reg(y, X; kw...), X_chk, vnames, params[:collinearity]; op = "estimate.regression.reg")
 end
 
 function _handle_est_iv(params::Dict{Symbol,Any}, ctx::ExecutionContext)
@@ -251,7 +252,7 @@ function _handle_est_iv(params::Dict{Symbol,Any}, ctx::ExecutionContext)
     kw = Pair{Symbol,Any}[:endogenous => endog_pos, :method => params[:method], :fuller_a => params[:fuller_a], :cov_type => params[:cov_type], :varnames => vnames, :depvar => names[yi]]
     params[:k_class] !== nothing && push!(kw, :k => params[:k_class])
     cl = _rc_resolve_clusters(params[:clusters], params[:data], ctx, mat, names); cl !== nothing && push!(kw, :clusters => cl)
-    return MEM.estimate_iv(Vector{Float64}(mat[:, yi]), X, Z; kw...)
+    return _rc_guarded_fit(() -> MEM.estimate_iv(Vector{Float64}(mat[:, yi]), X, Z; kw...), X, vnames, :omit; op = "estimate.regression.iv")
 end
 
 function _handle_est_qreg(params::Dict{Symbol,Any}, ctx::ExecutionContext)
@@ -264,7 +265,7 @@ function _handle_est_qreg(params::Dict{Symbol,Any}, ctx::ExecutionContext)
         :n_boot => params[:n_boot], :conf_level => params[:conf_level], :rng => ctx.rng,
     ]
     params[:max_iter] !== nothing && push!(kw, :max_iter => params[:max_iter])
-    return MEM.estimate_qreg(y, X, length(tv) == 1 ? tv[1] : tv; kw...)
+    return _rc_guarded_fit(() -> MEM.estimate_qreg(y, X, length(tv) == 1 ? tv[1] : tv; kw...), X, vnames, :omit; op = "estimate.regression.qreg")
 end
 
 function _handle_est_rdd(params::Dict{Symbol,Any}, ctx::ExecutionContext)
@@ -404,7 +405,7 @@ function _handle_est_3sls(params::Dict{Symbol,Any}, ctx::ExecutionContext)
     return MEM.estimate_3sls(eqs, Z_arg; instruments = mode, eqnames = params[:eqnames] === nothing ? inferred : params[:eqnames])
 end
 
-function _make_discrete_handler(fn::Function, integer_y::Bool)
+function _make_discrete_handler(fn::Function, integer_y::Bool, op_id::String = "")
     return function (params::Dict{Symbol,Any}, ctx::ExecutionContext)
         _rc_check_conf_level(params)
         _rc_check_cluster_req(params)
@@ -416,7 +417,7 @@ function _make_discrete_handler(fn::Function, integer_y::Bool)
         params[:tol] !== nothing && push!(kw, :tol => params[:tol])
         cl = _rc_resolve_clusters(params[:clusters], params[:data], ctx, mat, names)
         cl !== nothing && push!(kw, :clusters => cl)
-        return fn(y_arg, X; kw...)
+        return _rc_guarded_fit(() -> fn(y_arg, X; kw...), X, vnames, :omit; op = op_id)
     end
 end
 
@@ -705,25 +706,25 @@ function register_regression_cross_ops!()::Nothing
         _rc_p(:conf_level, :float; def = 0.95, desc = "Confidence level in (0, 1) for reported intervals."),
     ], "Estimate simultaneous equations via Three-Stage Least Squares (3SLS).", ["regression", "3sls", "system", "iv", "estimate"])
 
-    _rc_reg!("estimate.regression.logit", :estimate_logit, _make_discrete_handler(MEM.estimate_logit, false),
+    _rc_reg!("estimate.regression.logit", :estimate_logit, _make_discrete_handler(MEM.estimate_logit, false, "estimate.regression.logit"),
         _rc_discrete_params(["ols", "hc0", "hc1", "hc2", "hc3", "cluster"]),
         "Estimate binary logistic regression via MLE.", ["regression", "logit", "binary", "discrete", "estimate"]; extra_ukw = [:varnames])
 
-    _rc_reg!("estimate.regression.probit", :estimate_probit, _make_discrete_handler(MEM.estimate_probit, false),
+    _rc_reg!("estimate.regression.probit", :estimate_probit, _make_discrete_handler(MEM.estimate_probit, false, "estimate.regression.probit"),
         vcat(_rc_discrete_params(["ols", "hc0", "hc1", "hc2", "hc3", "cluster"]), ParamSpec[
             _rc_p(:info_type, :symbol; def = :eim, ch = ["eim", "oim"], desc = "Information matrix (expected eim or observed oim).", ukw = :info_type),
         ]),
         "Estimate binary probit regression via MLE.", ["regression", "probit", "binary", "discrete", "estimate"]; extra_ukw = [:varnames])
 
-    _rc_reg!("estimate.regression.ologit", :estimate_ologit, _make_discrete_handler(MEM.estimate_ologit, true),
+    _rc_reg!("estimate.regression.ologit", :estimate_ologit, _make_discrete_handler(MEM.estimate_ologit, true, "estimate.regression.ologit"),
         _rc_discrete_params(["ols", "hc0", "hc1", "cluster"]; int_def = false, max_it = 200),
         "Estimate ordered logistic regression via MLE.", ["regression", "ologit", "ordered", "discrete", "estimate"]; extra_ukw = [:varnames])
 
-    _rc_reg!("estimate.regression.oprobit", :estimate_oprobit, _make_discrete_handler(MEM.estimate_oprobit, true),
+    _rc_reg!("estimate.regression.oprobit", :estimate_oprobit, _make_discrete_handler(MEM.estimate_oprobit, true, "estimate.regression.oprobit"),
         _rc_discrete_params(["ols", "hc0", "hc1", "cluster"]; int_def = false, max_it = 200),
         "Estimate ordered probit regression via MLE.", ["regression", "oprobit", "ordered", "discrete", "estimate"]; extra_ukw = [:varnames])
 
-    _rc_reg!("estimate.regression.mlogit", :estimate_mlogit, _make_discrete_handler(MEM.estimate_mlogit, true),
+    _rc_reg!("estimate.regression.mlogit", :estimate_mlogit, _make_discrete_handler(MEM.estimate_mlogit, true, "estimate.regression.mlogit"),
         _rc_discrete_params(["ols", "hc0", "hc1", "cluster"]; int_def = true, max_it = 200),
         "Estimate multinomial logistic regression via MLE.", ["regression", "mlogit", "multinomial", "discrete", "estimate"]; extra_ukw = [:varnames])
 

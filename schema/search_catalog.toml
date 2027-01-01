@@ -1,4 +1,4 @@
-# Declarative search catalog for Friedman-cli v2.1.1 (461 operations).
+# Declarative search catalog for Friedman-cli v2.1.2 (461 operations).
 # Consumed at build time by tools/catalog_harvest.jl and tools/gen_search_db.jl.
 # Verified at test time by assert_refs_catalog_parity(op_id, obj).
 
@@ -459,7 +459,14 @@ aliases = ["dummy variables", "one hot encode", "one hot encoding", "categorical
 concept = "data/io"
 authority = 0.95
 
-aliases = ["example dataset", "bundled dataset", "built in dataset"]
+aliases = [
+    "example dataset",
+    "bundled dataset",
+    "built in dataset",
+    { alias = "data list", implied = { list = true }, required_flags_hint = "--list", priority = 95 },
+    { alias = "list datasets", implied = { list = true }, required_flags_hint = "--list", priority = 92 },
+    { alias = "example datasets", implied = { list = true }, required_flags_hint = "--list", priority = 90 },
+]
 [ops."data.export"]
 concept = "data/io"
 authority = 0.9
@@ -2238,7 +2245,13 @@ aliases = ["posterior predictive", "prior predictive"]
 [ops."structural.preset"]
 concept = "structural/models"
 authority = 1.0
-aliases = ["dsge", "smets wouters", "aiyagari", "hank", "krusell smith", "huggett", "rbc", "new keynesian", "nk", "bansal yaron", "mankiw reis", "woodford", "blanchard olg", "olg", "dmp", "sam", "cet", "kmv", "afrouzi yang"]
+aliases = [
+    "dsge", "smets wouters", "aiyagari", "hank", "krusell smith", "huggett", "rbc",
+    "new keynesian", "nk", "bansal yaron", "mankiw reis", "woodford", "blanchard olg",
+    "olg", "dmp", "sam", "cet", "kmv", "afrouzi yang",
+    { alias = "preset list", implied = { list = true }, required_flags_hint = "--list", priority = 95 },
+    { alias = "list presets", implied = { list = true }, required_flags_hint = "--list", priority = 92 },
+]
 
 [ops."structural.priors"]
 concept = "structural/models"

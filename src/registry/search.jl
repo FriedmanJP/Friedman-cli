@@ -57,7 +57,7 @@ end
     suggest_unknown_op_error(attempted; pillar_mask=PILLAR_ALL_MASK, op_context="schema")
 
 Query `libfrdc_sqlite` (`frdc_search_suggest_op_json`) to produce alias-aware
-self-healing error metadata `(fix_hint, suggested_patch, retryable)`.
+self-healing error metadata `(fix_hint, suggested_patch, retryable, fixable_by_args)`.
 Returns a graceful non-scoring hint if `frdc_search.sqlite` has not yet been
 built during bootstrap pack generation.
 """
@@ -66,16 +66,18 @@ function suggest_unknown_op_error(
     pillar_mask::Integer = PILLAR_ALL_MASK,
     op_context::AbstractString = "schema",
 )::NamedTuple{
-    (:fix_hint, :suggested_patch, :retryable),
-    Tuple{String,Union{Nothing,Vector{Dict{String,Any}}},Bool},
+    (:fix_hint, :suggested_patch, :retryable, :fixable_by_args),
+    Tuple{String,Union{Nothing,Vector{Dict{String,Any}}},Bool,Bool},
 }
     _ = op_context
+    pol = error_policy("usage/unknown-op")
     resp = _query_sqlite_suggest_or_nothing(attempted; pillar_mask = pillar_mask)
     if resp === nothing
         return (
             fix_hint = "Run 'frdc schema' to inspect enabled pillars and operations.",
             suggested_patch = nothing,
-            retryable = false,
+            retryable = pol.retryable,
+            fixable_by_args = pol.fixable_by_args,
         )
     end
     hint_raw = get(resp, "fix_hint", nothing)
@@ -86,7 +88,8 @@ function suggest_unknown_op_error(
     return (
         fix_hint = hint,
         suggested_patch = patch,
-        retryable = patch !== nothing,
+        retryable = pol.retryable,
+        fixable_by_args = pol.fixable_by_args,
     )
 end
 

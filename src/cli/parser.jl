@@ -281,6 +281,47 @@ function _apply_global_flag!(
     return next_idx
 end
 
+const _PREFIX_FLAG_AUTHORITY = Dict{String,Int}(
+    "data.example" => 100,
+    "structural.preset" => 100,
+)
+
+function _rank_prefix_flag_candidates(cmd_tokens::Vector{String})
+    length(cmd_tokens) < 2 && return nothing
+    pfx = join(cmd_tokens[1:(end - 1)], ".") * "."
+    tok = lowercase(replace(cmd_tokens[end], "_" => "-"))
+    isempty(tok) && return nothing
+    flag_name = "--" * tok
+    hits = Tuple{Int,Int,String,OpSpec,ParamSpec}[]
+    for s in list_ops()
+        startswith(s.id, pfx) || continue
+        for p in s.params
+            if p.cli_flag == flag_name
+                auth = get(_PREFIX_FLAG_AUTHORITY, s.id, 0)
+                push!(hits, (-auth, length(s.id), s.id, s, p))
+                break
+            end
+        end
+    end
+    isempty(hits) && return nothing
+    sort!(hits; by = h -> (h[1], h[2], h[3]))
+    _, _, top_id, top_spec, top_param = hits[1]
+    match_ids = String[h[3] for h in hits]
+    if top_param.type === :bool
+        hint = "Did you mean '$(top_id) $(flag_name)'? Matching operations: " * join(match_ids, ", ") * "."
+        patch = Dict{String,Any}[
+            Dict{String,Any}("op" => "replace", "path" => "/op", "value" => top_id),
+            Dict{String,Any}("op" => "add", "path" => "/params/$(json_pointer_escape(string(top_param.name)))", "value" => true),
+        ]
+        return (hint, patch, true)
+    end
+    hint = "Did you mean '$(top_id) $(flag_name) <value>'? Matching operations: " * join(match_ids, ", ") * "."
+    patch = Dict{String,Any}[
+        Dict{String,Any}("op" => "replace", "path" => "/op", "value" => top_id),
+    ]
+    return (hint, patch, true)
+end
+
 function _apply_positional_shorthand!(
     op::OpSpec,
     extra_pos::Vector{String},
@@ -480,8 +521,23 @@ function parse_cli_args(
                 nothing
             ("Available subcommands under '$(attempted)': " * join(sub_ops, ", ") * ".", p, p !== nothing)
         else
-            sug = suggest_unknown_op_error(attempted; op_context = "command")
-            (sug.fix_hint, sug.suggested_patch, sug.retryable)
+            sq_resp = _query_sqlite_suggest_or_nothing(attempted)
+            sq_tier = sq_resp === nothing ? nothing : get(sq_resp, "match_tier", nothing)
+            sq_strong = sq_tier isa AbstractString && sq_tier in ("strict_alias", "exact_op", "edit_distance")
+            norm_op = replace(join(cmd_tokens, "."), "_" => "-")
+            fm = (!sq_strong && get_op(norm_op) === nothing) ? _rank_prefix_flag_candidates(cmd_tokens) : nothing
+            if fm !== nothing
+                fm
+            elseif sq_resp === nothing
+                ("Run 'frdc schema' to inspect enabled pillars and operations.", nothing, false)
+            else
+                hint_raw = get(sq_resp, "fix_hint", nothing)
+                h_str = (hint_raw isa AbstractString && !isempty(strip(String(hint_raw)))) ?
+                    String(hint_raw) :
+                    "Run 'frdc schema' to inspect enabled pillars and operations."
+                p_val = _normalize_suggested_patch(get(sq_resp, "suggested_patch", nothing))
+                (h_str, p_val, p_val !== nothing)
+            end
         end
         throw(FrdcError(
             "usage/unknown-command",
@@ -505,11 +561,15 @@ function parse_cli_args(
     # while collision-free _GLOBAL_ALIAS_FLAGS are always routed to globals)
     flag_to_param = Dict{String,ParamSpec}()
     neg_flag_to_param = Dict{String,ParamSpec}()
+    data_alias_active = _supports_data_handle_alias(matched_op)
     for p in matched_op.params
         flag_to_param[p.cli_flag] = p
         if p.type == :bool
             neg_flag_to_param["--no-" * p.cli_flag[3:end]] = p
         end
+    end
+    if data_alias_active && haskey(flag_to_param, "--handle") && !haskey(flag_to_param, "--data")
+        flag_to_param["--data"] = flag_to_param["--handle"]
     end
 
     while idx <= n
@@ -542,7 +602,22 @@ function parse_cli_args(
 
         p = get(flag_to_param, flag, nothing)
         if p !== nothing
-            key = string(p.name)
+            key = (data_alias_active && flag == "--data") ? "data" : string(p.name)
+            if data_alias_active && ((flag == "--data" && ("handle" in cli_keys)) || (flag == "--handle" && ("data" in cli_keys)))
+                throw(FrdcError(
+                    "usage/conflicting-options",
+                    "Cannot specify both '--data' and '--handle'; they refer to the same input.";
+                    exit_code = 2,
+                    field = "data",
+                    expected = "either --data or --handle",
+                    got = "--data and --handle",
+                    fix_hint = "Pass either '--data' or '--handle', not both.",
+                    suggested_patch = Dict{String,Any}[
+                        Dict{String,Any}("op" => "remove", "path" => "/params/data"),
+                    ],
+                    schema_ref = schema_uri(matched_op),
+                ))
+            end
             is_arr = p.type in (:array_string, :array_float, :array_int)
             if !is_arr && (key in cli_keys)
                 throw(FrdcError(

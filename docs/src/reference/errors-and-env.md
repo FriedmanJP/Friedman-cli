@@ -1,23 +1,23 @@
 # [Error Codes & Environment Variables](@id frdc_ref_errors_env)
 
-Auto-generated from live `Friedman` v2.1.1 (`src/` + `packaging/` + scripts via `docs/generate_reference.jl`). Enumerates all **179** canonical error codes across **6** exit-code namespaces (`0..6`, `130`) and all **37** `FRDC_*` environment variables.
+Auto-generated from live `Friedman` v2.1.2 (`src/` + `packaging/` + scripts via `docs/generate_reference.jl`). Enumerates all **183** canonical error codes across **6** exit-code namespaces (`0..6`, `130`) and all **38** `FRDC_*` environment variables.
 
 ## Deterministic Exit Code Classes
 
 | Exit | Namespace | Semantics |
 | :--- | :--- | :--- |
 | `0` | — | Success (`status="ok"`; check `columns.status` + `warnings[]` on `sweep`) |
-| `1` | `internal/*` (`2`) | Unexpected runtime or internal invariant error (non-retryable) |
-| `2` | `usage/*` (`81`) | CLI grammar, unknown op/param, invalid choice/type, pillar/path denial, DSL sandbox, guardrails (usually retryable with `suggested_patch`) |
-| `3` | `data/*` (`31`) | Missing file, CSV/JSON parse failure, corrupt/missing JLD2 handle, `DataValidationError`, `SerializationError` |
-| `4` | `spec/*` (`19`) | Invalid model specification, wrong handle type, non-plottable object, `SpecificationError`, dimension mismatch |
-| `5` | `model/*` (`7`) | Numerical convergence, identification rank, singularity, DSGE solve, stochastic singularity, domain errors |
-| `6` | `env/*` (`39`) | Daemon/Overwatch IPC, job queue, cancellation, budget exceeded, missing optional dep, distributed unsupported |
+| `1` | `internal/*` (`2`) | Unexpected runtime or internal invariant error (`retryable=false`, `fixable_by_args=false`) |
+| `2` | `usage/*` (`81`) | CLI grammar, unknown op/param, invalid choice/type, pillar/path denial, DSL sandbox, guardrails (`retryable=false`, `fixable_by_args=true`) |
+| `3` | `data/*` (`31`) | Missing file, CSV/JSON parse failure, corrupt/missing JLD2 handle, `DataValidationError`, `SerializationError` (`retryable=false`; most `fixable_by_args=true`) |
+| `4` | `spec/*` (`19`) | Invalid model specification, wrong handle type, non-plottable object, `SpecificationError`, dimension mismatch (`retryable=false`, `fixable_by_args=true`) |
+| `5` | `model/*` (`7`) | Numerical convergence, identification rank, singularity, DSGE solve, stochastic singularity, domain errors (`retryable=false`, `fixable_by_args=true`) |
+| `6` | `env/*` (`43`) | Daemon/Overwatch IPC, job queue, cancellation, budget exceeded, missing optional dep, distributed unsupported (transient `retryable=true`) |
 | `130` | — | C99 `SIGINT` / signal termination (Envelope v2 `env/cancelled` uses exit `6`) |
 
-## Canonical Error Codes (179 Codes)
+## Canonical Error Codes (183 Codes)
 
-Every error envelope carries `error.code`, `error.exit_code`, `error.retryable`, `error.fix_hint`, and optional RFC 6902 `error.suggested_patch`.
+Every error envelope carries `error.code`, `error.exit_code`, `error.retryable` (transient `env/*` only), `error.fixable_by_args`, `error.fix_hint`, and optional RFC 6902 `error.suggested_patch` (`add`/`remove`/`replace`/`move`).
 
 ### `internal/*` (exit `1`, 2 codes)
 
@@ -39,17 +39,18 @@ Every error envelope carries `error.code`, `error.exit_code`, `error.retryable`,
 
 `model/convergence`, `model/domain`, `model/dsge-solve`, `model/identification`, `model/macro-error`, `model/singular`, `model/stochastic-singularity`
 
-### `env/*` (exit `6`, 39 codes)
+### `env/*` (exit `6`, 43 codes)
 
-`env/agent-quota-exceeded`, `env/broker-restarted`, `env/budget-exceeded`, `env/cancelled`, `env/daemon-already-running`, `env/daemon-disconnected`, `env/daemon-empty-response`, `env/daemon-eof`, `env/daemon-stopping`, `env/daemon-unavailable`, `env/distributed-unsupported`, `env/engine-unavailable`, `env/ipc-bad-magic`, `env/ipc-bad-version`, `env/ipc-payload-too-large`, `env/ipc-truncated`, `env/job-failed`, `env/job-not-ready`, `env/memory-pressure`, `env/missing-optional-dep`, `env/oom-killed`, `env/overwatch-required`, `env/queue-full`, `env/search-db-missing`, `env/search-engine-error`, `env/sqlite-bind-failed`, `env/sqlite-bind-type`, `env/sqlite-closed`, `env/sqlite-exec-failed`, `env/sqlite-lib-missing`, `env/sqlite-open-failed`, `env/sqlite-prepare-failed`, `env/sqlite-reset-failed`, `env/sqlite-step-failed`, `env/sqlite-symbol-missing`, `env/worker-connect-failed`, `env/worker-crashed`, `env/worker-draining`, `env/worker-no-pipe`
+`env/agent-quota-exceeded`, `env/broker-restarted`, `env/budget-exceeded`, `env/cancelled`, `env/daemon-already-running`, `env/daemon-disconnected`, `env/daemon-empty-response`, `env/daemon-eof`, `env/daemon-stopping`, `env/daemon-unavailable`, `env/distributed-unsupported`, `env/engine-unavailable`, `env/ipc-bad-magic`, `env/ipc-bad-version`, `env/ipc-payload-too-large`, `env/ipc-truncated`, `env/job-failed`, `env/job-not-ready`, `env/memory-pressure`, `env/missing-binary`, `env/missing-optional-dep`, `env/oom-killed`, `env/overwatch-required`, `env/permission-denied`, `env/queue-full`, `env/search-db-missing`, `env/search-engine-error`, `env/sqlite-bind-failed`, `env/sqlite-bind-type`, `env/sqlite-closed`, `env/sqlite-exec-failed`, `env/sqlite-lib-missing`, `env/sqlite-open-failed`, `env/sqlite-prepare-failed`, `env/sqlite-reset-failed`, `env/sqlite-step-failed`, `env/sqlite-symbol-missing`, `env/timeout`, `env/unsupported-platform`, `env/worker-connect-failed`, `env/worker-crashed`, `env/worker-draining`, `env/worker-no-pipe`
 
-## Environment Variables (37 `FRDC_*` Variables)
+## Environment Variables (38 `FRDC_*` Variables)
 
 | Variable | Scope | Default | Description |
 | :--- | :--- | :--- | :--- |
 | `FRDC_ACTIVE_OBJCACHE_DIR` | Internal | `driver-set` | Active per-build LMDB objcache dir exported by standalone frdc_driver.c |
 | `FRDC_AGENT_ID` | Runtime | `"default"` | Caller agent ID for spill dir isolation (.frdc-spill/<agent>/) and DRR |
 | `FRDC_BLAS_THREADS` | Overwatch | `1` | OPENBLAS_NUM_THREADS per Overwatch worker (1..64; 1 prevents oversubscription) |
+| `FRDC_BUILD_GIT_SHA` | Build | `git rev-parse HEAD` | Override git commit SHA stamped into share/frdc/build_info.json during standalone builds |
 | `FRDC_CACHE_DIR` | Runtime | `OS cache dir` | Override local per-user directory for standalone JULIA_OBJCACHE |
 | `FRDC_CACHE_MAX_MB` | Overwatch | `worker/8 (96..2048)` | Per-worker JLD2 handle cache soft ceiling in MiB (0..65536) |
 | `FRDC_CACHE_PACK` | Runtime | `share/frdc/cli_cache.bin` | Override path to FRDCACHE v3 metadata pack for C99 thin wrapper |

@@ -13,7 +13,7 @@ end
 _C99_BIN_ARG === nothing && (import Friedman)
 
 const ROOT = normpath(joinpath(@__DIR__, "..", ".."))
-const _PROJECT_VERSION = let m = match(r"(?m)^version\s*=\s*\"([^\"]+)\"", read(joinpath(ROOT, "Project.toml"), String)); m === nothing ? "2.1.0" : String(m.captures[1]) end
+const _PROJECT_VERSION = let m = match(r"(?m)^version\s*=\s*\"([^\"]+)\"", read(joinpath(ROOT, "Project.toml"), String)); m === nothing ? "2.1.2" : String(m.captures[1]) end
 const EVAL_JSON_PATH = joinpath(@__DIR__, "agent_doc_eval.json")
 const SMOKE_DOC_FILES = ("README.md", "docs/src/recipes.md", "docs/src/orchestration.md", "docs/src/structural-macro.md", "skills/friedman-cli/references/recipes.md")
 const _MCP_RESOURCES_PROBE_NDJSON = join((
@@ -305,7 +305,7 @@ function _check_envelope_assertions(parsed::Dict{String,Any}, asrt::Dict{String,
         err = get(parsed, "error", nothing)
         err isa Dict || return "expected non-null error payload"
         ea = asrt["error"]
-        for k in ("code", "exit_code", "retryable", "field")
+        for k in ("code", "exit_code", "retryable", "fixable_by_args", "field")
             if haskey(ea, k) && get(err, k, nothing) != ea[k]
                 return "error.$(k)=$(repr(get(err, k, nothing))) != $(repr(ea[k]))"
             end
@@ -559,7 +559,7 @@ function _apply_patch_and_retry(argv::Vector{String}, out::String, workdir::Stri
         segs = split(path, "/")[2:end]
         cur = doc
         for s in segs[1:(end - 1)]; cur = cur[String(s)]; end
-        op_d["op"] == "remove" ? delete!(cur, String(segs[end])) : (cur[String(segs[end])] = deepcopy(op_d["value"]))
+        op_d["op"] == "remove" ? delete!(cur, String(segs[end])) : op_d["op"] == "move" ? (fsegs = split(String(op_d["from"]), "/")[2:end]; fc = doc; for s in fsegs[1:(end - 1)]; fc = fc[String(s)]; end; cur[String(segs[end])] = pop!(fc, String(fsegs[end]))) : (cur[String(segs[end])] = deepcopy(op_d["value"]))
     end
     retry_argv = copy(argv)
     retry_argv[pidx + 1] = JSON3.write(doc["params"])

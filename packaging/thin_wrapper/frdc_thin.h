@@ -19,6 +19,17 @@
 extern "C" {
 #endif
 
+/* Fallback version literals (overridden via -DFRDC_*_VERSION at build time) */
+#ifndef FRDC_CLI_VERSION
+#  define FRDC_CLI_VERSION   "2.1.2"
+#endif
+#ifndef FRDC_MEMS_VERSION
+#  define FRDC_MEMS_VERSION  "2.2.3"
+#endif
+#ifndef FRDC_JULIA_VERSION
+#  define FRDC_JULIA_VERSION "1.13"
+#endif
+
 /* Path and payload limits */
 #define FRDC_PATH_MAX           4096U
 #define FRDC_PACK_MAX_BYTES     (64U * 1024U * 1024U)
@@ -227,7 +238,13 @@ yyjson_mut_val *frdc_build_schema_json(
     char *err_hint,
     size_t err_hint_cap);
 
-/* Normative Envelope v2 error serializer */
+/* Strict 1-to-1 error code policy matching Julia src/output/error_policy.jl. */
+void frdc_error_policy(
+    const char *code,
+    int *out_retryable,
+    int *out_fixable_by_args);
+
+/* Normative Envelope v2 error serializer (retryable superseded by frdc_error_policy). */
 void frdc_emit_error_envelope(
     const frdc_pack_t *pack,
     const char *op,

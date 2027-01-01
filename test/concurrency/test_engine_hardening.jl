@@ -50,9 +50,9 @@ end
 
 function _eh_chain_dag(
     data_file::String;
-    steps::Int = 25,
-    n_draws::Int = 250,
-    burnin::Int = 50,
+    steps::Int = 40,
+    n_draws::Int = 1500,
+    burnin::Int = 200,
     final_persist::Union{Nothing,String} = nothing,
 )::Dict{String,Any}
     nodes = Any[]
@@ -547,7 +547,7 @@ end
     @testset "5. Domain ArgumentError Mapping" begin
         err = Friedman.map_exception(ArgumentError("invalid lags"))
         @test err isa Friedman.FrdcError && err.exit_code == 4 && err.code == "spec/invalid"
-        @test err.retryable === true && err.message == "invalid lags"
+        @test err.retryable === false && err.fixable_by_args === true && err.message == "invalid lags"
         assert_error_self_healing(err; expected_exit = 4)
 
         op_err = Friedman.map_exception(ArgumentError("invalid lags"); op = "estimate.multivariate.var")

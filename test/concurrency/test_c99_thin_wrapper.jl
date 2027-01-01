@@ -289,7 +289,7 @@ end
                 @test read(joinpath(inst_dest, "SKILL.md"), String) == read(joinpath(repo_root, "skills", "friedman-cli", "SKILL.md"), String)
                 inst2 = _c99_run_cmd(frdc_exe, String["skill", "install", "--target", skill_target]; env_pairs = base_env)
                 inst2_env = assert_envelope_v2(inst2.stdout)
-                @test inst2.exit_code == 3 && String(inst2_env["error"]["code"]) == "data/already-exists" && inst2_env["error"]["retryable"] === true && String(inst2_env["error"]["suggested_patch"][1]["path"]) == "/params/force"
+                @test inst2.exit_code == 3 && String(inst2_env["error"]["code"]) == "data/already-exists" && inst2_env["error"]["retryable"] === false && inst2_env["error"]["fixable_by_args"] === true && String(inst2_env["error"]["suggested_patch"][1]["path"]) == "/params/force"
                 inst3 = _c99_run_cmd(frdc_exe, String["skill", "install", "--target", skill_target, "--force"]; env_pairs = base_env)
                 @test inst3.exit_code == 0 && Int(assert_envelope_v2(inst3.stdout)["tables"][1]["columns"]["files_written"][1]) == 5
                 inst_sf = _c99_run_cmd(frdc_exe, String["skill", "install", "--force", "-x"]; env_pairs = base_env)
@@ -438,6 +438,12 @@ end
                     c_bad = _c99_run_cmd(frdc_exe, bad_args; env_pairs = base_env)
                     j_ec, _ = Friedman.dispatch(bad_args)
                     @test c_bad.exit_code == 2 && j_ec == 2
+                end
+                # #451: --data -> --handle alias parity on data/io ops with --help
+                for alias_args in (String["data", "describe", "--data", ":fred_md", "--help"], String["io", "leontief", "--data", ":wiot", "--help"])
+                    c_al = _c99_run_cmd(frdc_exe, alias_args; env_pairs = base_env)
+                    j_al_ec, _ = Friedman.dispatch(alias_args)
+                    @test c_al.termsignal == 0 && c_al.exit_code == 0 && j_al_ec == 0
                 end
                 # --version text parity
                 cv_t = _c99_run_cmd(frdc_exe, String["--format", "text", "--version"]; env_pairs = base_env)
