@@ -1,9 +1,9 @@
-# Package a standalone Friedman-cli v2.1.1 Windows (x64 or arm64) bundle into
+# Package a standalone Friedman-cli v2.1.2 Windows (x64 or arm64) bundle into
 # an unsigned MSIX package (Store-ready; -Mode sideload is for CI smoke only).
 #
 # Usage:
-#   pwsh -File packaging/msix/pack_msix.ps1 -Version 2.1.1 -Arch x64 -OutputPath build/frdc-v2.1.1-windows-x86_64-store.msix -Mode store
-#   pwsh -File packaging/msix/pack_msix.ps1 -Version 2.1.1 -Arch arm64 -SkipPeCheck -OutputPath build/frdc-v2.1.1-windows-arm64-store.msix -Mode store
+#   pwsh -File packaging/msix/pack_msix.ps1 -Version 2.1.2 -Arch x64 -OutputPath build/frdc-v2.1.2-windows-x86_64-store.msix -Mode store
+#   pwsh -File packaging/msix/pack_msix.ps1 -Version 2.1.2 -Arch arm64 -SkipPeCheck -OutputPath build/frdc-v2.1.2-windows-arm64-store.msix -Mode store
 
 param(
     [string]$AppDir = "build\frdc",
@@ -39,7 +39,7 @@ if ($Parts.Count -eq 3) {
 } elseif ($Parts.Count -eq 4) {
     $MsixVersion = "$($Parts[0]).$($Parts[1]).$($Parts[2]).$($Parts[3])"
 } else {
-    throw "Invalid version '$Version'. Expected Major.Minor.Patch (e.g. 2.1.1)."
+    throw "Invalid version '$Version'. Expected Major.Minor.Patch (e.g. 2.1.2)."
 }
 
 if (-not $Publisher) {
@@ -53,7 +53,7 @@ if (-not $Publisher) {
 
 $ResolvedAppDir = (Resolve-Path $AppDir).Path
 
-# Verify required v2.1.1 runtime binaries, SQLite+FTS5 catalog, and all 22 MEMs TOMLs
+# Verify required v2.1.2 runtime binaries, SQLite+FTS5 catalog, and all 22 MEMs TOMLs
 $RequiredRuntimeFiles = @(
     "bin\frdc.exe",
     "bin\frdc-engine.exe",

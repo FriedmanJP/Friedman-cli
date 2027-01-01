@@ -340,12 +340,12 @@ function _gen_render_errors_and_env(root::AbstractString)::String
     end
 
     ns_order = (
-        ("internal", 1, "Unexpected runtime or internal invariant error (non-retryable)"),
-        ("usage", 2, "CLI grammar, unknown op/param, invalid choice/type, pillar/path denial, DSL sandbox, guardrails (usually retryable with `suggested_patch`)"),
-        ("data", 3, "Missing file, CSV/JSON parse failure, corrupt/missing JLD2 handle, `DataValidationError`, `SerializationError`"),
-        ("spec", 4, "Invalid model specification, wrong handle type, non-plottable object, `SpecificationError`, dimension mismatch"),
-        ("model", 5, "Numerical convergence, identification rank, singularity, DSGE solve, stochastic singularity, domain errors"),
-        ("env", 6, "Daemon/Overwatch IPC, job queue, cancellation, budget exceeded, missing optional dep, distributed unsupported"),
+        ("internal", 1, "Unexpected runtime or internal invariant error (`retryable=false`, `fixable_by_args=false`)"),
+        ("usage", 2, "CLI grammar, unknown op/param, invalid choice/type, pillar/path denial, DSL sandbox, guardrails (`retryable=false`, `fixable_by_args=true`)"),
+        ("data", 3, "Missing file, CSV/JSON parse failure, corrupt/missing JLD2 handle, `DataValidationError`, `SerializationError` (`retryable=false`; most `fixable_by_args=true`)"),
+        ("spec", 4, "Invalid model specification, wrong handle type, non-plottable object, `SpecificationError`, dimension mismatch (`retryable=false`, `fixable_by_args=true`)"),
+        ("model", 5, "Numerical convergence, identification rank, singularity, DSGE solve, stochastic singularity, domain errors (`retryable=false`, `fixable_by_args=true`)"),
+        ("env", 6, "Daemon/Overwatch IPC, job queue, cancellation, budget exceeded, missing optional dep, distributed unsupported (transient `retryable=true`)"),
     )
 
     io = IOBuffer()
@@ -372,7 +372,7 @@ function _gen_render_errors_and_env(root::AbstractString)::String
 
     println(io, "## Canonical Error Codes ($(length(codes)) Codes)")
     println(io)
-    println(io, "Every error envelope carries `error.code`, `error.exit_code`, `error.retryable`, `error.fix_hint`, and optional RFC 6902 `error.suggested_patch`.")
+    println(io, "Every error envelope carries `error.code`, `error.exit_code`, `error.retryable` (transient `env/*` only), `error.fixable_by_args`, `error.fix_hint`, and optional RFC 6902 `error.suggested_patch` (`add`/`remove`/`replace`/`move`).")
     println(io)
     for (ns, ec, _) in ns_order
         ns_codes = sort!(copy(get(by_ns, ns, String[])))

@@ -1,6 +1,6 @@
 # AGENTS.md — Friedman-cli (`frdc`)
 
-Dual agent contract: **Part 1** operates `frdc` v2.1.1 (`MacroEconometricModels.jl` `=2.2.2`); **Part 2** develops this repo.
+Dual agent contract: **Part 1** operates `frdc` v2.1.2 (`MacroEconometricModels.jl` `=2.2.3`); **Part 2** develops this repo.
 
 ## Part 1 — Operating `frdc` as an Agent
 
@@ -8,7 +8,7 @@ Dual agent contract: **Part 1** operates `frdc` v2.1.1 (`MacroEconometricModels.
 - **Form**: `frdc [leading global flags] <op (1..3 tokens|dot-ID)> [--kebab val|--flag=val|--params '{...}'|@file|-] [trailing globals]`.
 - **Long-only**: Short flags (`-f`) fail (`usage/short-flag-unsupported`, exit `2`); negative numbers (`-1`, `-.5`) are valid; bools support `--no-<flag>`.
 - **Shadowing & Aliases**: Trailing op flags shadow globals (`--vars`, `--horizons`, `--view`, `--seed`, `--shocks`, `--agent-id`, `--max-rows`, `--format`, `--conditions`, `--params`, `--save`, `--budget-wall-ms`, `--budget-ram-mb`). Put colliding globals **before** op or use 7 aliases anywhere (`--out-format`, `--slice-{horizons,shocks,vars,view,max-rows}`, `--caller-agent-id`).
-- **Contracts**: Same key in `--params` + CLI fails (`usage/conflicting-options` + RFC 6902 patch); regressions require `--depvar`; frequentist reg/VAR/LP coef tables default to `95%` (`--conf-level` overrides), macro/spectral/Bayesian `68%`, did/rdd/micro `90%`; IRF is `0..H-1` (VAR/truth) vs `0..H` (LP); bounds throw `usage/out-of-range`.
+- **Contracts**: `--params`+CLI conflict fails (`usage/conflicting-options`); `data.*`/`io.*` accept `--data` alias for `--handle`; regs need `--depvar`; reg/VAR/LP CIs `95%`, macro/spectral/Bayes `68%`, did/rdd/micro `90%`; IRF `0..H-1` (VAR/truth) vs `0..H` (LP).
 - **6 positionals only**: `run <spec>`, `schema [<pillar>|<op>]`, `job.{status,result,cancel} <id>`, `job.wait <id>...`.
 - **Discovery (`< 10 ms` CLI / `< 1 ms` MCP & `--version`)**: `frdc schema` -> `--search "<kw>"` (`--okf` / `--concept`, FTS5) -> `--op <id>` (`structural.preset --list`, `plot --describe`); `skill install|print`; MCP `frdc://docs/*`, `frdc://schema/{op_id}`, `frdc://okf/{id}`. Never dump 461 schemas.
 
@@ -32,17 +32,17 @@ Dual agent contract: **Part 1** operates `frdc` v2.1.1 (`MacroEconometricModels.
 | 10 | MCP `64 KiB` auto-spill truncates inline tables | Narrow via `select`/`max_rows`/`slice_*`, set `max_output_bytes: 0`, or read spill `.jld2` via `handle.show` |
 
 ### RFC 6902 Self-Heal Loop
-Parse Envelope v2 stdout (`schema_version == 2`). If `status == "error"` and `error.retryable`: apply canonical `/params/...` `error.suggested_patch` (`add`/`replace`/`remove`) or consult `error.expected` & `error.schema_ref` (`frdc schema --op <id>` / `frdc://schema/<id>`), then retry (max 2x).
+Parse Envelope v2 stdout (`schema_version == 2`). If `error.fixable_by_args`: apply `/params/...` `suggested_patch` (`move`/`add`/`replace`/`remove`) or read `schema_ref` and repair (max 2x). `error.retryable` is strictly transient `env/*`.
 
 Pointers: [docs/src/quickref.md](docs/src/quickref.md) | [skills/friedman-cli/SKILL.md](skills/friedman-cli/SKILL.md).
 
 ## Part 2 — Developing `Friedman-cli`
 
 ### Constitutional Laws (C1–C6) — See [docs/clirule.md](docs/clirule.md)
-- **C1**: Pin `MacroEconometricModels = "=2.2.2"` (`const MEM`); 100% live `upstream_fn`/`kwarg_decl` parity; all 8 `MacroModelError` subtypes mapped in `map_exception`.
+- **C1**: Pin `MacroEconometricModels = "=2.2.3"` (`const MEM`); 100% live `upstream_fn`/`kwarg_decl` parity; all 8 `MacroModelError` subtypes mapped in `map_exception`.
 - **C2**: 1–3 kebab dot-IDs, long-only `--kebab-case`, Draft 2020-12 schemas (`additionalProperties = false`), handlers `(params::Dict{Symbol,Any}, ctx::ExecutionContext)`.
 - **C3**: Request state in `ExecutionContext` (`Base.ScopedValues`); zero `redirect_std*`, `Random.seed!`, runtime `ENV` writes, `threadid()`, `@eval`/`Core.eval`, bare `error`/`@assert`, or unlocked globals (`invokelatest` only in `src/engine/distributed_burst.jl`). Caps: **`<= 800 LOC`** (`src/`/`test/`), **`<= 750 LOC`** (`docs/`).
-- **C4**: Direct `MEM.report()`, columnar `Tables.jl` (`"NaN"`/`"Inf"`/`"-Inf"` vs `null`), headless `plot_result`/`save_plot` only.
+- **C4**: Direct `MEM.report()`, columnar `Tables.jl` (RFC 8259 `null` + `nonfinite` map), headless `plot_result`/`save_plot` only.
 - **C5**: Exactly **4** non-stdlib `[deps]` (`MacroEconometricModels`, `JLD2`, `JSON3`, `Tables`) — **zero `Distributed`**, **zero MKL** (`[FFTW] provider = "fftw"`). Exact **5-line `GPL-3.0-only` header** + blank line on every `.jl`. Zero banned legacy tokens.
 - **C6**: Zero mocks (real MEMs fixtures), no early `return` in `@testset`, zero-drift docs generator, 2-phase docs linter, 25-task eval.
 
