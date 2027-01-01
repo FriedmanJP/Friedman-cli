@@ -1614,9 +1614,16 @@ static void ow_send_rejected(
     yyjson_mut_val *root = yyjson_mut_obj(doc);
     yyjson_mut_doc_set_root(doc, root);
 
-    yyjson_mut_obj_add_str(doc, root, "code", code ? code : "env/queue-full");
+    (void)retryable;
+    const char *eff_code = (code && code[0] != '\0') ? code : "env/queue-full";
+    int eff_retryable = 0;
+    int eff_fixable = 0;
+    frdc_error_policy(eff_code, &eff_retryable, &eff_fixable);
+
+    yyjson_mut_obj_add_str(doc, root, "code", eff_code);
     yyjson_mut_obj_add_int(doc, root, "exit_code", 6);
-    yyjson_mut_obj_add_bool(doc, root, "retryable", retryable != 0);
+    yyjson_mut_obj_add_bool(doc, root, "retryable", eff_retryable != 0);
+    yyjson_mut_obj_add_bool(doc, root, "fixable_by_args", eff_fixable != 0);
     yyjson_mut_obj_add_int(doc, root, "retry_after_ms", retry_after_ms);
     yyjson_mut_obj_add_str(doc, root, "message", message ? message : "Request rejected.");
     yyjson_mut_obj_add_str(doc, root, "op", op_id ? op_id : "");
@@ -1783,9 +1790,9 @@ static void ow_promote_one_job(ow_broker_t *ow, ow_job_t *j, int is_running) {
         if (adoc) {
             yyjson_mut_val *aroot = yyjson_mut_doc_get_root(adoc);
             if (aroot && yyjson_mut_is_obj(aroot)) {
-                const char *cli_v = (ow->pack && ow->pack->cli_version) ? ow->pack->cli_version : "2.1.1";
-                const char *mems_v = (ow->pack && ow->pack->mems_version) ? ow->pack->mems_version : "2.2.2";
-                const char *jl_v = (ow->pack && ow->pack->julia_version) ? ow->pack->julia_version : "1.13";
+                const char *cli_v = (ow->pack && ow->pack->cli_version) ? ow->pack->cli_version : FRDC_CLI_VERSION;
+                const char *mems_v = (ow->pack && ow->pack->mems_version) ? ow->pack->mems_version : FRDC_MEMS_VERSION;
+                const char *jl_v = (ow->pack && ow->pack->julia_version) ? ow->pack->julia_version : FRDC_JULIA_VERSION;
                 yyjson_mut_obj_add_str(adoc, aroot, "cli_version", cli_v);
                 yyjson_mut_obj_add_str(adoc, aroot, "mems_version", mems_v);
                 yyjson_mut_obj_add_str(adoc, aroot, "julia_version", jl_v);
@@ -1865,9 +1872,9 @@ static char *ow_build_envelope_v2_error_str(
     yyjson_mut_val *root = yyjson_mut_obj(doc);
     yyjson_mut_doc_set_root(doc, root);
 
-    const char *cli_v = (ow->pack && ow->pack->cli_version) ? ow->pack->cli_version : "2.1.1";
-    const char *mems_v = (ow->pack && ow->pack->mems_version) ? ow->pack->mems_version : "2.2.2";
-    const char *jl_v = (ow->pack && ow->pack->julia_version) ? ow->pack->julia_version : "1.13";
+    const char *cli_v = (ow->pack && ow->pack->cli_version) ? ow->pack->cli_version : FRDC_CLI_VERSION;
+    const char *mems_v = (ow->pack && ow->pack->mems_version) ? ow->pack->mems_version : FRDC_MEMS_VERSION;
+    const char *jl_v = (ow->pack && ow->pack->julia_version) ? ow->pack->julia_version : FRDC_JULIA_VERSION;
 
     yyjson_mut_obj_add_int(doc, root, "schema_version", 2);
     yyjson_mut_obj_add_str(doc, root, "mode", "single");
@@ -1892,10 +1899,17 @@ static char *ow_build_envelope_v2_error_str(
     yyjson_mut_obj_add_null(doc, root, "nodes");
     yyjson_mut_obj_add_val(doc, root, "warnings", yyjson_mut_arr(doc));
 
+    (void)retryable;
+    const char *eff_code = (code && code[0] != '\0') ? code : "env/worker-crashed";
+    int eff_retryable = 0;
+    int eff_fixable = 0;
+    frdc_error_policy(eff_code, &eff_retryable, &eff_fixable);
+
     yyjson_mut_val *err = yyjson_mut_obj(doc);
-    yyjson_mut_obj_add_str(doc, err, "code", code ? code : "env/worker-crashed");
+    yyjson_mut_obj_add_str(doc, err, "code", eff_code);
     yyjson_mut_obj_add_int(doc, err, "exit_code", exit_code);
-    yyjson_mut_obj_add_bool(doc, err, "retryable", retryable != 0);
+    yyjson_mut_obj_add_bool(doc, err, "retryable", eff_retryable != 0);
+    yyjson_mut_obj_add_bool(doc, err, "fixable_by_args", eff_fixable != 0);
     yyjson_mut_obj_add_str(doc, err, "message", message ? message : "Worker terminated.");
     if (fix_hint && fix_hint[0] != '\0') {
         yyjson_mut_obj_add_str(doc, err, "fix_hint", fix_hint);
@@ -1945,9 +1959,14 @@ static void ow_send_job_terminal_error(
         yyjson_mut_obj_add_int(doc, err, "code", -32000);
         yyjson_mut_obj_add_str(doc, err, "message", message ? message : "Worker terminated.");
         yyjson_mut_val *data = yyjson_mut_obj(doc);
-        yyjson_mut_obj_add_str(doc, data, "code", code ? code : "env/worker-crashed");
+        const char *eff_code = (code && code[0] != '\0') ? code : "env/worker-crashed";
+        int eff_retryable = 0;
+        int eff_fixable = 0;
+        frdc_error_policy(eff_code, &eff_retryable, &eff_fixable);
+        yyjson_mut_obj_add_str(doc, data, "code", eff_code);
         yyjson_mut_obj_add_int(doc, data, "exit_code", exit_code);
-        yyjson_mut_obj_add_bool(doc, data, "retryable", retryable != 0);
+        yyjson_mut_obj_add_bool(doc, data, "retryable", eff_retryable != 0);
+        yyjson_mut_obj_add_bool(doc, data, "fixable_by_args", eff_fixable != 0);
         yyjson_mut_obj_add_str(doc, data, "message", message ? message : "Worker terminated.");
         if (fix_hint && fix_hint[0] != '\0') {
             yyjson_mut_obj_add_str(doc, data, "fix_hint", fix_hint);
@@ -2156,7 +2175,8 @@ static void ow_fail_or_requeue_worker_jobs(
                 ow_agent_enqueue_head(ow, j);
             } else {
                 const char *err_code = is_oom_victim ? "env/oom-killed" : "env/worker-crashed";
-                int retryable = is_oom_victim ? 0 : 1;
+                int retryable = 0;
+                frdc_error_policy(err_code, &retryable, NULL);
                 const char *err_msg = is_oom_victim
                     ? "Worker process was terminated after exceeding memory limit."
                     : "Worker process exited unexpectedly while executing request.";
@@ -2803,7 +2823,7 @@ static void ow_handle_hello(
     yyjson_mut_doc_set_root(doc, root);
 
     uint32_t crc = ow->pack ? ow->pack->header.crc32 : 0U;
-    const char *cli_v = (ow->pack && ow->pack->cli_version) ? ow->pack->cli_version : "2.1.1";
+    const char *cli_v = (ow->pack && ow->pack->cli_version) ? ow->pack->cli_version : FRDC_CLI_VERSION;
 
     yyjson_mut_obj_add_bool(doc, root, "ok", true);
     yyjson_mut_obj_add_int(doc, root, "protocol_version", (int)FRDIPC_VERSION_3);
@@ -2869,7 +2889,7 @@ static void ow_handle_ping(
         yyjson_mut_arr_append(w_arr, wo);
     }
 
-    const char *cli_v = (ow->pack && ow->pack->cli_version) ? ow->pack->cli_version : "2.1.1";
+    const char *cli_v = (ow->pack && ow->pack->cli_version) ? ow->pack->cli_version : FRDC_CLI_VERSION;
 
     yyjson_mut_obj_add_bool(doc, root, "ok", true);
     yyjson_mut_obj_add_bool(doc, root, "overwatch", true);
@@ -3015,9 +3035,14 @@ static void ow_send_job_query_error(
     yyjson_mut_val *root = yyjson_mut_obj(doc);
     yyjson_mut_doc_set_root(doc, root);
     yyjson_mut_obj_add_bool(doc, root, "ok", false);
-    yyjson_mut_obj_add_str(doc, root, "error_code", error_code ? error_code : "usage/invalid-query");
+    const char *eff_code = (error_code && error_code[0] != '\0') ? error_code : "usage/invalid-query";
+    int eff_retryable = 0;
+    int eff_fixable = 0;
+    frdc_error_policy(eff_code, &eff_retryable, &eff_fixable);
+    yyjson_mut_obj_add_str(doc, root, "error_code", eff_code);
     yyjson_mut_obj_add_int(doc, root, "exit_code", exit_code);
-    yyjson_mut_obj_add_bool(doc, root, "retryable", exit_code == 6);
+    yyjson_mut_obj_add_bool(doc, root, "retryable", eff_retryable != 0);
+    yyjson_mut_obj_add_bool(doc, root, "fixable_by_args", eff_fixable != 0);
     yyjson_mut_obj_add_str(doc, root, "message", message ? message : "Job query error.");
     ow_client_send_json(ow, c, hdr->version, FRDIPC_MSG_JOB_STATE, 0U, hdr->stream_id, doc);
     yyjson_mut_doc_free(doc);
@@ -3577,9 +3602,9 @@ static void ow_handle_compute_req(
         if (adoc) {
             yyjson_mut_val *aroot = yyjson_mut_doc_get_root(adoc);
             if (aroot && yyjson_mut_is_obj(aroot)) {
-                const char *cli_v = (ow->pack && ow->pack->cli_version) ? ow->pack->cli_version : "2.1.1";
-                const char *mems_v = (ow->pack && ow->pack->mems_version) ? ow->pack->mems_version : "2.2.2";
-                const char *jl_v = (ow->pack && ow->pack->julia_version) ? ow->pack->julia_version : "1.13";
+                const char *cli_v = (ow->pack && ow->pack->cli_version) ? ow->pack->cli_version : FRDC_CLI_VERSION;
+                const char *mems_v = (ow->pack && ow->pack->mems_version) ? ow->pack->mems_version : FRDC_MEMS_VERSION;
+                const char *jl_v = (ow->pack && ow->pack->julia_version) ? ow->pack->julia_version : FRDC_JULIA_VERSION;
                 yyjson_mut_obj_add_str(adoc, aroot, "cli_version", cli_v);
                 yyjson_mut_obj_add_str(adoc, aroot, "mems_version", mems_v);
                 yyjson_mut_obj_add_str(adoc, aroot, "julia_version", jl_v);

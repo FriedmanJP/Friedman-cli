@@ -357,7 +357,8 @@ CREATE TABLE ops (
     op_row INTEGER PRIMARY KEY, op_id TEXT NOT NULL UNIQUE, path_json TEXT NOT NULL,
     pillar TEXT NOT NULL, pillar_bit INTEGER NOT NULL, authority REAL NOT NULL,
     accepts_handle INTEGER NOT NULL, produces_handle INTEGER NOT NULL, supports_plot INTEGER NOT NULL,
-    upstream_fn TEXT, summary TEXT NOT NULL, tags_json TEXT NOT NULL, primary_concept_id TEXT NOT NULL
+    upstream_fn TEXT, summary TEXT NOT NULL, tags_json TEXT NOT NULL, primary_concept_id TEXT NOT NULL,
+    flags_json TEXT NOT NULL, bool_flags_json TEXT NOT NULL
 );
 CREATE TABLE concepts (
     concept_id TEXT PRIMARY KEY, title TEXT NOT NULL, phrases_json TEXT NOT NULL, summary TEXT NOT NULL
@@ -494,8 +495,8 @@ function generate_search_db(
             end
 
             sql_op = "INSERT INTO ops(op_row, op_id, path_json, pillar, pillar_bit, authority, accepts_handle, " *
-                     "produces_handle, supports_plot, upstream_fn, summary, tags_json, primary_concept_id) " *
-                     "VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13);"
+                     "produces_handle, supports_plot, upstream_fn, summary, tags_json, primary_concept_id, " *
+                     "flags_json, bool_flags_json) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15);"
             sql_ex = "INSERT INTO ops_exact_fts(rowid, op_id, path_tokens, aliases_and_tags, " *
                      "choices_and_flags, authors) VALUES (?1,?2,?3,?4,?5,?6);"
             sql_pr = "INSERT INTO ops_prose_fts(rowid, summary, param_descriptions, concept_context) " *
@@ -507,11 +508,14 @@ function generate_search_db(
                             entry = recs.cat_ops[spec.id]
                             cid = String(entry["concept"])
                             ufn = spec.upstream_fn === nothing ? nothing : string(spec.upstream_fn)
+                            flag_names = sort!(unique!(String[lstrip(lowercase(p.cli_flag), '-') for p in spec.params if !isempty(lstrip(p.cli_flag, '-'))]))
+                            bool_flag_names = sort!(unique!(String[lstrip(lowercase(p.cli_flag), '-') for p in spec.params if p.type == :bool && !isempty(lstrip(p.cli_flag, '-'))]))
                             _exec_row!(st_op, row_idx, spec.id, _stable_json_str(spec.path),
                                        string(spec.pillar), Int(Friedman.PILLAR_BITS[spec.pillar]),
                                        Float64(entry["authority"]), spec.accepts_handle,
                                        spec.produces_handle, spec.supports_plot, ufn,
-                                       spec.summary, _stable_json_str(spec.tags), cid)
+                                       spec.summary, _stable_json_str(spec.tags), cid,
+                                       _stable_json_str(flag_names), _stable_json_str(bool_flag_names))
 
                             alias_extra, author_extra, prose_extra = _extra_meta_facets(spec, harvest)
                             id_toks = replace(spec.id, r"[._-]" => " ") * " " * spec.id

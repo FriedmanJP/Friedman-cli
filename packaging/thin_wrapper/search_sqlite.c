@@ -235,11 +235,13 @@ typedef struct {
     int                   has_okf_fts;
     int                   has_okf_concepts;
     int                   has_okf_extended;
+    int                   has_op_flags;
+    int                   has_op_bool_flags;
     frdc_concept_cache_t *concepts;
     size_t                n_concepts;
 } frdc_db_cache_t;
 
-static frdc_db_cache_t g_db_cache = {NULL, NULL, -1, -1, 0U, 0, 0, 0, 0, 0, 0, NULL, 0U};
+static frdc_db_cache_t g_db_cache = {NULL, NULL, -1, -1, 0U, 0, 0, 0, 0, 0, 0, 0, 0, NULL, 0U};
 
 static int build_padded_tokens(const char *raw, sbuf_t *out);
 
@@ -334,6 +336,8 @@ static void db_cache_reset_locked(void) {
     g_db_cache.has_okf_fts = 0;
     g_db_cache.has_okf_concepts = 0;
     g_db_cache.has_okf_extended = 0;
+    g_db_cache.has_op_flags = 0;
+    g_db_cache.has_op_bool_flags = 0;
 }
 
 static void load_cached_concepts(frdc_db_cache_t *c) {
@@ -447,6 +451,18 @@ static void load_db_table_flags(frdc_db_cache_t *c) {
             sqlite3_finalize(istmt);
         }
         c->has_okf_extended = (col_mask == 15) ? 1 : 0;
+    }
+    {
+        static const char *sql_ops_info = "PRAGMA table_info(ops)";
+        sqlite3_stmt *ostmt = NULL;
+        if (sqlite3_prepare_v2(c->db, sql_ops_info, -1, &ostmt, NULL) == SQLITE_OK) {
+            while (sqlite3_step(ostmt) == SQLITE_ROW) {
+                const char *cname = col_text_safe(ostmt, 1);
+                if (strcmp(cname, "flags_json") == 0) c->has_op_flags = 1;
+                else if (strcmp(cname, "bool_flags_json") == 0) c->has_op_bool_flags = 1;
+            }
+            sqlite3_finalize(ostmt);
+        }
     }
     load_cached_concepts(c);
 }
@@ -1317,6 +1333,174 @@ cleanup:
     return rc;
 }
 
+static int is_flag_boost_stopword(const char *s) {
+    if (!s || strlen(s) < 2U) return 1;
+    static const char *const short_stops[] = {
+        "an", "as", "at", "by", "in", "is", "no", "of", "on", "or", "to"
+    };
+    for (size_t i = 0U; i < sizeof(short_stops) / sizeof(short_stops[0]); i++) {
+        if (strcmp(s, short_stops[i]) == 0) return 1;
+    }
+    return 0;
+}
+
+static int json_string_array_contains(const char *arr_json, const char *needle) {
+    if (!arr_json || !needle || needle[0] == '\0') return 0;
+    if (strpbrk(needle, "\"\\") != NULL) return 0;
+    size_t nlen = strlen(needle);
+    if (nlen > 120U) return 0;
+    char qbuf[128];
+    qbuf[0] = '"';
+    memcpy(qbuf + 1U, needle, nlen);
+    qbuf[nlen + 1U] = '"';
+    qbuf[nlen + 2U] = '\0';
+    return strstr(arr_json, qbuf) != NULL;
+}
+
+static int append_sql_like_escaped(sbuf_t *out, const char *s) {
+    for (size_t i = 0U; s[i] != '\0'; i++) {
+        char c = s[i];
+        if (c == '%' || c == '_' || c == '\\') {
+            if (sbuf_append_c(out, '\\') != 0) return -1;
+        }
+        if (sbuf_append_c(out, c) != 0) return -1;
+    }
+    return 0;
+}
+
+static int build_bool_flag_implied_json(const char *flag, sbuf_t *out) {
+    if (sbuf_append_s(out, "{\"") != 0) return -1;
+    for (size_t i = 0U; flag[i] != '\0'; i++) {
+        char c = (flag[i] == '-') ? '_' : flag[i];
+        if (c == '"' || c == '\\') return -1;
+        if (sbuf_append_c(out, c) != 0) return -1;
+    }
+    return sbuf_append_s(out, "\":true}");
+}
+
+static int run_flag_token_boost_tier(
+    const frdc_db_cache_t *dbc,
+    const tok_vec_t *tokens,
+    uint32_t pillar_mask,
+    match_vec_t *out)
+{
+    if (!dbc->has_op_flags || tokens->count < 2U) return FRDC_SEARCH_OK;
+
+    const char *sql = dbc->has_op_bool_flags
+        ? "SELECT op_row, op_id, path_json, pillar, authority, "
+          "       summary, tags_json, primary_concept_id, "
+          "       flags_json, bool_flags_json "
+          "FROM ops "
+          "WHERE (op_id = ?1 OR op_id LIKE ?2 ESCAPE '\\') AND (pillar_bit & ?3) != 0 "
+          "ORDER BY authority DESC, op_id ASC"
+        : "SELECT op_row, op_id, path_json, pillar, authority, "
+          "       summary, tags_json, primary_concept_id, "
+          "       flags_json "
+          "FROM ops "
+          "WHERE (op_id = ?1 OR op_id LIKE ?2 ESCAPE '\\') AND (pillar_bit & ?3) != 0 "
+          "ORDER BY authority DESC, op_id ASC";
+
+    sqlite3_stmt *stmt = NULL;
+    if (sqlite3_prepare_v2(dbc->db, sql, -1, &stmt, NULL) != SQLITE_OK) {
+        return FRDC_SEARCH_OK; /* Graceful fallback on unexpected schema drift */
+    }
+
+    sbuf_t prefix = {NULL, 0, 0};
+    sbuf_t like_pat = {NULL, 0, 0};
+    sbuf_t flag = {NULL, 0, 0};
+    sbuf_t hint = {NULL, 0, 0};
+    sbuf_t implied = {NULL, 0, 0};
+    int rc = FRDC_SEARCH_OK;
+
+    for (size_t split = tokens->count - 1U; split >= 1U; split--) {
+        prefix.len = 0U;
+        like_pat.len = 0U;
+        flag.len = 0U;
+
+        for (size_t i = 0U; i < split; i++) {
+            if (i > 0U && sbuf_append_c(&prefix, '.') != 0) {
+                rc = FRDC_SEARCH_ERR_NOMEM;
+                goto cleanup;
+            }
+            if (sbuf_append_s(&prefix, tokens->items[i]) != 0) {
+                rc = FRDC_SEARCH_ERR_NOMEM;
+                goto cleanup;
+            }
+        }
+        for (size_t i = split; i < tokens->count; i++) {
+            if (i > split && sbuf_append_c(&flag, '-') != 0) {
+                rc = FRDC_SEARCH_ERR_NOMEM;
+                goto cleanup;
+            }
+            if (sbuf_append_s(&flag, tokens->items[i]) != 0) {
+                rc = FRDC_SEARCH_ERR_NOMEM;
+                goto cleanup;
+            }
+        }
+
+        if (!flag.data || is_flag_boost_stopword(flag.data)) continue;
+        if (append_sql_like_escaped(&like_pat, prefix.data) != 0 ||
+            sbuf_append_s(&like_pat, ".%") != 0) {
+            rc = FRDC_SEARCH_ERR_NOMEM;
+            goto cleanup;
+        }
+
+        sqlite3_reset(stmt);
+        sqlite3_clear_bindings(stmt);
+        sqlite3_bind_text(stmt, 1, prefix.data, -1, SQLITE_STATIC);
+        sqlite3_bind_text(stmt, 2, like_pat.data, -1, SQLITE_STATIC);
+        sqlite3_bind_int64(stmt, 3, (sqlite3_int64)pillar_mask);
+
+        int matched_any = 0;
+        while (sqlite3_step(stmt) == SQLITE_ROW) {
+            const char *flags_json = col_text_safe(stmt, 8);
+            if (!json_string_array_contains(flags_json, flag.data)) continue;
+            matched_any = 1;
+
+            match_item_t *m = match_vec_get_or_add(out, stmt, 0);
+            if (!m) {
+                rc = FRDC_SEARCH_ERR_NOMEM;
+                goto cleanup;
+            }
+            /* Strong boost for <prefix> <flag> queries; authority breaks ties. */
+            m->score += 45.0 + m->authority * 20.0;
+            match_set_tier(m, TIER_FTS);
+
+            if (!m->required_flags_hint || m->required_flags_hint[0] == '\0') {
+                hint.len = 0U;
+                if (sbuf_append_s(&hint, "--") != 0 ||
+                    sbuf_append_s(&hint, flag.data) != 0 ||
+                    replace_str(&m->required_flags_hint, hint.data) != 0) {
+                    rc = FRDC_SEARCH_ERR_NOMEM;
+                    goto cleanup;
+                }
+            }
+            if (dbc->has_op_bool_flags &&
+                (!m->implied_params_json || m->implied_params_json[0] == '\0')) {
+                const char *bool_flags_json = col_text_safe(stmt, 9);
+                if (json_string_array_contains(bool_flags_json, flag.data)) {
+                    implied.len = 0U;
+                    if (build_bool_flag_implied_json(flag.data, &implied) != 0 ||
+                        replace_str(&m->implied_params_json, implied.data) != 0) {
+                        rc = FRDC_SEARCH_ERR_NOMEM;
+                        goto cleanup;
+                    }
+                }
+            }
+        }
+        if (matched_any) break;
+    }
+
+cleanup:
+    sqlite3_finalize(stmt);
+    sbuf_free(&prefix);
+    sbuf_free(&like_pat);
+    sbuf_free(&flag);
+    sbuf_free(&hint);
+    sbuf_free(&implied);
+    return rc;
+}
+
 static int run_search_core(
     const frdc_db_cache_t *dbc,
     const char *query_utf8,
@@ -1373,6 +1557,9 @@ static int run_search_core(
     if (rc != FRDC_SEARCH_OK) goto cleanup;
 
     rc = run_fts_tier(db, &tokens, pillar_mask, out);
+    if (rc != FRDC_SEARCH_OK) goto cleanup;
+
+    rc = run_flag_token_boost_tier(dbc, &tokens, pillar_mask, out);
     if (rc != FRDC_SEARCH_OK) goto cleanup;
 
     /* Apply reviewed authority prior strictly to matched candidates. */
@@ -1934,6 +2121,13 @@ FRDC_SQLITE_API int frdc_search_suggest_op_json(
         for (size_t i = 0; i < suggs.count; i++) {
             if (i > 0) (void)sbuf_append_s(&hint, ", ");
             (void)sbuf_append_s(&hint, suggs.items[i]);
+            if (i == 0 && top_op && strcmp(suggs.items[0], top_op) == 0) {
+                build_implied_hint_suffix(top_implied, &hint);
+            }
+        }
+        if (top_flags && top_flags[0] != '\0') {
+            (void)sbuf_append_s(&hint, "; consider ");
+            (void)sbuf_append_s(&hint, top_flags);
         }
         (void)sbuf_append_c(&hint, '?');
     } else {
