@@ -432,13 +432,14 @@ end
 
 function _table_payload_to_dict(tp::TablePayload, layout::Symbol)::Dict{String,Any}
     d = Dict{String,Any}(
-        "name" => tp.name,
-        "layout" => string(layout),
-        "schema" => tp.schema,
-        "nrows_total" => tp.nrows_total,
-        "nrows_returned" => tp.nrows_returned,
-        "truncated" => tp.truncated,
+        "name" => tp.name, "layout" => string(layout), "schema" => tp.schema,
+        "nrows_total" => tp.nrows_total, "nrows_returned" => tp.nrows_returned, "truncated" => tp.truncated,
     )
+    (tp.conf_level !== nothing && isfinite(tp.conf_level) && 0.0 < tp.conf_level < 1.0) && (d["conf_level"] = tp.conf_level)
+    (tp.band_type !== nothing && !isempty(tp.band_type)) && (d["band_type"] = tp.band_type)
+    (tp.crit_value !== nothing && isfinite(tp.crit_value)) && (d["crit_value"] = tp.crit_value)
+    nf = _collect_table_nonfinite(tp.columns, tp.nrows_returned)
+    !isempty(nf) && (d["nonfinite"] = nf)
     if layout == :rows
         cnames = keys(tp.columns)
         d["rows"] = Vector{Any}[Any[getfield(tp.columns, c)[r] for c in cnames] for r in 1:tp.nrows_returned]
@@ -507,23 +508,16 @@ function _run_dag_node(
 
         report_raw = get(node, "report", nothing)
         if report_raw !== nothing && report_raw !== false
-            if report_raw isa AbstractDict
-                backend = Symbol(lowercase(String(get(report_raw, "backend", "text"))))
-                rep_text, rep_warns = render_report(
-                    obj;
-                    backend = backend,
-                    conf_level = get(report_raw, "conf_level", nothing),
-                    repro = get(report_raw, "repro", nothing),
-                    max_rows = get(report_raw, "max_rows", nothing),
-                )
-                node_reports[string(backend)] = rep_text
-                append!(node_warnings, rep_warns)
-            else
-                backend = report_raw isa AbstractString ? Symbol(lowercase(String(report_raw))) : :text
-                rep_text, rep_warns = render_report(obj; backend = backend)
-                node_reports[string(backend)] = rep_text
-                append!(node_warnings, rep_warns)
+            is_rd = report_raw isa AbstractDict
+            backend = is_rd ? Symbol(lowercase(String(get(report_raw, "backend", "text")))) :
+                (report_raw isa AbstractString ? Symbol(lowercase(String(report_raw))) : :text)
+            rep_text, rep_warns = with_execution_context(node_ctx) do
+                is_rd ? render_report(obj; backend = backend, conf_level = get(report_raw, "conf_level", nothing),
+                    repro = get(report_raw, "repro", nothing), max_rows = get(report_raw, "max_rows", nothing)) :
+                    render_report(obj; backend = backend)
             end
+            node_reports[string(backend)] = rep_text
+            _append_unique_warnings!(node_warnings, rep_warns)
         end
 
         plot_raw = get(node, "plot", nothing)
@@ -563,17 +557,19 @@ function _run_dag_node(
                 Symbol(lowercase(String(emit_raw["table_layout"]))) : node_ctx.table_layout
             emit_ctx = (emit_detail == node_ctx.detail && emit_layout == node_ctx.table_layout) ?
                 node_ctx : child_context(node_ctx; detail = emit_detail, table_layout = emit_layout)
-            node_env = ok_envelope(
-                op_id, obj, emit_ctx;
-                reports = node_reports, artifacts = node_artifacts, warnings = node_warnings,
-                view = is_d ? get(emit_raw, "view", nothing) : nothing,
-                select = is_d ? get(emit_raw, "select", nothing) : nothing,
-                horizons = is_d ? get(emit_raw, "horizons", nothing) : nothing,
-                shocks = is_d ? get(emit_raw, "shocks", nothing) : nothing,
-                vars = is_d ? get(emit_raw, "vars", nothing) : nothing,
-                max_rows = is_d ? get(emit_raw, "max_rows", nothing) : nothing,
-                repro_manifest = repro_manifest,
-            )
+            node_env = with_execution_context(emit_ctx) do
+                ok_envelope(
+                    op_id, obj, emit_ctx;
+                    reports = node_reports, artifacts = node_artifacts, warnings = node_warnings,
+                    view = is_d ? get(emit_raw, "view", nothing) : nothing,
+                    select = is_d ? get(emit_raw, "select", nothing) : nothing,
+                    horizons = is_d ? get(emit_raw, "horizons", nothing) : nothing,
+                    shocks = is_d ? get(emit_raw, "shocks", nothing) : nothing,
+                    vars = is_d ? get(emit_raw, "vars", nothing) : nothing,
+                    max_rows = is_d ? get(emit_raw, "max_rows", nothing) : nothing,
+                    repro_manifest = repro_manifest,
+                )
+            end
             if emit_ctx !== node_ctx
                 _append_unique_warnings!(node_warnings, take_warnings!(emit_ctx))
                 emit_stderr = take_stderr_string!(emit_ctx)

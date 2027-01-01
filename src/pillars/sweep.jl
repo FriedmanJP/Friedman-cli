@@ -396,7 +396,9 @@ function _sw_eval_op_point(
         obj = raw_res isa HandlerResult ? raw_res.value : raw_res
         cmap = Dict{String,Float64}(_extract_scalar_metrics(obj))
         mvals = Float64[_extract_metric_path(obj, mp; canon = cmap) for mp in metrics]
-        pt_warns = take_warnings!(pt_ctx)
+        pt_warns = String[]
+        raw_res isa HandlerResult && _append_unique_warnings!(pt_warns, raw_res.warnings)
+        _append_unique_warnings!(pt_warns, take_warnings!(pt_ctx))
         (ok = true, status = "ok", metrics = mvals, canon = cmap,
             elapsed_ms = Float64(time_ns() - t0) / 1.0e6, obj = obj, warn = nothing,
             warnings = pt_warns, stderr_text = take_stderr_string!(pt_ctx))

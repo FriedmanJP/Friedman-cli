@@ -271,52 +271,34 @@ function execute_op(
             if !haskey(reports, fmt_key) &&
                (_is_columnar_namedtuple(obj) || obj isa NamedTuple || _is_columnar_dict(obj) ||
                 hasmethod(MEM.report, Tuple{IO,typeof(obj)}))
-                rep_text, rep_warns = render_report(
-                    obj;
-                    backend = ctx.format,
-                    conf_level = req_conf_f,
-                    max_rows = max_rows,
-                )
+                rep_text, rep_warns = with_execution_context(ctx) do
+                    render_report(obj; backend = ctx.format, conf_level = req_conf_f, max_rows = max_rows)
+                end
                 reports[fmt_key] = rep_text
                 _append_unique_warnings!(warnings, rep_warns)
             end
         end
         _append_unique_warnings!(warnings, take_warnings!(ctx))
 
-        env = if _OK_ENV_ACCEPTS_CONF
-            ok_envelope(
-                op_str,
-                obj,
-                ctx;
-                reports = reports,
-                artifacts = artifacts,
-                warnings = warnings,
-                view = view,
-                select = select,
-                horizons = horizons,
-                shocks = shocks,
-                vars = vars,
-                max_rows = max_rows,
-                repro_manifest = repro_manifest,
-                conf_level = req_conf_f,
-            )
-        else
-            ok_envelope(
-                op_str,
-                obj,
-                ctx;
-                reports = reports,
-                artifacts = artifacts,
-                warnings = warnings,
-                view = view,
-                select = select,
-                horizons = horizons,
-                shocks = shocks,
-                vars = vars,
-                max_rows = max_rows,
-                repro_manifest = repro_manifest,
-            )
+        env = with_execution_context(ctx) do
+            if _OK_ENV_ACCEPTS_CONF
+                ok_envelope(
+                    op_str, obj, ctx;
+                    reports = reports, artifacts = artifacts, warnings = warnings,
+                    view = view, select = select, horizons = horizons, shocks = shocks,
+                    vars = vars, max_rows = max_rows, repro_manifest = repro_manifest,
+                    conf_level = req_conf_f,
+                )
+            else
+                ok_envelope(
+                    op_str, obj, ctx;
+                    reports = reports, artifacts = artifacts, warnings = warnings,
+                    view = view, select = select, horizons = horizons, shocks = shocks,
+                    vars = vars, max_rows = max_rows, repro_manifest = repro_manifest,
+                )
+            end
         end
+        _append_unique_warnings!(env.warnings, take_warnings!(ctx))
         return apply_output_budget_spill(env, ctx; obj = obj)
     catch ex
         err = map_exception(ex; op = op_str)
