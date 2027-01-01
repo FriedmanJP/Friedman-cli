@@ -108,6 +108,13 @@ function _handle_panel_reg(params::Dict{Symbol,Any}, ctx::ExecutionContext)
     _rp_check_conf_level(params)
     pd = _rp_load_panel(params, ctx)
     indep = isempty(params[:indepvars]) ? String[v for v in pd.varnames if v != params[:depvar]] : params[:indepvars]
+    if params[:collinearity] === :error && !isempty(indep)
+        x_idx = Int[_rp_find_col(pd.varnames, c, "indepvars") for c in indep]
+        raw_X = Matrix{Float64}(pd.data[:, x_idx])
+        good = Bool[all(isfinite, @view raw_X[i, :]) for i in 1:size(raw_X, 1)]
+        X_chk = count(good) == size(raw_X, 1) ? raw_X : raw_X[good, :]
+        size(X_chk, 1) >= 2 && check_design_conditioning(X_chk, indep, :error; op = "estimate.regression.panel-reg")
+    end
     kw = Pair{Symbol,Any}[
         :model => params[:model], :twoway => params[:twoway],
         :absorb => Symbol[Symbol(a) for a in params[:absorb]],
@@ -143,11 +150,33 @@ end
 
 function _handle_did(params::Dict{Symbol,Any}, ctx::ExecutionContext)
     pd = _rp_load_panel(params, ctx)
-    return MEM.estimate_did(pd, params[:outcome], params[:treatment];
+    res = MEM.estimate_did(pd, params[:outcome], params[:treatment];
         method = params[:method], leads = params[:leads], horizon = params[:horizon],
         covariates = params[:covariates], control_group = params[:control_group],
         cluster = params[:cluster], conf_level = params[:conf_level], n_boot = params[:n_boot],
         base_period = params[:base_period], collinearity = params[:collinearity], rng = ctx.rng)
+    cband = Bool(params[:cband])
+    agg = params[:aggregate]::Symbol
+    warns = String[]
+    if res.method === :callaway_santanna
+        all_times = sort!(unique(Int.(pd.time_id)))
+        if agg !== :dynamic
+            cell_ng, agg_views = compute_cs_aggregates(pd, params[:treatment], res, all_times, agg;
+                covariates = params[:covariates], base_period = params[:base_period])
+            register_did_view_opts!(res, (cband = cband, aggregate = agg, all_times = all_times, cell_ng = cell_ng, aggregates = agg_views))
+            push!(warns, "CS aggregate view(s) ($(agg)) provide cohort-size-weighted point estimates only; std_error/p_value/CIs are null (upstream MEM#1184 adds DR influence-function SEs).")
+        else
+            register_did_view_opts!(res, (cband = cband, aggregate = agg, all_times = all_times))
+        end
+        if !cband
+            push!(warns, "--cband false renders pointwise normal CIs in JSON output; any --save .jld2 artifact retains MacroEconometricModels' fitted DIDResult (simultaneous bands).")
+        end
+    else
+        res.method === :bjs && register_did_view_opts!(res, (cband = true, aggregate = :dynamic, all_times = sort!(unique(Int.(pd.time_id)))))
+        !cband && push!(warns, "--cband false has no effect for method '$(res.method)'; this estimator already reports pointwise normal intervals.")
+        agg !== :dynamic && push!(warns, "--aggregate $(agg) is only supported for method 'callaway_santanna'; returning dynamic event-time view for '$(res.method)'.")
+    end
+    return isempty(warns) ? res : HandlerResult(res; warnings = warns)
 end
 
 function _handle_did_event_study(params::Dict{Symbol,Any}, ctx::ExecutionContext)
@@ -463,7 +492,7 @@ function register_regression_panel_gmm_ops!()::Nothing
         _rp_p(:depvar, :string; req = true, desc = "Binary dependent variable column (0/1)."),
         _rp_p(:indepvars, :array_string; def = String[], desc = "Regressor columns."),
         _rp_p(:model, :symbol; def = :pooled, ch = ["pooled", "fe", "re", "cre"], desc = "Panel logit estimator.", ukw = :model),
-        _rp_p(:cov_type, :symbol; def = :cluster, desc = "Covariance estimator.", ukw = :cov_type),
+        _rp_p(:cov_type, :symbol; def = :cluster, ch = ["ols", "mle", "cluster"], desc = "Covariance estimator.", ukw = :cov_type),
         _rp_p(:max_iter, :int; def = 2000, desc = "Maximum MLE iterations.", ukw = :max_iter),
         _rp_p(:tol, :float; desc = "Convergence tolerance.", ukw = :tol),
         _rp_p(:n_quadrature, :int; def = 12, desc = "Gauss-Hermite quadrature nodes (RE/CRE).", ukw = :n_quadrature),
@@ -474,7 +503,7 @@ function register_regression_panel_gmm_ops!()::Nothing
         _rp_p(:depvar, :string; req = true, desc = "Binary dependent variable column (0/1)."),
         _rp_p(:indepvars, :array_string; def = String[], desc = "Regressor columns."),
         _rp_p(:model, :symbol; def = :pooled, ch = ["pooled", "re", "cre"], desc = "Panel probit estimator.", ukw = :model),
-        _rp_p(:cov_type, :symbol; def = :cluster, desc = "Covariance estimator.", ukw = :cov_type),
+        _rp_p(:cov_type, :symbol; def = :cluster, ch = ["ols", "mle", "cluster"], desc = "Covariance estimator.", ukw = :cov_type),
         _rp_p(:max_iter, :int; def = 200, desc = "Maximum MLE iterations.", ukw = :max_iter),
         _rp_p(:tol, :float; desc = "Convergence tolerance.", ukw = :tol),
         _rp_p(:n_quadrature, :int; def = 12, desc = "Gauss-Hermite quadrature nodes (RE/CRE).", ukw = :n_quadrature),
@@ -491,9 +520,11 @@ function register_regression_panel_gmm_ops!()::Nothing
         _rp_p(:control_group, :symbol; def = :never_treated, ch = ["never_treated", "not_yet_treated"], desc = "Comparison control group.", ukw = :control_group),
         _rp_p(:cluster, :symbol; def = :unit, ch = ["unit", "time", "twoway"], desc = "Cluster SE dimension.", ukw = :cluster),
         _rp_p(:conf_level, :float; def = 0.90, desc = "Confidence level (micro default 0.90).", ukw = :conf_level),
-        _rp_p(:n_boot, :int; def = 200, desc = "Bootstrap replications (did_multiplegt).", ukw = :n_boot),
+        _rp_p(:n_boot, :int; def = 200, desc = "Bootstrap replications (callaway_santanna simultaneous uniform bands and did_multiplegt SEs).", ukw = :n_boot),
         _rp_p(:base_period, :symbol; def = :varying, ch = ["varying", "universal"], desc = "Callaway-Sant'Anna base period.", ukw = :base_period),
         _rp_p(:collinearity, :symbol; def = :omit, ch = ["omit", "error"], desc = "Collinearity policy.", ukw = :collinearity),
+        _rp_p(:cband, :bool; def = true, desc = "Emit simultaneous sup-t uniform bands for callaway_santanna (false = pointwise normal z-bands)."),
+        _rp_p(:aggregate, :symbol; def = :dynamic, ch = ["dynamic", "simple", "group", "calendar", "all"], desc = "Callaway-Sant'Anna aggregation view(s): dynamic (event-time), simple, group, calendar, or all."),
     ]), "Estimate staggered Difference-in-Differences (TWFE, CS, SA, BJS, dCDH).",
         ["regression", "did", "causal", "panel", "estimate"]; extra_ukw = [:rng])
 
@@ -577,7 +608,7 @@ function register_regression_panel_gmm_ops!()::Nothing
         _rp_p(:asym_pairs, :json; desc = "'auto' or JSON array of [i,j] asymmetric moment pairs.", ukw = :asym_pairs),
         _rp_p(:sym_pairs, :json; desc = "'auto' or JSON array of [i,j] symmetric moment pairs.", ukw = :sym_pairs),
         _rp_p(:moment_selection, :symbol; def = :msc_rmsc, ch = ["msc_rmsc", "rmsc_seq", "none"], desc = "Moment selection rule.", ukw = :moment_selection),
-        _rp_p(:kernel, :symbol; def = :bartlett, desc = "HAC kernel.", ukw = :kernel),
+        _rp_p(:kernel, :symbol; def = :bartlett, ch = ["bartlett", "parzen", "qs", "quadratic_spectral", "tukey_hanning"], desc = "HAC kernel.", ukw = :kernel),
         _rp_p(:bandwidth, :string; def = "auto", desc = "HAC bandwidth ('auto' or number).", ukw = :bandwidth),
         _rp_p(:max_iter, :int; def = 100, desc = "Maximum optimizer iterations.", ukw = :max_iter),
         _rp_p(:tol, :float; def = 1e-7, desc = "Convergence tolerance.", ukw = :tol),
@@ -663,7 +694,7 @@ function register_regression_panel_gmm_ops!()::Nothing
         _rp_p(:form, :symbol; def = :b_model, ch = ["b_model", "a_model"], desc = "Structural parameterization.", ukw = :form),
         _rp_p(:weighting, :symbol; def = :two_step, ch = ["two_step", "iterated", "cue"], desc = "GMM weighting scheme.", ukw = :weighting),
         _rp_p(:method, :symbol; def = :msc_rmsc, ch = ["msc_rmsc", "rmsc_seq"], desc = "Moment selection criterion.", ukw = :method),
-        _rp_p(:kernel, :symbol; def = :bartlett, desc = "HAC kernel.", ukw = :kernel),
+        _rp_p(:kernel, :symbol; def = :bartlett, ch = ["bartlett", "parzen", "qs", "quadratic_spectral", "tukey_hanning"], desc = "HAC kernel.", ukw = :kernel),
         _rp_p(:bandwidth, :string; def = "auto", desc = "HAC bandwidth ('auto' or number).", ukw = :bandwidth),
         _rp_p(:alpha, :float; def = 0.05, desc = "Significance level for sequential RMSC.", ukw = :alpha),
         _rp_p(:max_iter, :int; def = 100, desc = "Maximum iterations.", ukw = :max_iter),
