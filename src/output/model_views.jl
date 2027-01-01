@@ -15,7 +15,7 @@ function _make_view(
     vals = Any[name, columns]
     if conf_level !== nothing && !(conf_level isa Bool)
         cl = Float64(conf_level)
-        if isfinite(cl)
+        if isfinite(cl) && 0.0 < cl < 1.0
             push!(syms, :conf_level)
             push!(vals, cl)
         end
@@ -259,8 +259,8 @@ function _views_for_threshold_model(m::MEM.ThresholdModel, conf_level::Union{Not
     ci_lo = gci isa Tuple && length(gci) >= 1 ? Float64(gci[1]) : NaN
     ci_hi = gci isa Tuple && length(gci) >= 2 ? Float64(gci[2]) : NaN
     lin = _safe_getprop(m, :linearity, nothing)
-    lin_stat = lin === nothing ? NaN : Float64(_safe_getprop(lin, :statistic, _safe_getprop(lin, :sup_f, NaN)))
-    lin_pval = lin === nothing ? NaN : Float64(_safe_getprop(lin, :pvalue, _safe_getprop(lin, :p_value, NaN)))
+    lin_stat = lin === nothing ? NaN : Float64(_safe_getprop(lin, :sup_lm, _safe_getprop(lin, :statistic, NaN)))
+    lin_pval = lin === nothing ? NaN : Float64(_safe_getprop(lin, :pvalue_lm, _safe_getprop(lin, :pvalue, NaN)))
     extra = _RichTableView[
         _row_kv_view("thresholds", Pair{Symbol,Any}[
             :gamma => Float64(_safe_getprop(m, :gamma, NaN)),
@@ -293,20 +293,21 @@ end
 
 function _views_for_statespace_model(m::MEM.StateSpaceModel, conf_level::Union{Nothing,Real})::Vector{_RichTableView}
     n_st = Int(_safe_getprop(m, :n_state, 0))
+    T_obs = Int(_safe_getprop(m, :T_obs, 0))
     extra = _RichTableView[_row_kv_view("fit", Pair{Symbol,Any}[
         :method => string(_safe_getprop(m, :method, :unknown)),
         :init_mode => string(_safe_getprop(m, :init_mode, :unknown)),
         :loglik => Float64(_safe_getprop(m, :loglik, NaN)),
         :n_obs => Int(_safe_getprop(m, :n_obs, 0)),
         :n_state => n_st,
-        :T_obs => Int(_safe_getprop(m, :T_obs, 0)),
+        :T_obs => T_obs,
         :converged => Bool(_safe_getprop(m, :converged, false)),
     ])]
     for (vname, sym) in (("smoothed_state", :smoothed_state), ("filtered_state", :filtered_state))
         M = _safe_getprop(m, sym, nothing)
         if M isa AbstractMatrix && !isempty(M)
             nr, nc = size(M)
-            by_row = (nr == n_st) || (nc != n_st && nr <= nc)
+            by_row = (nc != n_st && nr == n_st && (T_obs == 0 || nc == T_obs))
             ns = by_row ? nr : nc
             nt = by_row ? nc : nr
             syms = vcat([:t], Symbol[Symbol("state_$(i)") for i in 1:ns])
@@ -512,7 +513,8 @@ function _views_for_irf_band(obj, conf_level::Union{Nothing,Real})::Vector{_Rich
         ql = _safe_getprop(obj, :quantile_levels, Float64[])
         if ql isa AbstractVector && length(ql) >= 2
             bt = "credible"
-            cl = round(Float64(ql[end] - ql[1]); digits = 6)
+            spread = round(Float64(maximum(ql) - minimum(ql)); digits = 6)
+            cl = (isfinite(spread) && 0.0 < spread < 1.0) ? spread : nothing
         else
             bt = "none"
         end

@@ -108,12 +108,12 @@ function _handle_panel_reg(params::Dict{Symbol,Any}, ctx::ExecutionContext)
     _rp_check_conf_level(params)
     pd = _rp_load_panel(params, ctx)
     indep = isempty(params[:indepvars]) ? String[v for v in pd.varnames if v != params[:depvar]] : params[:indepvars]
-    if params[:collinearity] === :error && !isempty(indep)
+    if !isempty(indep)
         x_idx = Int[_rp_find_col(pd.varnames, c, "indepvars") for c in indep]
         raw_X = Matrix{Float64}(pd.data[:, x_idx])
         good = Bool[all(isfinite, @view raw_X[i, :]) for i in 1:size(raw_X, 1)]
         X_chk = count(good) == size(raw_X, 1) ? raw_X : raw_X[good, :]
-        size(X_chk, 1) >= 2 && check_design_conditioning(X_chk, indep, :error; op = "estimate.regression.panel-reg")
+        size(X_chk, 1) >= 2 && check_design_conditioning(X_chk, indep, params[:collinearity]; op = "estimate.regression.panel-reg")
     end
     kw = Pair{Symbol,Any}[
         :model => params[:model], :twoway => params[:twoway],
@@ -127,7 +127,9 @@ function _handle_panel_reg(params::Dict{Symbol,Any}, ctx::ExecutionContext)
         :pca_max_components => params[:pca_max_components],
     ]
     params[:bandwidth] !== nothing && push!(kw, :bandwidth => params[:bandwidth])
-    return MEM.estimate_panel_reg(pd, params[:depvar], indep; kw...)
+    res = MEM.estimate_panel_reg(pd, params[:depvar], indep; kw...)
+    warn_omitted_collinear_terms!(res, hasproperty(res, :varnames) ? res.varnames : indep; op = "estimate.regression.panel-reg")
+    return res
 end
 
 function _handle_panel_iv(params::Dict{Symbol,Any}, ctx::ExecutionContext)
