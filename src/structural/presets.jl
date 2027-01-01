@@ -540,14 +540,18 @@ function build_preset(
         ksym = Symbol(strip(string(raw_k)))
         if !(ksym in valid_kws)
             bad_key = _escape_json_pointer_token(string(raw_k))
-            best_kw = _closest_candidate(string(ksym), valid_kws)
-            patch = if best_kw === nothing
-                Dict{String,Any}[Dict{String,Any}("op" => "remove", "path" => "/params/overrides/$(bad_key)")]
-            else
+            raw_best_kw = _closest_candidate(string(ksym), valid_kws)
+            best_kw = (raw_best_kw !== nothing && _edit_distance(string(ksym), raw_best_kw) <= max(3, cld(length(string(ksym)), 2))) ? raw_best_kw : nothing
+            patch = if best_kw !== nothing && !_jhas(overrides, Symbol(best_kw))
                 Dict{String,Any}[
-                    Dict{String,Any}("op" => "remove", "path" => "/params/overrides/$(bad_key)"),
-                    Dict{String,Any}("op" => "add", "path" => "/params/overrides/$(_escape_json_pointer_token(best_kw))", "value" => raw_v),
+                    Dict{String,Any}(
+                        "op" => "move",
+                        "from" => "/params/overrides/$(bad_key)",
+                        "path" => "/params/overrides/$(_escape_json_pointer_token(best_kw))",
+                    ),
                 ]
+            else
+                Dict{String,Any}[Dict{String,Any}("op" => "remove", "path" => "/params/overrides/$(bad_key)")]
             end
             throw(FrdcError(
                 "usage/invalid-preset-override",

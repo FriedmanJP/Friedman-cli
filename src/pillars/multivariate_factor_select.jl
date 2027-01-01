@@ -6,6 +6,15 @@
 
 const _MVF_FREQ_CHOICES = ["daily", "weekly", "monthly", "quarterly", "semiannual", "yearly", "mixed", "other"]
 const _MVF_KERNEL_CHOICES = ["bartlett", "parzen", "tukey"]
+const _MVF_SDFM_ID_CHOICES = [
+    "cholesky", "sign", "narrative", "long_run", "proxy", "max_share",
+    "fastica", "jade", "sobi", "dcov", "hsic",
+    "student_t", "mixture_normal", "mixture_normal_asym", "pml", "skew_normal", "nongaussian_ml", "lms",
+    "gmm_moments", "lewis_tvv", "sv_em",
+    "markov_switching", "garch", "smooth_transition", "external_volatility",
+    "arias", "uhlig",
+]
+const _MVF_GDFMI1_ID_CHOICES = ["permanent_transitory", "cholesky", "long_run", "sign", "proxy"]
 
 function _mvf_p(name::Symbol, type::Symbol = :string; required::Bool = false, default = nothing, choices = nothing, desc::String = "", uk::Union{Nothing,Symbol} = nothing)::ParamSpec
     return ParamSpec(name; type = type, required = required, default = default, choices = choices, description = desc, upstream_kwarg = uk)
@@ -418,7 +427,7 @@ function register_multivariate_factor_select_ops!()::Nothing
             _mvf_p(:dynamic_factors, :string; default = "2", desc = "Dynamic factor count q or 'auto'."),
             _mvf_p(:q_method, :symbol; default = :hallin_liska, choices = ["hallin_liska", "bai_ng", "amengual_watson"], desc = "Dynamic factor selection criterion when dynamic_factors='auto'.", uk = :q_method),
             _mvf_p(:q_max, :int; default = 8, desc = "Max q when dynamic_factors='auto'.", uk = :q_max),
-            _mvf_p(:identification, :symbol; default = :cholesky, desc = "Structural identification scheme.", uk = :identification),
+            _mvf_p(:identification, :symbol; default = :cholesky, choices = _MVF_SDFM_ID_CHOICES, desc = "Structural identification scheme.", uk = :identification),
             _mvf_p(:lags, :string; default = "auto", desc = "Factor VAR lag order ('auto' or integer).", uk = :p),
             _mvf_p(:max_lags, :int; desc = "Maximum lag order when lags='auto'.", uk = :p_max),
             _mvf_p(:check_stability, :bool; default = true, desc = "Check factor VAR stability.", uk = :check_stability),
@@ -483,7 +492,7 @@ function register_multivariate_factor_select_ops!()::Nothing
             _mvf_p(:kernel, :symbol; default = :bartlett, choices = _MVF_KERNEL_CHOICES, desc = "Spectral kernel.", uk = :kernel),
             _mvf_p(:trend, :symbol; default = :constant, choices = ["none", "constant", "linear"], desc = "Deterministic trend.", uk = :trend),
             _mvf_p(:irf_horizon, :int; default = 40, desc = "Stored IRF horizon.", uk = :irf_horizon),
-            _mvf_p(:identification, :symbol; default = :permanent_transitory, desc = "Identification scheme.", uk = :identification),
+            _mvf_p(:identification, :symbol; default = :permanent_transitory, choices = _MVF_GDFMI1_ID_CHOICES, desc = "Identification scheme.", uk = :identification),
             _mvf_p(:n_permanent, :int; desc = "Number of permanent common shocks.", uk = :n_permanent),
             _mvf_p(:order, :array_int; desc = "Variable ordering.", uk = :order),
             _mvf_p(:target_vars, :array_string; desc = "Target variables.", uk = :target_vars),

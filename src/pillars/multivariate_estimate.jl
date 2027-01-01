@@ -6,6 +6,14 @@
 
 const _MVE_COV_CHOICES = ["newey_west", "white", "driscoll_kraay"]
 const _MVE_FREQ_CHOICES = ["daily", "weekly", "monthly", "quarterly", "semiannual", "yearly", "mixed", "other"]
+const _MVE_ID_METHODS = [
+    "cholesky", "long_run", "sign", "narrative",
+    "fastica", "jade", "sobi", "dcov", "hsic", "cvm",
+    "student_t", "mixture_normal", "mixture_normal_asym", "pml", "skew_normal", "nongaussian_ml", "lms",
+    "gmm_moments", "lewis_tvv", "sv_em",
+    "markov_switching", "garch", "smooth_transition", "external_volatility",
+    "arias", "uhlig", "proxy", "ab", "svar", "max_share", "svec",
+]
 
 function _mve_p(name::Symbol, type::Symbol = :string; required::Bool = false, default = nothing, choices = nothing, desc::String = "", uk::Union{Nothing,Symbol} = nothing)::ParamSpec
     return ParamSpec(name; type = type, required = required, default = default, choices = choices, description = desc, upstream_kwarg = uk)
@@ -487,7 +495,7 @@ function register_multivariate_estimate_ops!()::Nothing
             _mve_p(:steps, :symbol; default = :two_step, choices = ["one_step", "two_step", "m_step"], desc = "GMM step mode.", uk = :steps),
             _mve_p(:system_instruments, :bool; default = false, desc = "Include level equations (System GMM).", uk = :system_instruments),
             _mve_p(:system_constant, :bool; default = true, desc = "Include constant in level equations.", uk = :system_constant),
-            _mve_p(:min_lag_endo, :int; default = 2, desc = "Minimum instrument lag.", uk = :min_lag_endo),
+            _mve_p(:min_lag_endo, :int; default = nothing, desc = "Minimum endogenous instrument lag (default: 1 for fod, 2 for fd).", uk = :min_lag_endo),
             _mve_p(:max_lag_endo, :int; default = 99, desc = "Maximum instrument lag.", uk = :max_lag_endo),
             _mve_p(:collapse, :bool; default = false, desc = "Collapse GMM instrument matrix.", uk = :collapse),
             _mve_p(:pca_instruments, :bool; default = false, desc = "Compress instruments via PCA.", uk = :pca_instruments),
@@ -654,7 +662,7 @@ function register_multivariate_estimate_ops!()::Nothing
         "Estimate structural Local Projections with VAR-identified shocks.",
         vcat(_mve_data_params(), ParamSpec[
             _mve_p(:horizons, :int; default = 12, desc = "Maximum horizon H >= 1 (0..H; H + 1 rows)."),
-            _mve_p(:method, :symbol; default = :cholesky, desc = "Structural identification method.", uk = :method),
+            _mve_p(:method, :symbol; default = :cholesky, choices = _MVE_ID_METHODS, desc = "Structural identification method.", uk = :method),
             _mve_p(:lags, :int; default = 4, desc = "LP control lags.", uk = :lags),
             _mve_p(:var_lags, :int; desc = "Auxiliary VAR lag order.", uk = :var_lags),
             _mve_p(:cov_type, :symbol; default = :newey_west, choices = _MVE_COV_CHOICES, desc = "HAC covariance estimator.", uk = :cov_type),
