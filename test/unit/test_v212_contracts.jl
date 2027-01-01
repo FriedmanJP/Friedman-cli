@@ -51,11 +51,19 @@ function _v212_report_no_conf_level_types()::Vector{DataType}
     out = Set{DataType}()
     for m in methods(_V212_MEM.report)
         sig = Base.unwrap_unionall(m.sig)
-        (sig isa DataType && length(sig.parameters) == 2 && sig.parameters[1] <: IO) || continue
-        t = Base.unwrap_unionall(sig.parameters[2])
+        (sig isa DataType && length(sig.parameters) == 3 && sig.parameters[2] <: IO) || continue
+        t = Base.unwrap_unionall(sig.parameters[3])
         (t isa DataType && !isabstracttype(t)) || continue
+        eff_m = m
+        if isconcretetype(t)
+            eff_m = try
+                which(_V212_MEM.report, Tuple{IO,t})
+            catch
+                m
+            end
+        end
         kws = try
-            Base.kwarg_decl(m)
+            Base.kwarg_decl(eff_m)
         catch
             Symbol[]
         end
@@ -141,7 +149,7 @@ end
             # fevd, hd, forecast.run, residuals --kind fail-closed validation
             for (op_id, kw_bad, kw_unsup) in (
                 ("fevd", Dict{String,Any}("handle" => "var.jld2", "horizons" => 4, "ci_method" => "banana"),
-                         Dict{String,Any}("handle" => "var.jld2", "horizons" => 4, "ci_method" => "bootstrap")),
+                         Dict{String,Any}("handle" => "var.jld2", "horizons" => 4, "method" => "r2")),
                 ("hd", Dict{String,Any}("handle" => "var.jld2", "ci_method" => "banana"),
                        Dict{String,Any}("handle" => "var.jld2", "ci_method" => "bootstrap")),
                 ("forecast.run", Dict{String,Any}("handle" => "var.jld2", "horizons" => 3, "ci_method" => "banana"),
@@ -452,11 +460,31 @@ end
                 @test imap["package_version"] == "2.2.3"
                 @test imap["cli_version"] == "2.1.2"
                 @test imap["mems_version"] == "2.2.3"
-                @test !isempty(String(imap["cli_git_sha"])) && lowercase(String(imap["cli_git_sha"])) != "unknown"
+                @test !isempty(String(imap["cli_git_sha"]))
+                if ispath(joinpath(repo_root, ".git")) || isfile(joinpath(repo_root, "share", "frdc", "build_info.json"))
+                    @test lowercase(String(imap["cli_git_sha"])) != "unknown"
+                end
                 if isfile(joinpath(repo_root, "Manifest.toml"))
                     @test occursin(r"^[0-9a-f]{40}$", String(imap["mems_tree_sha1"]))
                 end
             end
+
+            # Verify build_info.json stamp parsing works on all hosts (including non-git reljobs/)
+            stamp_path = joinpath(dir, "build_info.json")
+            fake_tree = repeat("a", 40)
+            write(stamp_path, JSON3.write(Dict{String,Any}(
+                "cli_version" => "2.1.2",
+                "cli_git_sha" => "deadbeef1234",
+                "mems_version" => "2.2.3",
+                "mems_tree_sha1" => fake_tree,
+                "julia_version" => string(VERSION),
+                "cpu_target" => "generic",
+            )))
+            st = Friedman._bi_read_stamp_file(stamp_path)
+            @test st !== nothing
+            @test st.cli_version == "2.1.2" && st.cli_git_sha == "deadbeef1234"
+            @test st.mems_version == "2.2.3" && st.mems_tree_sha1 == fake_tree
+            @test st.julia_version == string(VERSION) && st.cpu_target == "generic"
 
             reloaded = _V212_MEM.load_model(joinpath(dir, "var.jld2"); verify_integrity = true)
             @test reloaded isa _V212_MEM.VARModel
