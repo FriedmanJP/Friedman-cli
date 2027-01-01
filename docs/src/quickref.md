@@ -1,6 +1,6 @@
 # [Agent Quickref](@id frdc_quickref)
 
-Single-page operational cheat sheet for LLM agents invoking `frdc` v2.1.1 (`MacroEconometricModels.jl` `=2.2.2`). For full normative rules, see [Agent Contract](@ref frdc_agent_contract); for full catalogs, see [Presets, Blocks & Datasets](@ref frdc_ref_presets_datasets) and [Error Codes & Environment Variables](@ref frdc_ref_errors_env).
+Single-page operational cheat sheet for LLM agents invoking `frdc` v2.1.2 (`MacroEconometricModels.jl` `=2.2.3`). For full normative rules, see [Agent Contract](@ref frdc_agent_contract); for full catalogs, see [Presets, Blocks & Datasets](@ref frdc_ref_presets_datasets) and [Error Codes & Environment Variables](@ref frdc_ref_errors_env).
 
 ## Invocation Grammar
 
@@ -19,7 +19,7 @@ frdc [leading-global-flags] <op-path> [op-flags | --params '{...}'|@file|-] [tra
 
 | Category | Flags & Defaults |
 |:---|:---|
-| **Output & Slicing** | `--format`/`--out-format json\|ndjson\|csv\|text\|latex\|html` (`FRDC_FORMAT`, def `json`); `--table-layout columnar\|rows`; `--detail full\|summary`; `--view`/`--slice-view`; `--select`; `--horizons`/`--slice-horizons`; `--shocks`/`--slice-shocks`; `--vars`/`--slice-vars`; `--max-rows`/`--slice-max-rows`; `--precision exact\|0..16`; `--max-output-bytes` (CLI unlim., MCP `65536`). CIs: reg/VAR/LP `95%`, macro/spectral/Bayes `68%`, did/rdd/micro `90%`. IRF: VAR/truth `0..H-1` vs LP `0..H`. |
+| **Output & Slicing** | `--format`/`--out-format json\|ndjson\|csv\|text\|latex\|html` (`FRDC_FORMAT`, def `json`); `--table-layout columnar\|rows`; `--detail full\|summary`; `--view`/`--slice-view`; `--select`; `--horizons`/`--slice-horizons`; `--shocks`/`--slice-shocks`; `--vars`/`--slice-vars`; `--max-rows`/`--slice-max-rows`; `--precision exact\|0..16`; `--max-output-bytes` (CLI unlim., MCP `65536`). JSON non-finite floats -> `null` + `nonfinite` map (`_nonfinite` in NDJSON). CIs: reg/VAR/LP `95%`, macro/spectral/Bayes/`MSModel` `68%`, did/rdd/micro `90%`. IRF: VAR/truth `0..H-1` vs LP `0..H`; `--ci-method` fails closed. |
 | **Storage, Plot & Seed** | `--save <file.jld2\|ws.jld2#key>`; `--save-plot <out.svg\|png\|pdf\|html>`; `--plot-theme default\|dark` (`default`); `--seed <u64>` (`42`); `--params '{...}'\|@file\|-`; `--log-level debug\|info\|warn\|error` (`warn`, stderr only) |
 | **Async, Agent & Budget** | `--agent-id`/`--caller-agent-id <id>` (`default`); `--async` (detached job); `--async-fallback` + `--wait-ms <ms>` (sync-to-async promotion); `--budget-wall-ms <ms>`; `--budget-ram-mb <MiB>` |
 | **Runtime & Safety** | `--no-daemon`; `--no-overwatch` *(C99 binary ONLY; sets `FRDC_OVERWATCH=0`)*; `--unsafe-allow-heavy` (bypass memory/distributed guardrails) |
@@ -32,7 +32,7 @@ frdc [leading-global-flags] <op-path> [op-flags | --params '{...}'|@file|-] [tra
 | `model.jld2` | Single-object JLD2 v2 | Atomic write + SHA-256 + `ReproManifest`; non-`.jld2` fails (`data/unsupported-format`) |
 | `ws.jld2#key` | Keyed workspace bundle | Key `^[A-Za-z0-9_.-/]+$` (no `..`); keep single files and bundles separate; list via `handle.keys` |
 | `$step_id` / `$step_id.field` | In-memory DAG `ObjectArena` | Zero-copy reference inside `frdc run` pipelines (auto ref-counted eviction) |
-| `:example` | 23 built-in datasets | Colon prefix required in `--data`/`--handle` (`:denmark`, `:mpdta`, `:bea_io`, `:wiod_mrio`, `:us_nsa`, etc.; `data.example --list`); bare name ONLY in `data.example --dataset denmark` |
+| `:example` | 23 built-in datasets | Colon prefix required in `--data`/`--handle` (`data.*`/`io.*` accept `--data` alias for `--handle`; `:denmark`, `:mpdta`, `:bea_io`, `:wiod_mrio`, `:us_nsa`; `data.example --list`); bare name ONLY in `data.example --dataset denmark` |
 
 ## 5 Golden Copy-Paste Recipes
 
@@ -80,7 +80,7 @@ Full code-grounded explanations and RFC 6902 recovery playbooks live in [Footgun
 4. **JSON vs `.jl` DSL syntax**: `E_expect(...)` is JSON-only (use `𝔼[...]` in `.jl` DSL); call the 8 SAM blocks bare at top level, never under `Presets.*`.
 5. **`:example` colon rule**: Use `:denmark` in `--data`/`--handle`; bare `denmark` ONLY in `data.example --dataset`.
 6. **Single `.jld2` vs bundle `#key`**: Never mix single-object files and `#key` bundles in the same file.
-7. **Non-serializable types**: `CompiledEconomy`, `PlotOutput` cannot be `--save`d (`LeontiefModel`/`GhoshModel` ARE serializable in v2.2.2); use `$step` in a DAG or export plots.
+7. **Non-serializable types**: `CompiledEconomy`, `PlotOutput` cannot be `--save`d (`LeontiefModel`/`GhoshModel` ARE serializable in `v2.2.2+`); use `$step` in a DAG or export plots.
 8. **`--select` needs `--view` on multi-table outputs**: Pair `--view <name> --select <cols>` to avoid `usage/unknown-column`. Check `plot --describe` (`supported_kwargs`, `supported_flags`, `views`) before passing `--var-labels` or `--view`.
 9. **Structural handle types**: `Economy` != `EstimationProblem` != `BayesianDSGE` != solution handle (`spec/wrong-handle-type`).
 10. **Estimator option names**: `hmc`/`nuts` use `burnin` (not `n_warmup`); `smc` uses `n_smc` (not `n_particles`); `dsge-var` uses `n_particles`; `tpf` requires `--measurement-error`.

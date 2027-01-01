@@ -1,4 +1,4 @@
-# Structural Macro, Mode A JSON & Mode B Zero-`eval` DSL (`frdc` v2.1.1)
+# Structural Macro, Mode A JSON & Mode B Zero-`eval` DSL (`frdc` v2.1.2)
 
 Reference for the `structural` pillar (`38` operations, `48` presets/blocks = `33` canonical models across `9` families + `7` shared `Presets` blocks + `8` modular SAM blocks).
 
@@ -42,7 +42,7 @@ Executes via a 3-stage capability-bound AST interpreter with zero `Core.eval` an
 - **16 canonical solvers (`structural.solve --solver`)**: `perturbation`, `egm`, `two_asset_egm`, `dcegm`, `howard_vfi`, `upwind_hjb`, `lifecycle_egm`, `ssj`, `reiter`, `krusell_smith`, `projection`, `pfi`, `vfi`, `rational_inattention`, `sticky_info`, `dispersed_info`.
 - **10 canonical estimators (`structural.estimate --estimator`)** — **NOTE exact hyphenated CLI choices**:
   `mle`, `rwmh`, `hmc`, `nuts`, `smc`, `smc2`, **`dsge-var`**, **`irf-matching`**, `smm`, **`analytical-gmm`**.
-- **Critical `--estimator-opts` constructor traps** (`usage/invalid-estimator-option`, `retryable = true`, canonical two-op `remove`+`add` RFC 6902 patch under `/params/estimator_opts/...`):
+- **Critical `--estimator-opts` constructor traps** (`usage/invalid-estimator-option`, `fixable_by_args = true`, `retryable = false`, single-op RFC 6902 `move` patch under `/params/estimator_opts/...`, or `remove` if target exists):
   - `hmc` / `nuts`: use **`burnin`** (never `n_warmup`).
   - `smc`: use **`n_smc`** (never `n_particles`).
   - `smc2`: uses both **`n_smc`** and **`n_particles`**.
@@ -65,6 +65,6 @@ Executes via a 3-stage capability-bound AST interpreter with zero `Core.eval` an
 - **Structural news matrix**: `structural.policy.news-matrix --handle econ.jld2 --policy-shock eps_r --outcomes '{"pi":"pi","y":"y"}' --horizon 40` -> `PolicyCausalEffects`.
 - **Empirical causal effects**: `structural.policy.causal-effects --handle ws.jld2#irf --policy-shocks 1 --outcomes '{"pi":"IBO","y":"LRY"}' --instruments '["IDE"]' [--normalize unit]` (in JSON `--params`/DAG, pass `"policy_shocks": ["1"]`).
 - **McKay–Wolf counterfactuals**: `structural.policy.counterfactual-rule --action rule|forecast|history|moments|behavioral --causal-effects ce.jld2 --mode news|surprise [--floor ...] [--cognitive-discount m] --rule '{"type":"taylor"|"stack",...}'`.
-- **v2.2.2 policy extensions**: `structural.policy.optimal` (`--action policy|rule`), `structural.policy.modesty` (`ModestyDiagnostic`), `structural.policy.lucas-wedge` (`LucasWedgeDecomposition`), `structural.policy.spanning` (`SpanningDiagnostic`).
+- **v2.2.2+ policy extensions**: `structural.policy.optimal` (`--action policy|rule`), `structural.policy.modesty` (`ModestyDiagnostic`), `structural.policy.lucas-wedge` (`LucasWedgeDecomposition`), `structural.policy.spanning` (`SpanningDiagnostic`).
 - **Barnichon–Mesters OPP**: `structural.policy.opp --action opp|constrained|sensitivity|loss --causal-effects ce.jld2 --forecast fc.jld2 --loss '{"type":"quadratic",...}'` (`--action constrained` returns plottable `ConstrainedOPPResult` directly).
 - **Model averaging & DSGE-vs-SVAR audit**: `structural.policy.model-average --action average|compare-svar`.

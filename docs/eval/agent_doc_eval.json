@@ -497,7 +497,8 @@
             "error": {
               "code": "usage/invalid-choice",
               "exit_code": 2,
-              "retryable": true,
+              "retryable": false,
+              "fixable_by_args": true,
               "field": "method",
               "expected_contains": "callaway_santanna",
               "has_suggested_patch": true
@@ -515,7 +516,8 @@
             "error": {
               "code": "usage/out-of-range",
               "exit_code": 2,
-              "retryable": true,
+              "retryable": false,
+              "fixable_by_args": true,
               "field": "lags"
             }
           }
@@ -575,7 +577,8 @@
             "error": {
               "code": "data/already-exists",
               "exit_code": 3,
-              "retryable": true,
+              "retryable": false,
+              "fixable_by_args": true,
               "field": "force",
               "has_suggested_patch": true
             }
@@ -721,7 +724,8 @@
             "error": {
               "code": "usage/invalid-estimator-option",
               "exit_code": 2,
-              "retryable": true,
+              "retryable": false,
+              "fixable_by_args": true,
               "field": "estimator_opts.n_warmup",
               "expected_contains": "burnin",
               "has_suggested_patch": true
@@ -837,7 +841,8 @@
             "error": {
               "code": "usage/unknown-op",
               "exit_code": 2,
-              "retryable": true,
+              "retryable": false,
+              "fixable_by_args": true,
               "has_suggested_patch": true,
               "patch_op_value": "estimate.regression.reg"
             }
@@ -854,7 +859,8 @@
             "error": {
               "code": "usage/unknown-op",
               "exit_code": 2,
-              "retryable": true,
+              "retryable": false,
+              "fixable_by_args": true,
               "has_suggested_patch": true,
               "patch_op_value": "test.diebold-mariano"
             }
