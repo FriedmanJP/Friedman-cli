@@ -521,12 +521,22 @@ function parse_cli_args(
                 nothing
             ("Available subcommands under '$(attempted)': " * join(sub_ops, ", ") * ".", p, p !== nothing)
         else
-            fm = _rank_prefix_flag_candidates(cmd_tokens)
+            sq_resp = _query_sqlite_suggest_or_nothing(attempted)
+            sq_tier = sq_resp === nothing ? nothing : get(sq_resp, "match_tier", nothing)
+            sq_strong = sq_tier isa AbstractString && sq_tier in ("strict_alias", "exact_op", "edit_distance")
+            norm_op = replace(join(cmd_tokens, "."), "_" => "-")
+            fm = (!sq_strong && get_op(norm_op) === nothing) ? _rank_prefix_flag_candidates(cmd_tokens) : nothing
             if fm !== nothing
                 fm
+            elseif sq_resp === nothing
+                ("Run 'frdc schema' to inspect enabled pillars and operations.", nothing, false)
             else
-                sug = suggest_unknown_op_error(attempted; op_context = "command")
-                (sug.fix_hint, sug.suggested_patch, sug.retryable)
+                hint_raw = get(sq_resp, "fix_hint", nothing)
+                h_str = (hint_raw isa AbstractString && !isempty(strip(String(hint_raw)))) ?
+                    String(hint_raw) :
+                    "Run 'frdc schema' to inspect enabled pillars and operations."
+                p_val = _normalize_suggested_patch(get(sq_resp, "suggested_patch", nothing))
+                (h_str, p_val, p_val !== nothing)
             end
         end
         throw(FrdcError(

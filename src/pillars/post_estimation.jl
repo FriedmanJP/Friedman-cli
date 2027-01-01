@@ -770,7 +770,7 @@ function register_post_estimation_ops!()::Nothing
         ParamSpec[
             h_model,
             _pe_p(:horizons, :int; desc = "Optional horizon index for Local Projection residual extraction."),
-            _pe_p(:kind, :symbol; choices = _PE_RESID_KINDS, desc = "Residual kind for RILogitModel (response).", uk = :kind),
+            _pe_p(:kind, :symbol; choices = _PE_RESID_KINDS, desc = "Residual kind (OrderedLogit/OrderedProbit/MultinomialLogit: response, pearson, deviance; RILogitModel: response).", uk = :kind),
         ],
         :residuals, [:kind],
         ["residuals", "diagnostics", "post-estimation", "handle", "multivariate"]; produces = false, plot = false)

@@ -125,9 +125,8 @@ const _PE_HD_CI_METHODS = String["none", "bootstrap"]
 const _PE_FC_METHODS = String["ar", "one_sided", "spectral"]
 const _PE_FC_CI_METHODS = String["none", "bootstrap", "analytic", "analytical", "theoretical", "simulation"]
 const _PE_PREDICT_KINDS = String["auto", "conditional", "unconditional"]
-const _PE_RESID_KINDS = String["response"]
+const _PE_RESID_KINDS = String["response", "pearson", "deviance"]
 
-const _PE_VECM_IRF_METHODS = vcat(_PE_ID_METHODS, String["svec"])
 const _PE_DSGEVAR_METHODS = vcat(String["dsge_qr"], _PE_ID_METHODS)
 
 function _pe_check_enum_for_handle(
@@ -185,9 +184,8 @@ end
 function _pe_irf_allowed_methods(obj)::Vector{String}
     obj isa MEM.PVARModel && return String["oirf", "girf"]
     obj isa Union{MEM.QuantileVARModel,MEM.QuantileFAVAR,MEM.VBQuantileFAVARPosterior} && return String["analytical", "simulation"]
-    obj isa MEM.VECMModel && return _PE_VECM_IRF_METHODS
     obj isa MEM.DSGEVARPosterior && return _PE_DSGEVAR_METHODS
-    obj isa Union{MEM.VARModel,MEM.FAVARModel,MEM.BVARPosterior,MEM.BayesianFAVARPosterior,MEM.MFVARPosterior} && return _PE_ID_METHODS
+    obj isa Union{MEM.VARModel,MEM.VECMModel,MEM.FAVARModel,MEM.BVARPosterior,MEM.BayesianFAVARPosterior,MEM.MFVARPosterior} && return _PE_ID_METHODS
     return String[]
 end
 
@@ -343,7 +341,13 @@ end
 
 function _pe_validate_residuals_options!(obj, params::Dict{Symbol,Any})::Nothing
     if params[:kind] !== nothing
-        allowed_k = obj isa MEM.RILogitModel ? _PE_RESID_KINDS : String[]
+        allowed_k = if obj isa Union{MEM.OrderedLogitModel,MEM.OrderedProbitModel,MEM.MultinomialLogitModel}
+            _PE_RESID_KINDS
+        elseif obj isa MEM.RILogitModel
+            String["response"]
+        else
+            String[]
+        end
         _pe_check_enum_for_handle("residuals", "kind", params[:kind], _PE_RESID_KINDS, allowed_k, string(nameof(typeof(obj))))
     end
     return nothing
