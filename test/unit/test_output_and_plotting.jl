@@ -76,7 +76,7 @@ end
         @test length(first(values(parsed_csv))) == env_col.tables[1].nrows_returned
     end
 
-    @testset "Lossless \"NaN\"/\"Inf\"/\"-Inf\" vs null JSON encoding" begin
+    @testset "RFC 8259 null + nonfinite side-channel vs missing JSON encoding (#452)" begin
         nt = (
             label = ["finite", "nan_v", "pos_inf", "neg_inf", "miss_v"],
             val = Union{Missing,Float64}[1.25, NaN, Inf, -Inf, missing],
@@ -89,10 +89,12 @@ end
         cols = parsed["tables"][1]["columns"]
 
         @test cols["val"][1] == 1.25
-        @test cols["val"][2] == "NaN"
-        @test cols["val"][3] == "Inf"
-        @test cols["val"][4] == "-Inf"
+        @test cols["val"][2] === nothing
+        @test cols["val"][3] === nothing
+        @test cols["val"][4] === nothing
         @test cols["val"][5] === nothing
+        nf_val = Dict{String,String}(String(k) => String(v) for (k, v) in pairs(parsed["tables"][1]["nonfinite"]["val"]))
+        @test nf_val == Dict("1" => "NaN", "2" => "Inf", "3" => "-Inf")
 
         @test cols["opt"][1] == 10
         @test cols["opt"][2] === nothing
@@ -100,10 +102,13 @@ end
         @test cols["opt"][4] == 40
         @test cols["opt"][5] == 0.0
 
-        # Direct write_json_value checks including wire_precision rounding
-        @test sprint(io -> Friedman.write_json_value(io, NaN)) == "\"NaN\""
-        @test sprint(io -> Friedman.write_json_value(io, Inf)) == "\"Inf\""
-        @test sprint(io -> Friedman.write_json_value(io, -Inf)) == "\"-Inf\""
+        # Direct write_json_value checks (default :null, opt-in :string) including wire_precision rounding
+        @test sprint(io -> Friedman.write_json_value(io, NaN)) == "null"
+        @test sprint(io -> Friedman.write_json_value(io, Inf)) == "null"
+        @test sprint(io -> Friedman.write_json_value(io, -Inf)) == "null"
+        @test sprint(io -> Friedman.write_json_value(io, NaN; nonfinite = :string)) == "\"NaN\""
+        @test sprint(io -> Friedman.write_json_value(io, Inf; nonfinite = :string)) == "\"Inf\""
+        @test sprint(io -> Friedman.write_json_value(io, -Inf; nonfinite = :string)) == "\"-Inf\""
         @test sprint(io -> Friedman.write_json_value(io, missing)) == "null"
         @test sprint(io -> Friedman.write_json_value(io, nothing)) == "null"
         @test sprint(io -> Friedman.write_json_value(io, 3.14159; precision = 2)) == "3.14"
@@ -400,7 +405,7 @@ end
             # 7. LinearAlgebra singular/posdef/LAPACK mapping & op-aware ConvergenceError suggested_patch
             for lex in (LinearAlgebra.SingularException(2), LinearAlgebra.PosDefException(1), LinearAlgebra.LAPACKException(3))
                 fe = Friedman.map_exception(lex; op = "estimate.multivariate.var")
-                @test fe.code == "model/singular" && fe.exit_code == 5 && fe.retryable === false
+                @test fe.code == "model/singular" && fe.exit_code == 5 && fe.retryable === false && fe.fixable_by_args === true
             end
             cex = _MEM.ConvergenceError("no conv"; iters = 50, max_iter = 50, residual = 1e-2, tol = 1e-8)
             fe_solve = Friedman.map_exception(cex; op = "structural.solve")

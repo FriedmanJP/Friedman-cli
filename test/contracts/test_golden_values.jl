@@ -30,7 +30,23 @@ function _gv_dispatch_ok(args::Vector{String}, ctx::Friedman.ExecutionContext)::
 end
 
 _gv_fval(x)::Float64 = x === nothing ? NaN : (x isa AbstractString ? (x == "NaN" ? NaN : x == "Inf" ? Inf : x == "-Inf" ? -Inf : parse(Float64, String(x))) : Float64(x))
-_gv_fcol(tbl::AbstractDict, col::String)::Vector{Float64} = Float64[_gv_fval(x) for x in tbl["columns"][col]]
+function _gv_fcol(tbl::AbstractDict, col::String)::Vector{Float64}
+    raw_col = tbl["columns"][col]
+    nf_all = get(tbl, "nonfinite", nothing)
+    nf_col = nf_all isa AbstractDict ? get(nf_all, col, nothing) : nothing
+    out = Vector{Float64}(undef, length(raw_col))
+    for (i, x) in enumerate(raw_col)
+        if x === nothing && nf_col isa AbstractDict
+            lbl = get(nf_col, string(i - 1), nothing)
+            if lbl !== nothing
+                out[i] = _gv_fval(String(lbl))
+                continue
+            end
+        end
+        out[i] = _gv_fval(x)
+    end
+    return out
+end
 _gv_scol(tbl::AbstractDict, col::String)::Vector{String} = String[String(x) for x in tbl["columns"][col]]
 
 function _gv_lookup3(tbl::AbstractDict, h::Int, v::String, s::String, vcol::String = "value")::Float64
@@ -232,14 +248,19 @@ end
                 method = :callaway_santanna, n_boot = 50, rng = Random.Xoshiro(111))
             est_did, se_did = _gv_fcol(tbl_did, "estimate"), _gv_fcol(tbl_did, "std_error")
             lo_did, hi_did = _gv_fcol(tbl_did, "ci_lower"), _gv_fcol(tbl_did, "ci_upper")
-            @test isapprox(est_did, Float64.(ref_did.att); atol = 1e-10)
+            @test isapprox(est_did, Float64.(ref_did.att); atol = 1e-10, nans = true)
             @test isapprox(m_did.overall_att, ref_did.overall_att; atol = 1e-10)
-            @test isapprox(est_did, Float64.(m_did.att); atol = 1e-12)
-            @test isapprox(se_did, Float64.(m_did.se); atol = 1e-12)
-            @test isapprox(lo_did, Float64.(m_did.ci_lower); atol = 1e-12)
-            @test isapprox(hi_did, Float64.(m_did.ci_upper); atol = 1e-12)
-            @test all(x -> isfinite(x) && x >= 0.0, se_did) && count(>(0.0), se_did) >= 4
-            @test all(i -> se_did[i] == 0.0 ? (lo_did[i] == est_did[i] == hi_did[i]) : (lo_did[i] < est_did[i] < hi_did[i]), eachindex(est_did))
+            @test isapprox(est_did, Float64.(m_did.att); atol = 1e-12, nans = true)
+            @test isapprox(se_did, Float64.(m_did.se); atol = 1e-12, nans = true)
+            @test isapprox(lo_did, Float64.(m_did.ci_lower); atol = 1e-12, nans = true)
+            @test isapprox(hi_did, Float64.(m_did.ci_upper); atol = 1e-12, nans = true)
+            om_did = length(m_did.omitted) == length(est_did) ? Bool.(m_did.omitted) : falses(length(est_did))
+            active_did = findall(!, om_did)
+            @test all(i -> isfinite(se_did[i]) && se_did[i] >= 0.0, active_did) && count(i -> se_did[i] > 0.0, active_did) >= 4
+            @test all(i -> se_did[i] == 0.0 ? (lo_did[i] == est_did[i] == hi_did[i]) : (lo_did[i] < est_did[i] < hi_did[i]), active_did)
+            for i in findall(om_did)
+                @test isnan(est_did[i]) && isnan(se_did[i]) && isnan(lo_did[i]) && isnan(hi_did[i])
+            end
         end
 
         @testset "5. VAR(2) (:denmark closed-form OLS B, ML vs df Sigma, 95%/68% CI & text parity)" begin

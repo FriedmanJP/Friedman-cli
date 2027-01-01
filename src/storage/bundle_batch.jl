@@ -66,7 +66,7 @@ function _encode_batch_entries(
         for (i, (k, obj)) in enumerate(norm_pairs)
             try
                 eh, ep = MEM._split_header_payload(MEM._build_container(obj; note = note))
-                encoded[i] = (k, _bundle_slot(k), eh, ep)
+                encoded[i] = (k, _bundle_slot(k), _stamp_jld2_header!(eh), ep)
             catch ex
                 _rethrow_jld2_error(ex, "$(resolved)#$(k)")
             end
@@ -82,7 +82,7 @@ function _encode_batch_entries(
                 MEM.save_model(raw_dict, tmp_enc; note = note, compress = compress)
                 return _jldopen_read(tmp_enc) do sf
                     Tuple{String,String,Dict{String,Any},Any}[
-                        (k, _bundle_slot(k), sf["entries/$(_bundle_slot(k))/header"], sf["entries/$(_bundle_slot(k))/payload"])
+                        (k, _bundle_slot(k), _stamp_jld2_header!(sf["entries/$(_bundle_slot(k))/header"]), sf["entries/$(_bundle_slot(k))/payload"])
                         for (k, _) in norm_pairs
                     ]
                 end
@@ -120,11 +120,11 @@ function _write_batch_entries_and_header!(
         out_entries[k] = eh
         out_slots[k] = slot
     end
-    dst_f["header"] = Dict{String,Any}(
-        "format_version" => 2, "bundle" => true, "note" => note,
-        "package_version" => pkg_ver, "julia_version" => string(VERSION),
+    dst_f["header"] = _stamp_jld2_header!(Dict{String,Any}(
+        "format_version" => 2, "bundle" => true, "bundle_kind" => "dict", "note" => note,
+        "package_version" => _normalize_repro_pkg_version(pkg_ver), "julia_version" => string(VERSION),
         "created" => created, "entries" => out_entries, "entry_slots" => out_slots,
-    )
+    ))
     return nothing
 end
 
@@ -163,7 +163,7 @@ function _write_staged_batch_bundle!(
                             out_slots[sk] = sslot
                         end
                         eff_note = isempty(note) ? String(get(root_hdr, "note", "")) : note
-                        pkg_ver = get(first_eh, "package_version", get(root_hdr, "package_version", MEMS_VERSION))
+                        pkg_ver = _normalize_repro_pkg_version(get(first_eh, "package_version", get(root_hdr, "package_version", MEMS_VERSION)))
                         created = get(root_hdr, "created", get(first_eh, "created", ""))
                         _write_batch_entries_and_header!(dst_f, encoded, out_entries, out_slots, eff_note, pkg_ver, created)
                     end
@@ -172,7 +172,7 @@ function _write_staged_batch_bundle!(
                 _jldopen_write(stage; compress = compress) do dst_f
                     _write_batch_entries_and_header!(
                         dst_f, encoded, Dict{String,Any}(), Dict{String,String}(),
-                        note, get(first_eh, "package_version", MEMS_VERSION), get(first_eh, "created", ""),
+                        note, _normalize_repro_pkg_version(get(first_eh, "package_version", MEMS_VERSION)), get(first_eh, "created", ""),
                     )
                 end
             end

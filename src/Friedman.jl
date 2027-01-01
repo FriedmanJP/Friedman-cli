@@ -21,14 +21,14 @@ using Tables
 
 const MEM = MacroEconometricModels
 const FRDC_VERSION = let v = pkgversion(@__MODULE__)
-    v === nothing ? "2.1.1" : string(v)
+    v === nothing ? "2.1.2" : string(v)
 end
 const MEMS_VERSION = let v = pkgversion(MacroEconometricModels)
-    v === nothing ? "2.2.2" : string(v)
+    v === nothing ? "2.2.3" : string(v)
 end
 
 public FRDC_VERSION, MEMS_VERSION
-public FrdcError, exit_code_for, error_exit_class, map_exception, error_to_dict
+public FrdcError, error_policy, exit_code_for, error_exit_class, map_exception, error_to_dict
 public CancellationToken, cancel!, cancel_reason, is_cancelled, check_cancelled!
 public ObjectArena, arena_put!, arena_get, arena_has, arena_refcount, arena_release!, arena_keys, arena_clear!
 public ExecutionContext, child_context, ACTIVE_CTX, current_ctx, with_execution_context, elapsed_ms
@@ -57,7 +57,7 @@ public PILLAR_ORDER, PILLAR_BITS, PILLAR_ALL_MASK, parse_pillar_mask, mask_to_pi
 public ParamSpec, OpSpec, op_json_schema, coerce_and_validate_params
 public register_op!, get_op, get_op_by_path, list_ops, search_ops, clear_registry!
 public HandleRef, parse_handle_ref, resolve_confined_path
-public manifest_to_dict, diff_manifests, export_julia_script
+public frdc_build_info, manifest_to_dict, diff_manifests, export_julia_script
 public save_handle, load_handle, inspect_handle, list_handle_keys, save_bundle_batch!
 public read_csv_columns, write_csv_columns
 public load_timeseries_input, load_panel_input, load_crosssection_input, load_matrix_input, load_vector_input
@@ -70,6 +70,7 @@ public HandlerResult, execute_op, dispatch
 public main, julia_main
 
 # 1. Core error taxonomy & concurrent engine foundations
+include("output/error_policy.jl")
 include("output/errors.jl")
 include("engine/cancel.jl")
 include("engine/arena.jl")
@@ -91,6 +92,9 @@ include("structural/economy_ir_helpers.jl")
 include("output/views.jl")
 include("output/struct_views.jl")
 include("output/confint_views.jl")
+include("output/model_views.jl")
+include("output/did_views.jl")
+include("output/test_meta.jl")
 include("output/envelope.jl")
 include("output/report_normalize.jl")
 include("output/render.jl")
@@ -98,6 +102,7 @@ include("output/spill.jl")
 
 # 4. Pure JLD2 v2 storage, reproducibility & container loaders
 include("storage/ref.jl")
+include("build_info.jl")
 include("storage/repro.jl")
 include("storage/file_locks.jl")
 include("storage/jld2_store.jl")
@@ -157,6 +162,7 @@ include("pillars/multivariate_factor_select.jl")
 include("pillars/multivariate_identify.jl")
 include("pillars/post_estimation_helpers.jl")
 include("pillars/post_estimation.jl")
+include("pillars/regression_guards.jl")
 include("pillars/regression_cross.jl")
 include("pillars/regression_panel_gmm.jl")
 include("pillars/teststat_unitroot_coint.jl")

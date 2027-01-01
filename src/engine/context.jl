@@ -78,6 +78,7 @@ struct ExecutionContext
     max_output_bytes::Union{Nothing,Int}
     unsafe_allow_heavy::Bool
     progress_cb::Union{Nothing,Function}
+    warnings_acc::Base.Lockable{Vector{String},ReentrantLock}
 end
 
 function ExecutionContext(;
@@ -102,6 +103,7 @@ function ExecutionContext(;
     max_output_bytes::Union{Nothing,Int} = nothing,
     unsafe_allow_heavy::Bool = false,
     progress_cb::Union{Nothing,Function} = nothing,
+    warnings_acc::Base.Lockable{Vector{String},ReentrantLock} = Base.Lockable(String[], ReentrantLock()),
 )
     seed_u64 = _normalize_seed(seed)
     task_rng = rng === nothing ? Random.Xoshiro(seed_u64) : rng
@@ -129,6 +131,7 @@ function ExecutionContext(;
         max_output_bytes,
         unsafe_allow_heavy,
         progress_cb,
+        warnings_acc,
     )
 end
 
@@ -173,6 +176,7 @@ function child_context(
         max_output_bytes,
         unsafe_allow_heavy,
         progress_cb,
+        Base.Lockable(String[], ReentrantLock()),
     )
 end
 
@@ -203,6 +207,32 @@ Logging.min_enabled_level(l::_ContextLogger) = l.ctx.log_level
 Logging.shouldlog(l::_ContextLogger, level, _mod, _grp, _id) = level >= l.ctx.log_level
 Logging.catch_exceptions(::_ContextLogger) = true
 
+function _append_unique_warnings!(
+    dst::Vector{String},
+    src::AbstractVector{<:AbstractString},
+)::Vector{String}
+    for raw in src
+        s = String(raw)
+        isempty(s) && continue
+        (s in dst) || push!(dst, s)
+    end
+    return dst
+end
+
+"""
+    record_warning!(ctx::ExecutionContext, msg::AbstractString) -> Nothing
+
+Record a structured warning message in `ctx.warnings_acc` in a thread-safe manner.
+"""
+function record_warning!(ctx::ExecutionContext, msg::AbstractString)::Nothing
+    s = strip(String(msg))
+    isempty(s) && return nothing
+    lock(ctx.warnings_acc) do acc
+        push!(acc, String(s))
+    end
+    return nothing
+end
+
 function Logging.handle_message(
     l::_ContextLogger,
     level::Logging.LogLevel,
@@ -216,11 +246,60 @@ function Logging.handle_message(
 )
     s = strip(string(msg))
     isempty(s) && return nothing
-    prefix = level >= Logging.Error ? "Error: " : (level >= Logging.Warn ? "Warning: " : "")
-    lock(_stderr_lock_for(l.ctx.stderr_io)) do
-        print(l.ctx.stderr_io, prefix, s, '\n')
+    if Logging.Warn <= level < Logging.Error
+        record_warning!(l.ctx, s)
+        lock(_stderr_lock_for(l.ctx.stderr_io)) do
+            print(l.ctx.stderr_io, "Warning: ", s, '\n')
+        end
+    else
+        prefix = level >= Logging.Error ? "Error: " : ""
+        lock(_stderr_lock_for(l.ctx.stderr_io)) do
+            print(l.ctx.stderr_io, prefix, s, '\n')
+        end
     end
     return nothing
+end
+
+"""
+    take_warnings!(ctx::ExecutionContext; strip_stderr::Bool=true) -> Vector{String}
+
+Synchronously drain and return deduplicated, order-preserving structured warnings
+recorded on `ctx`. When `strip_stderr` is `true`, matching `"Warning: ..."` entries
+are also removed from `ctx.stderr_io` so warning traffic flows solely through
+`envelope.warnings` without leaking to raw stderr.
+"""
+function take_warnings!(ctx::ExecutionContext; strip_stderr::Bool = true)::Vector{String}
+    warns = lock(ctx.warnings_acc) do acc
+        out = copy(acc)
+        empty!(acc)
+        return out
+    end
+    if strip_stderr
+        extras = lock(_stderr_lock_for(ctx.stderr_io)) do
+            found = String[]
+            s = String(take!(ctx.stderr_io))
+            isempty(s) && return found
+            cleaned = s
+            for w in warns
+                cleaned = replace(cleaned, "Warning: " * w * "\n" => "")
+            end
+            kept = String[]
+            for ln in split(cleaned, '\n'; keepempty = false)
+                if startswith(ln, "Warning: ")
+                    msg = strip(ln[10:end])
+                    !isempty(msg) && push!(found, String(msg))
+                else
+                    push!(kept, String(ln))
+                end
+            end
+            for ln in kept
+                print(ctx.stderr_io, ln, '\n')
+            end
+            return found
+        end
+        append!(warns, extras)
+    end
+    return _append_unique_warnings!(String[], warns)
 end
 
 """

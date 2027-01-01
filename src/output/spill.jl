@@ -359,7 +359,10 @@ function _truncate_table_head(tp::TablePayload, max_head::Int)::TablePayload
         tp.nrows_total,
         n_keep,
         true,
-        new_cols,
+        new_cols;
+        conf_level = tp.conf_level,
+        band_type = tp.band_type,
+        crit_value = tp.crit_value,
     )
 end
 
@@ -514,6 +517,28 @@ function _truncate_dag_table_dict(tp_d::AbstractDict, max_head::Int)::Dict{Strin
             rows = out["rows"]
             out["rows"] = rows[1:min(length(rows), n_keep)]
         end
+        if haskey(out, "nonfinite")
+            nf_raw = out["nonfinite"]
+            if n_keep == 0 || !(nf_raw isa AbstractDict)
+                delete!(out, "nonfinite")
+            else
+                new_nf = Dict{String,Any}()
+                for (ck, cmap) in pairs(nf_raw)
+                    cmap isa AbstractDict || continue
+                    kept = Dict{String,String}()
+                    for (rk, rv) in pairs(cmap)
+                        ridx = tryparse(Int, string(rk))
+                        if ridx !== nothing && 0 <= ridx < n_keep
+                            kept[string(rk)] = string(rv)
+                        end
+                    end
+                    !isempty(kept) && (new_nf[string(ck)] = kept)
+                end
+                isempty(new_nf) ? delete!(out, "nonfinite") : (out["nonfinite"] = new_nf)
+            end
+        end
+    elseif n_keep == 0 && haskey(out, "nonfinite")
+        delete!(out, "nonfinite")
     end
     return out
 end

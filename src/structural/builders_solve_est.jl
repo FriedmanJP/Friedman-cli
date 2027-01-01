@@ -165,7 +165,8 @@ end
 function _validate_and_coerce_opts(
     opts::AbstractDict, valid_kws::Tuple, prefix::AbstractString,
     sym_keys::Tuple, int_keys::Tuple, bool_keys::Tuple,
-    symvec_keys::Tuple = (), custom_hints::Dict{Symbol,Tuple{String,String}} = Dict{Symbol,Tuple{String,String}}(),
+    symvec_keys::Tuple = (), custom_hints::Dict{Symbol,Tuple{String,String}} = Dict{Symbol,Tuple{String,String}}();
+    user_opts::AbstractDict = opts,
 )::Vector{Pair{Symbol,Any}}
     out = Pair{Symbol,Any}[]
     for (raw_k, raw_v) in opts
@@ -174,20 +175,31 @@ function _validate_and_coerce_opts(
             bad_key = _escape_json_pointer_token(string(raw_k))
             if haskey(custom_hints, ksym)
                 target_kw, hint_msg = custom_hints[ksym]
-                patch = Dict{String,Any}[
-                    Dict{String,Any}("op" => "remove", "path" => "/params/$(prefix)_opts/$(bad_key)"),
-                    Dict{String,Any}("op" => "add", "path" => "/params/$(prefix)_opts/$(_escape_json_pointer_token(target_kw))", "value" => raw_v),
-                ]
+                patch = if !_jhas(user_opts, Symbol(target_kw))
+                    Dict{String,Any}[
+                        Dict{String,Any}(
+                            "op" => "move",
+                            "from" => "/params/$(prefix)_opts/$(bad_key)",
+                            "path" => "/params/$(prefix)_opts/$(_escape_json_pointer_token(target_kw))",
+                        ),
+                    ]
+                else
+                    Dict{String,Any}[Dict{String,Any}("op" => "remove", "path" => "/params/$(prefix)_opts/$(bad_key)")]
+                end
                 throw(FrdcError("usage/invalid-$(prefix)-option", hint_msg; exit_code = 2, retryable = true, field = "$(prefix)_opts.$(ksym)", expected = target_kw, got = string(ksym), fix_hint = hint_msg, suggested_patch = patch))
             end
-            best = _closest_candidate(string(ksym), valid_kws)
-            patch = if best === nothing
-                Dict{String,Any}[Dict{String,Any}("op" => "remove", "path" => "/params/$(prefix)_opts/$(bad_key)")]
-            else
+            raw_best = _closest_candidate(string(ksym), valid_kws)
+            best = (raw_best !== nothing && _edit_distance(string(ksym), raw_best) <= max(3, cld(length(string(ksym)), 2))) ? raw_best : nothing
+            patch = if best !== nothing && !_jhas(user_opts, Symbol(best))
                 Dict{String,Any}[
-                    Dict{String,Any}("op" => "remove", "path" => "/params/$(prefix)_opts/$(bad_key)"),
-                    Dict{String,Any}("op" => "add", "path" => "/params/$(prefix)_opts/$(_escape_json_pointer_token(best))", "value" => raw_v),
+                    Dict{String,Any}(
+                        "op" => "move",
+                        "from" => "/params/$(prefix)_opts/$(bad_key)",
+                        "path" => "/params/$(prefix)_opts/$(_escape_json_pointer_token(best))",
+                    ),
                 ]
+            else
+                Dict{String,Any}[Dict{String,Any}("op" => "remove", "path" => "/params/$(prefix)_opts/$(bad_key)")]
             end
             throw(FrdcError("usage/invalid-$(prefix)-option", "Unsupported $(prefix) option ':$(ksym)'."; exit_code = 2, retryable = true, field = "$(prefix)_opts.$(ksym)", expected = join(string.(valid_kws), ", "), got = string(ksym), fix_hint = best === nothing ? "Valid options: $(join(string.(valid_kws), ", "))." : "Did you mean '$(best)'? Valid options: $(join(string.(valid_kws), ", ")).", suggested_patch = patch))
         end
@@ -220,29 +232,29 @@ end
 Construct one of the 16 exported `MacroEconometricModels` v2.2.0 structural
 solvers with strict option validation.
 """
-function build_solver(name::AbstractString, opts::AbstractDict = Dict{String,Any}())::MEM.AbstractSolver
+function build_solver(name::AbstractString, opts::AbstractDict = Dict{String,Any}(); user_opts::AbstractDict = opts)::MEM.AbstractSolver
     key = lowercase(replace(strip(String(name)), "-" => "_"))
     return try
         if key in ("perturbation", "gensys", "klein", "blanchard_kahn", "bk", "sparse_klein")
-            kws = _validate_and_coerce_opts(opts, (:order, :method), "solver", (:method,), (:order,), ())
+            kws = _validate_and_coerce_opts(opts, (:order, :method), "solver", (:method,), (:order,), (); user_opts = user_opts)
             key != "perturbation" && !any(p -> p.first === :method, kws) && push!(kws, :method => (key == "bk" ? :blanchard_kahn : Symbol(key)))
             MEM.Perturbation(; kws...)
         elseif key == "egm"
-            MEM.EGM(; _validate_and_coerce_opts(opts, (:max_iter, :tol), "solver", (), (:max_iter,), ())...)
+            MEM.EGM(; _validate_and_coerce_opts(opts, (:max_iter, :tol), "solver", (), (:max_iter,), (); user_opts = user_opts)...)
         elseif key == "two_asset_egm"
-            MEM.TwoAssetEGM(; _validate_and_coerce_opts(opts, (:max_iter, :tol, :howard_steps), "solver", (), (:max_iter, :howard_steps), ())...)
+            MEM.TwoAssetEGM(; _validate_and_coerce_opts(opts, (:max_iter, :tol, :howard_steps), "solver", (), (:max_iter, :howard_steps), (); user_opts = user_opts)...)
         elseif key == "dcegm"
-            MEM.DCEGM(; _validate_and_coerce_opts(opts, (:max_iter, :tol), "solver", (), (:max_iter,), ())...)
+            MEM.DCEGM(; _validate_and_coerce_opts(opts, (:max_iter, :tol), "solver", (), (:max_iter,), (); user_opts = user_opts)...)
         elseif key == "howard_vfi"
-            MEM.HowardVFI(; _validate_and_coerce_opts(opts, (:max_iter, :tol, :howard_steps), "solver", (), (:max_iter, :howard_steps), ())...)
+            MEM.HowardVFI(; _validate_and_coerce_opts(opts, (:max_iter, :tol, :howard_steps), "solver", (), (:max_iter, :howard_steps), (); user_opts = user_opts)...)
         elseif key in ("upwind_hjb", "hjb")
-            MEM.UpwindHJB(; _validate_and_coerce_opts(opts, (:max_iter, :tol, :dt), "solver", (), (:max_iter,), ())...)
+            MEM.UpwindHJB(; _validate_and_coerce_opts(opts, (:max_iter, :tol, :dt), "solver", (), (:max_iter,), (); user_opts = user_opts)...)
         elseif key == "lifecycle_egm"
-            MEM.LifeCycleEGM(; _validate_and_coerce_opts(opts, (:max_iter, :tol), "solver", (), (:max_iter,), ())...)
+            MEM.LifeCycleEGM(; _validate_and_coerce_opts(opts, (:max_iter, :tol), "solver", (), (:max_iter,), (); user_opts = user_opts)...)
         elseif key == "ssj"
-            MEM.SSJ(; _validate_and_coerce_opts(opts, (:T_horizon, :n_reduced, :unknowns, :targets, :shocks, :eps, :endogenous_gain, :ri_tol, :ri_max_iter), "solver", (), (:T_horizon, :n_reduced, :ri_max_iter), (:endogenous_gain,), (:unknowns, :targets, :shocks))...)
+            MEM.SSJ(; _validate_and_coerce_opts(opts, (:T_horizon, :n_reduced, :unknowns, :targets, :shocks, :eps, :endogenous_gain, :ri_tol, :ri_max_iter), "solver", (), (:T_horizon, :n_reduced, :ri_max_iter), (:endogenous_gain,), (:unknowns, :targets, :shocks); user_opts = user_opts)...)
         elseif key in ("reiter", "winberry")
-            kws = _validate_and_coerce_opts(opts, (:n_reduced, :hh_solver, :distribution, :n_moments, :n_quad), "solver", (:hh_solver, :distribution), (:n_reduced, :n_moments, :n_quad), ())
+            kws = _validate_and_coerce_opts(opts, (:n_reduced, :hh_solver, :distribution, :n_moments, :n_quad), "solver", (:hh_solver, :distribution), (:n_reduced, :n_moments, :n_quad), (); user_opts = user_opts)
             key == "winberry" && !any(p -> p.first === :distribution, kws) && push!(kws, :distribution => :winberry)
             MEM.Reiter(; kws...)
         elseif key in ("krusell_smith", "ks")
@@ -254,17 +266,17 @@ function build_solver(name::AbstractString, opts::AbstractDict = Dict{String,Any
             end
             MEM.KrusellSmith(; _validate_and_coerce_opts(norm_opts, (:T_sim, tb_sym, :max_outer, :seed), "solver", (), (:T_sim, tb_sym, :max_outer, :seed), ())...)
         elseif key in ("projection", "chebyshev")
-            MEM.Projection(; _validate_and_coerce_opts(opts, (:degree, :max_iter, :tol), "solver", (), (:degree, :max_iter), ())...)
+            MEM.Projection(; _validate_and_coerce_opts(opts, (:degree, :max_iter, :tol), "solver", (), (:degree, :max_iter), (); user_opts = user_opts)...)
         elseif key in ("pfi", "time_iteration")
-            MEM.PFI(; _validate_and_coerce_opts(opts, (:degree, :damping, :max_iter, :tol), "solver", (), (:degree, :max_iter), ())...)
+            MEM.PFI(; _validate_and_coerce_opts(opts, (:degree, :damping, :max_iter, :tol), "solver", (), (:degree, :max_iter), (); user_opts = user_opts)...)
         elseif key == "vfi"
-            MEM.VFI(; _validate_and_coerce_opts(opts, (:max_iter, :tol, :howard_steps), "solver", (), (:max_iter, :howard_steps), ())...)
+            MEM.VFI(; _validate_and_coerce_opts(opts, (:max_iter, :tol, :howard_steps), "solver", (), (:max_iter, :howard_steps), (); user_opts = user_opts)...)
         elseif key in ("rational_inattention", "ri")
-            MEM.RationalInattention(; _validate_and_coerce_opts(opts, (:strategic_complementarity, :horizon, :method, :ma_trunc, :tol, :max_iter, :anderson_m), "solver", (:method,), (:horizon, :ma_trunc, :max_iter, :anderson_m), ())...)
+            MEM.RationalInattention(; _validate_and_coerce_opts(opts, (:strategic_complementarity, :horizon, :method, :ma_trunc, :tol, :max_iter, :anderson_m), "solver", (:method,), (:horizon, :ma_trunc, :max_iter, :anderson_m), (); user_opts = user_opts)...)
         elseif key in ("sticky_info", "stickyinfo")
-            MEM.StickyInfo(; _validate_and_coerce_opts(opts, (:method, :max_lag, :state_trunc, :trunc, :likelihood, :fire_method), "solver", (:method, :likelihood, :fire_method), (:max_lag, :state_trunc, :trunc), ())...)
+            MEM.StickyInfo(; _validate_and_coerce_opts(opts, (:method, :max_lag, :state_trunc, :trunc, :likelihood, :fire_method), "solver", (:method, :likelihood, :fire_method), (:max_lag, :state_trunc, :trunc), (); user_opts = user_opts)...)
         elseif key in ("dispersed_info", "dispersedinfo")
-            MEM.DispersedInfo(; _validate_and_coerce_opts(opts, (:ma_trunc, :tol, :max_iter, :anderson_m, :fire_method), "solver", (:fire_method,), (:ma_trunc, :max_iter, :anderson_m), ())...)
+            MEM.DispersedInfo(; _validate_and_coerce_opts(opts, (:ma_trunc, :tol, :max_iter, :anderson_m, :fire_method), "solver", (:fire_method,), (:ma_trunc, :max_iter, :anderson_m), (); user_opts = user_opts)...)
         else
             best = _closest_candidate(key, _SOLVER_CANONICAL_NAMES)
             patch = best === nothing ? nothing : Dict{String,Any}[Dict{String,Any}("op" => "replace", "path" => "/params/solver", "value" => best)]
@@ -713,7 +725,7 @@ end
 function _ss_solve_with_builder(obj, slv_raw::AbstractString, opts::Dict{String,Any}, sc_val, ss_obj, params::Dict{Symbol,Any})
     slv_opts = copy(opts)
     extra = _ss_extract_solve_extra!(slv_opts, slv_raw, obj, sc_val, params)
-    solver = build_solver(slv_raw, slv_opts)
+    solver = build_solver(slv_raw, slv_opts; user_opts = opts)
     _ss_check_solver_compat(obj, slv_raw, solver)
     kws = ss_obj === nothing ? Pair{Symbol,Any}[] : Pair{Symbol,Any}[:ss => ss_obj]
     !isempty(extra) && _ss_append_opts!(kws, extra)

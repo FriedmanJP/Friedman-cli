@@ -263,4 +263,16 @@ end
         @test isempty(res.kwarg_violations)
         @test isempty(res.view_violations)
     end
+
+    @testset "5.6 Law C4.2 RFC 8259 null + nonfinite side-channel default (#452)" begin
+        @test sprint(io -> Friedman.write_json_value(io, NaN)) == "null"
+        @test sprint(io -> Friedman.write_json_value(io, Inf)) == "null"
+        @test sprint(io -> Friedman.write_json_value(io, -Inf)) == "null"
+        @test sprint(io -> Friedman.write_json_value(io, NaN; nonfinite = :string)) == "\"NaN\""
+        env_raw = read(joinpath(root, "src", "output", "envelope.jl"), String)
+        ren_raw = read(joinpath(root, "src", "output", "render.jl"), String)
+        @test occursin("nonfinite::Symbol = :null", env_raw)
+        @test occursin("_collect_table_nonfinite", env_raw)
+        @test occursin("\"_nonfinite\"", ren_raw)
+    end
 end

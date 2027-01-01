@@ -49,10 +49,10 @@
 #include "search_sqlite.h"
 
 #ifndef FRDC_CLI_VERSION
-#  define FRDC_CLI_VERSION "2.1.1"
+#  define FRDC_CLI_VERSION "2.1.2"
 #endif
 #ifndef FRDC_MEMS_VERSION
-#  define FRDC_MEMS_VERSION "2.2.2"
+#  define FRDC_MEMS_VERSION "2.2.3"
 #endif
 #ifndef FRDC_JULIA_VERSION
 #  define FRDC_JULIA_VERSION "1.13"
@@ -453,10 +453,15 @@ static void mcp_emit_error(
     yyjson_mut_obj_add_str(doc, err, "message", message ? message : "Error");
 
     if (err_code && err_code[0] != '\0') {
+        int eff_retryable = 0;
+        int eff_fixable = 0;
+        int eff_exit = (strncmp(err_code, "env/", 4U) == 0) ? 6 : 2;
+        frdc_error_policy(err_code, &eff_retryable, &eff_fixable);
         yyjson_mut_val *data = yyjson_mut_obj(doc);
         yyjson_mut_obj_add_str(doc, data, "code", err_code);
-        yyjson_mut_obj_add_int(doc, data, "exit_code", 2);
-        yyjson_mut_obj_add_bool(doc, data, "retryable", true);
+        yyjson_mut_obj_add_int(doc, data, "exit_code", eff_exit);
+        yyjson_mut_obj_add_bool(doc, data, "retryable", eff_retryable != 0);
+        yyjson_mut_obj_add_bool(doc, data, "fixable_by_args", eff_fixable != 0);
         yyjson_mut_obj_add_str(doc, data, "message", message ? message : "Error");
         if (fix_hint && fix_hint[0] != '\0') {
             yyjson_mut_obj_add_str(doc, data, "fix_hint", fix_hint);
@@ -484,8 +489,12 @@ static void mcp_emit_overload_error(mcp_state_t *st, yyjson_val *id_val) {
         doc, err, "message",
         "Too many concurrent in-flight MCP requests (max 128)");
 
+    int eff_retryable = 0;
+    int eff_fixable = 0;
+    frdc_error_policy("env/queue-full", &eff_retryable, &eff_fixable);
     yyjson_mut_val *data = yyjson_mut_obj(doc);
-    yyjson_mut_obj_add_bool(doc, data, "retryable", true);
+    yyjson_mut_obj_add_bool(doc, data, "retryable", eff_retryable != 0);
+    yyjson_mut_obj_add_bool(doc, data, "fixable_by_args", eff_fixable != 0);
     yyjson_mut_obj_add_val(doc, err, "data", data);
 
     yyjson_mut_obj_add_val(doc, root, "error", err);
@@ -847,10 +856,17 @@ static void mcp_emit_tool_error_envelope_ex(
     yyjson_mut_obj_add_null(edoc, eroot, "nodes");
     yyjson_mut_obj_add_val(edoc, eroot, "warnings", yyjson_mut_arr(edoc));
 
+    (void)retryable;
+    const char *eff_code = (code && code[0] != '\0') ? code : "usage/invalid-schema-query";
+    int eff_retryable = 0;
+    int eff_fixable = 0;
+    frdc_error_policy(eff_code, &eff_retryable, &eff_fixable);
+
     yyjson_mut_val *eo = yyjson_mut_obj(edoc);
-    yyjson_mut_obj_add_str(edoc, eo, "code", (code && code[0] != '\0') ? code : "usage/invalid-schema-query");
+    yyjson_mut_obj_add_str(edoc, eo, "code", eff_code);
     yyjson_mut_obj_add_int(edoc, eo, "exit_code", exit_code);
-    yyjson_mut_obj_add_bool(edoc, eo, "retryable", retryable);
+    yyjson_mut_obj_add_bool(edoc, eo, "retryable", eff_retryable != 0);
+    yyjson_mut_obj_add_bool(edoc, eo, "fixable_by_args", eff_fixable != 0);
     yyjson_mut_obj_add_str(edoc, eo, "message", (message && message[0] != '\0') ? message : "Schema query failed.");
     if (field && field[0] != '\0') yyjson_mut_obj_add_str(edoc, eo, "field", field);
     if (expected && expected[0] != '\0') yyjson_mut_obj_add_str(edoc, eo, "expected", expected);
@@ -1081,7 +1097,7 @@ static void mcp_handle_local_discover(
                             : err_hint;
                         bool has_patch = (vpatch && yyjson_is_arr(vpatch) && yyjson_arr_size(vpatch) > 0U);
                         mcp_emit_tool_error_envelope_ex(
-                            st, id_val, tool_name, "usage/unknown-op", 2, has_patch,
+                            st, id_val, tool_name, "usage/unknown-op", 2, false,
                             err_msg[0] ? err_msg : "Unknown operation.",
                             "op", NULL, op, hint, has_patch ? vpatch : NULL);
                         yyjson_doc_free(parsed);
@@ -1097,9 +1113,7 @@ static void mcp_handle_local_discover(
             st, id_val, tool_name,
             err_code[0] ? err_code : "usage/invalid-schema-query",
             is_env_err ? 6 : 2,
-            !is_env_err &&
-                strcmp(err_code, "usage/pillar-denied") != 0 &&
-                strcmp(err_code, "usage/unknown-op") != 0,
+            false,
             err_msg[0] ? err_msg : "Schema query failed.",
             op ? "op" : (pillar ? "pillar" : NULL),
             NULL,

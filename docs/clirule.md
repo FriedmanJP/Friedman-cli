@@ -6,7 +6,7 @@
 
 *Enforced by `test/lint/test_upstream_parity_lint.jl`.*
 
-1. **Exact Version Pin**: `Project.toml` pins `MacroEconometricModels = "=2.2.2"` under `[compat]` and imports the upstream module through the single internal alias `const MEM = MacroEconometricModels`.
+1. **Exact Version Pin**: `Project.toml` pins `MacroEconometricModels = "=2.2.3"` under `[compat]` and imports the upstream module through the single internal alias `const MEM = MacroEconometricModels`.
 2. **Live Symbol & Keyword Parity**: Every registered `OpSpec` declaring `upstream_fn` and `upstream_kwargs` (or `ParamSpec.upstream_kwarg`) must resolve to an exported or `public` symbol in `MacroEconometricModels`, and every declared keyword must appear in that symbol's live `Base.kwarg_decl`.
 3. **Complete Exception Bijection**: All eight concrete subtypes of `MacroEconometricModels.MacroModelError` (`DataValidationError`, `SerializationError`, `SpecificationError`, `ConvergenceError`, `IdentificationError`, `SingularSystemError`, `DSGESolveError`, `StochasticSingularityError`) must map explicitly in `Friedman.map_exception` to deterministic exit codes (`3`, `4`, or `5`) with non-empty `fix_hint` guidance.
 4. **Zero Retired Upstream Symbols**: Source files under `src/` must never invoke retired upstream wrappers or retired keyword spellings while preserving valid constructor keywords (such as `HMC`/`NUTS` `burnin`, `SMC` `n_smc`, `SMC2` `n_smc`/`n_particles`, and `DSGEVAR` `n_particles`).
@@ -41,7 +41,7 @@
 *Enforced by `test/lint/test_reporting_plotting_lint.jl`.*
 
 1. **Direct Upstream Reporting**: `src/output/render.jl` delegates formatted text, LaTeX, and HTML reports directly through `MacroEconometricModels.with_display_backend` and `MacroEconometricModels.report(io, obj; ...)`, filtering optional kwargs (`conf_level`, `repro`, `max_rows`) through a `Base.Lockable` `Base.kwarg_decl` cache.
-2. **Native Columnar Tabular Streaming**: All tabular payloads stream directly through `Tables.jl` columnar `NamedTuple`s (`src/output/views.jl`, `src/output/envelope.jl`) and pure-Base RFC-4180 CSV I/O (`src/io/csv_reader.jl`) with zero external dataframe, table-formatting, or CSV packages. Non-finite floats serialize strictly as `"NaN"`, `"Inf"`, and `"-Inf"`, distinct from `null` (`missing`/`nothing`).
+2. **Native Columnar Tabular Streaming**: All tabular payloads stream directly through `Tables.jl` columnar `NamedTuple`s (`src/output/views.jl`, `src/output/envelope.jl`) and pure-Base RFC-4180 CSV I/O (`src/io/csv_reader.jl`) with zero external dataframe, table-formatting, or CSV packages. Non-finite floats serialize strictly as RFC 8259 `null` in JSON numeric arrays (and NDJSON cells), accompanied by an optional table-level `nonfinite` map (row-level `_nonfinite` in NDJSON) recording 0-based row indices as `"NaN"`, `"Inf"`, or `"-Inf"`.
 3. **Strictly Headless Visualization**: `src/plotting/plot_adapter.jl` delegates exclusively to `MacroEconometricModels.plot_result` and atomic `MacroEconometricModels.save_plot` (`.svg`, `.png`, `.pdf`, `.html`) and never calls interactive display hooks (`display_plot`).
 
 ## Law C5 — Clean History, `GPL-3.0-only` Licensing & Lean Dependencies

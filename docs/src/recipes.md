@@ -63,7 +63,7 @@ frdc estimate multivariate lp --data mp_clean.jld2 --cols ygap,infl,ffr,rr --sho
 
 ## 6. Cross-Section OLS, Panel FE & Staggered DiD (`regression`)
 
-Note exact column name `stack.loss` (dot, not underscore) in `:stackloss` and canonical `--method callaway_santanna` on `estimate.regression.did` ([MEMs regression API](https://api.friedman.jp/MacroEconometricModels.jl/stable/api/regression/)):
+Note exact column name `stack.loss` (dot, not underscore) in `:stackloss` and canonical `--method callaway_santanna` on `estimate.regression.did` (supports `--cband false` pointwise JSON rewrite and `--aggregate simple|group|calendar|all`; see [MEMs regression API](https://api.friedman.jp/MacroEconometricModels.jl/stable/api/regression/)):
 
 ```bash
 frdc estimate regression reg --data :stackloss --depvar stack.loss --save ols.jld2                                 # frdc-op-smoke
@@ -83,7 +83,7 @@ frdc test pesaran-cips --data :pwt --col rgdpe --lags auto                      
 
 ## 8. Input-Output Multipliers & Baqaee–Farhi Production Networks (`io`)
 
-`io.leontief` and `io.ghosh` enforce Hawkins–Simon productivity (`--check-productive` by default) and support full JLD2 v2 `--save`/`load` round-trips in `MEM v2.2.2` (`io.ghosh` is also plottable via `plot`). See [MEMs io API](https://api.friedman.jp/MacroEconometricModels.jl/stable/api/io/):
+`io.leontief` and `io.ghosh` enforce Hawkins–Simon productivity (`--check-productive` by default), accept `--data` as an alias for `--handle` (like all `81` dataset-consuming `data.*`/`io.*` ops), and support full JLD2 v2 `--save`/`load` round-trips in `MEM v2.2.2+` (`io.ghosh` is also plottable via `plot`). See [MEMs io API](https://api.friedman.jp/MacroEconometricModels.jl/stable/api/io/):
 
 ```bash
 frdc io leontief --handle :wiot                                                                                    # frdc-op-smoke
@@ -93,7 +93,7 @@ frdc io bf hulten --handle net.jld2                                             
 
 ## 9. Structural Macro Preset, Solve, Policy Causal Effects & `--scout` (`structural`)
 
-Inspect presets (`structural.preset --list` reports `--overrides` keys), solve `woodford_2003`, and extract McKay–Wolf policy causal effects from `ws.jld2#irf` (note: in JSON `--params`, `--policy-shocks` MUST be string array `["1"]`, never `[1]`; `--normalize` supports `unit`). For `v2.2.2` policy extensions (`structural.policy.{optimal,modesty,lucas-wedge,spanning}`, `counterfactual-rule --action behavioral --cognitive-discount`), see [Structural Macro & DSL](@ref frdc_structural_macro) and [MEMs structural API](https://api.friedman.jp/MacroEconometricModels.jl/stable/api/structural/):
+Inspect presets (`structural.preset --list` reports `--overrides` keys), solve `woodford_2003`, and extract McKay–Wolf policy causal effects from `ws.jld2#irf` (note: in JSON `--params`, `--policy-shocks` MUST be string array `["1"]`, never `[1]`; `--normalize` supports `unit`). For `v2.2.3` policy extensions (`structural.policy.{optimal,modesty,lucas-wedge,spanning}`, `counterfactual-rule --action behavioral --cognitive-discount`), see [Structural Macro & DSL](@ref frdc_structural_macro) and [MEMs structural API](https://api.friedman.jp/MacroEconometricModels.jl/stable/api/structural/):
 
 ```bash
 frdc structural preset --list                                                                                      # frdc-op-smoke

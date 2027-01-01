@@ -671,7 +671,7 @@ function register_structural_solve_ops!()::Nothing
             _ss_p(:handle, :handle; required = true, desc = "Solved structural model (including SSJEconomySolution and Sticky/Dispersed/GE-RI), ABCDSystem, StateSpaceModel, Economy, or EstimationProblem handle."),
             _ss_p(:action, :symbol; default = :abcd, choices = _SS_ABCD_ACTIONS, desc = "ABCD diagnostic action."),
             _ss_p(:observables, :array_string; desc = "Observed variable names.", uk = :observables),
-            _ss_p(:reduction, :symbol; desc = "Optional state-space reduction method.", uk = :reduction),
+            _ss_p(:reduction, :symbol; choices = ["predetermined", "minimal", "none"], desc = "Optional state-space reduction method.", uk = :reduction),
             _ss_p(:tol, :float; desc = "Optional numerical tolerance.", uk = :tol),
             _ss_p(:state_trunc, :int; desc = "Optional state-space lag truncation for StickyInfoSolution.", uk = :state_trunc),
             _ss_p(:max_lead, :int; desc = "Optional maximum lead for shock recoverability."),

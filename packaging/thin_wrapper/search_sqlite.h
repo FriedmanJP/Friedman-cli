@@ -48,7 +48,8 @@ extern "C" {
  *     - match_kind: 'acronym' | 'virtual_op' | 'param_choice'.
  *   ops(op_row, op_id, path_json, pillar, pillar_bit, authority,
  *       accepts_handle, produces_handle, supports_plot, upstream_fn,
- *       summary, tags_json, primary_concept_id)
+ *       summary, tags_json, primary_concept_id,
+ *       flags_json, bool_flags_json)               [flag cols optional on older DBs]
  *   concepts(concept_id, title, phrases_json, summary)          [optional]
  *   concept_ops(concept_id, op_id, rank, role)                  [optional]
  *   workflow_edges(from_op_id, to_op_id, relation, weight)      [optional]

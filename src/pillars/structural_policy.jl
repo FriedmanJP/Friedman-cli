@@ -17,6 +17,7 @@ const _SP_OPP_ACTIONS = ["opp", "constrained", "sensitivity", "loss"]
 const _SP_OPP_METHODS = ["auto", "slsqp", "projection"]
 const _SP_MA_ACTIONS = ["average", "compare-svar"]
 const _SP_SVAR_IDS = ["best_rotation", "cholesky", "long_run"]
+const _SP_REDUCTION_CHOICES = ["predetermined", "minimal", "none"]
 const _SP_REGIMES = ["expansion", "recession"]
 const _SP_CLOSURES = ["administered", "market"]
 const _SP_NEWS_FROM = ["deterministic_ss", "stochastic_ss"]
@@ -641,7 +642,7 @@ function register_structural_policy_ops!()::Nothing
             _sp_p(:horizon, :int; default = 20, desc = "IRF comparison horizon for compare-svar."),
             _sp_p(:lags, :int; default = 4, desc = "Population SVAR lag order p for compare-svar."),
             _sp_p(:identification, :symbol; default = :best_rotation, choices = _SP_SVAR_IDS, desc = "SVAR identification scheme.", uk = :identification),
-            _sp_p(:reduction, :symbol; desc = "Optional ABCD reduction method.", uk = :reduction),
+            _sp_p(:reduction, :symbol; choices = _SP_REDUCTION_CHOICES, desc = "Optional ABCD reduction method (predetermined, minimal, none).", uk = :reduction),
         ], :compare_dsge_svar_irf, [:identification, :observables, :reduction, :rng], ["structural", "policy", "model-average", "svar"])
 
     return nothing

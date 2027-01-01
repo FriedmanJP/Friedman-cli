@@ -65,8 +65,8 @@ end
     assert_error_self_healing(err_dict; expected_exit=nothing)
 
 Assert that an `ErrorPayload` dictionary (or `FrdcError`) conforms to `schema/envelope-v2.json`
-with canonical namespaced code, deterministic exit code in `1:6`, boolean `retryable`,
-and non-empty machine-actionable message.
+with canonical namespaced code, deterministic exit code in `1:6`, policy-exact boolean
+`retryable` and `fixable_by_args`, and non-empty machine-actionable message.
 """
 function assert_error_self_healing(@nospecialize(err_dict); expected_exit::Union{Nothing,Int} = nothing)
     d = err_dict isa Friedman.FrdcError ? Friedman.error_to_dict(err_dict) : _to_str_dict(err_dict)
@@ -79,6 +79,11 @@ function assert_error_self_healing(@nospecialize(err_dict); expected_exit::Union
     end
     @test haskey(d, "message") && d["message"] isa AbstractString && !isempty(strip(String(d["message"])))
     @test haskey(d, "retryable") && d["retryable"] isa Bool
+    @test haskey(d, "fixable_by_args") && d["fixable_by_args"] isa Bool
+    pol = Friedman.error_policy(String(d["code"]))
+    @test Int(d["exit_code"]) == pol.exit_code
+    @test d["retryable"] === pol.retryable
+    @test d["fixable_by_args"] === pol.fixable_by_args
     if haskey(d, "fix_hint") && d["fix_hint"] !== nothing
         @test d["fix_hint"] isa AbstractString && !isempty(strip(String(d["fix_hint"])))
     end
@@ -179,15 +184,21 @@ function assert_report_parity(@nospecialize(obj), cli_text::AbstractString; back
     return norm_ref
 end
 
-function _cells_equivalent(@nospecialize(ref_val), @nospecialize(wire_val))::Bool
+function _cells_equivalent(
+    @nospecialize(ref_val),
+    @nospecialize(wire_val);
+    nf_label::Union{Nothing,String} = nothing,
+)::Bool
     if ref_val === nothing || ref_val isa Missing
-        return wire_val === nothing || wire_val isa Missing
+        return (wire_val === nothing || wire_val isa Missing) && nf_label === nothing
     elseif ref_val isa AbstractFloat
         if isnan(ref_val)
-            return wire_val == "NaN" || (wire_val isa AbstractFloat && isnan(wire_val))
+            return (wire_val isa AbstractFloat && isnan(wire_val)) ||
+                   (wire_val === nothing && nf_label == "NaN")
         elseif isinf(ref_val)
             expected = ref_val > 0 ? "Inf" : "-Inf"
-            return wire_val == expected || (wire_val isa AbstractFloat && wire_val == ref_val)
+            return (wire_val isa AbstractFloat && wire_val == ref_val) ||
+                   (wire_val === nothing && nf_label == expected)
         elseif wire_val isa Real
             return isapprox(Float64(ref_val), Float64(wire_val); rtol = 1e-12, atol = 1e-12)
         end
@@ -198,12 +209,24 @@ function _cells_equivalent(@nospecialize(ref_val), @nospecialize(wire_val))::Boo
     return isequal(ref_val, wire_val) || string(ref_val) == string(wire_val)
 end
 
+function _wire_nonfinite_label(td::AbstractDict, col_name::String, row_1based::Int)::Union{Nothing,String}
+    nf_all = get(td, "nonfinite", nothing)
+    nf_all isa AbstractDict || return nothing
+    nf_col = get(nf_all, col_name, nothing)
+    nf_col === nothing && (nf_col = get(nf_all, Symbol(col_name), nothing))
+    nf_col isa AbstractDict || return nothing
+    rk = string(row_1based - 1)
+    lbl = get(nf_col, rk, nothing)
+    lbl === nothing && (lbl = get(nf_col, Symbol(rk), nothing))
+    return lbl === nothing ? nothing : String(lbl)
+end
+
 """
     assert_tables_stream(obj, envelope_tables)
 
 Verify that `envelope_tables` faithfully stream `Tables.columntable(obj)` column names,
-row counts, and cell values (including lossless `"NaN"`/`"Inf"`/`"-Inf"` float encoding
-and `null` for `missing`).
+row counts, and cell values (including RFC 8259 `null` + 0-based `nonfinite` side-channel
+for `"NaN"`/`"Inf"`/`"-Inf"` distinct from `null` for `missing`).
 """
 function assert_tables_stream(@nospecialize(obj), @nospecialize(envelope_tables); conf_level::Union{Nothing,Real} = nothing)
     @test envelope_tables isa AbstractVector
@@ -234,11 +257,12 @@ function assert_tables_stream(@nospecialize(obj), @nospecialize(envelope_tables)
             if td["layout"] == "columnar"
                 cols_d = _to_str_dict(td["columns"])
                 for c in ref_cols
+                    cname = String(c)
                     ref_vec = getfield(ct, c)
-                    got_vec = cols_d[String(c)]
+                    got_vec = cols_d[cname]
                     @test length(got_vec) == nret
                     for i in 1:nret
-                        @test _cells_equivalent(ref_vec[i], got_vec[i])
+                        @test _cells_equivalent(ref_vec[i], got_vec[i]; nf_label = _wire_nonfinite_label(td, cname, i))
                     end
                 end
             else
@@ -246,7 +270,7 @@ function assert_tables_stream(@nospecialize(obj), @nospecialize(envelope_tables)
                 @test length(rows_v) == nret
                 for i in 1:nret
                     for (j, c) in enumerate(ref_cols)
-                        @test _cells_equivalent(getfield(ct, c)[i], rows_v[i][j])
+                        @test _cells_equivalent(getfield(ct, c)[i], rows_v[i][j]; nf_label = _wire_nonfinite_label(td, String(c), i))
                     end
                 end
             end

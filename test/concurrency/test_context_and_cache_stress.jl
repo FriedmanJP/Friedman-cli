@@ -114,7 +114,8 @@ function _cc_run_isolated_task(
                     (active_before.seed == seed_u64)
 
         print(active_before.stdout_io, "[STDOUT-BEGIN:$(i)]\n")
-        @warn "[STDERR-SENTINEL:$(i)]"
+        @warn "[WARN-SENTINEL:$(i)]"
+        @error "[STDERR-SENTINEL:$(i)]"
 
         env = Friedman.execute_op(op_id, params, ctx)
         raw_json = Friedman.render_output(env, ctx)
@@ -263,10 +264,14 @@ end
                     @test !occursin("[STDOUT-END:$(j)]", r.stdout_text)
                 end
 
-                # Zero stderr cross-bleed across all 16 task logger buffers
+                # Zero warn/stderr cross-bleed across all 16 task logger buffers (#447 routes @warn to env.warnings)
+                warns = parsed["warnings"]
+                @test any(w -> occursin("[WARN-SENTINEL:$(r.idx)]", String(w)), warns)
+                @test !occursin("[WARN-SENTINEL:", r.stderr_text)
                 @test occursin("[STDERR-SENTINEL:$(r.idx)]", r.stderr_text)
                 for j in 1:K
                     j == r.idx && continue
+                    @test !any(w -> occursin("[WARN-SENTINEL:$(j)]", String(w)), warns)
                     @test !occursin("[STDERR-SENTINEL:$(j)]", r.stderr_text)
                 end
 

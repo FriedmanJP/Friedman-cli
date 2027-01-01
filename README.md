@@ -7,7 +7,7 @@
 [![codecov](https://codecov.io/gh/FriedmanJP/Friedman-cli/graph/badge.svg)](https://app.codecov.io/gh/FriedmanJP/Friedman-cli)
 [![License: GPL v3](https://img.shields.io/badge/License-GPLv3-blue.svg)](https://www.gnu.org/licenses/gpl-3.0)
 
-`frdc` **v2.1.1**: agent-first econometric & structural-macro CLI/MCP engine over [MacroEconometricModels.jl](https://github.com/FriedmanJP/MacroEconometricModels.jl) (`=2.2.2`, Julia `1.13+`) — **461 ops**, pure JLD2 v2 handles, SQLite+FTS5 discovery, FRDIPC v3 Overwatch pool.
+`frdc` **v2.1.2**: agent-first econometric & structural-macro CLI/MCP engine over [MacroEconometricModels.jl](https://github.com/FriedmanJP/MacroEconometricModels.jl) (`=2.2.3`, Julia `1.13+`) — **461 ops**, pure JLD2 v2 handles, SQLite+FTS5 discovery, FRDIPC v3 Overwatch pool.
 
 ## Install
 
@@ -60,7 +60,7 @@ frdc schema --op estimate.multivariate.var # Depth 2: Draft 2020-12 JSON Schema 
 | `0x0200` | `reporting` | `2` | Polymorphic tri-backend report (text/latex/html) & citations | [reporting](https://api.friedman.jp/MacroEconometricModels.jl/stable/api/reporting/) |
 | `0x0400` | `plotting` | `1` | Headless SVG/PNG/PDF/HTML plotting (--describe, --var-labels, --batch) | [plotting](https://api.friedman.jp/MacroEconometricModels.jl/stable/api/plotting/) |
 | `0x0800` | `control` | `18` | schema, run (DAG), sweep, job.*, serve (MCP), daemon.*, cache.* | — |
-| `0x0FFF` | **Total** | **461** | `443` domain + `18` control (`frdc` v2.1.1 / MEMs v2.2.2) | [docs](https://api.friedman.jp/MacroEconometricModels.jl/stable/) |
+| `0x0FFF` | **Total** | **461** | `443` domain + `18` control (`frdc` v2.1.2 / MEMs v2.2.3) | [docs](https://api.friedman.jp/MacroEconometricModels.jl/stable/) |
 <!-- END GENERATED: PILLAR_TABLE -->
 
 ## Single-Shot Parallel DAG (`frdc run`)
@@ -98,7 +98,7 @@ Multiplexed stdio JSON-RPC `2.0` (`2024-11-05`, `128` slots, `64 KiB` auto-spill
 
 ## Exit Codes & Error Self-Heal
 
-Stdout emits one [Envelope v2](schema/envelope-v2.json) JSON object (`"NaN"`/`"Inf"`/`"-Inf"` vs `null`); logs go to stderr. On error, inspect `error.retryable`, apply RFC 6902 `error.suggested_patch`, and check `error.schema_ref`:
+Stdout emits one [Envelope v2](schema/envelope-v2.json) JSON object (RFC 8259 `null` + `nonfinite` map); logs go to stderr. On error, check `error.fixable_by_args`/`retryable`, apply RFC 6902 `suggested_patch`, and read `schema_ref`:
 
 | Exit | Namespace | Meaning |
 |:---|:---|:---|

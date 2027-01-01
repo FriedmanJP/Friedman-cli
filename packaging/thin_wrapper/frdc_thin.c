@@ -48,10 +48,10 @@
 #include "search_sqlite.h"
 
 #ifndef FRDC_CLI_VERSION
-#  define FRDC_CLI_VERSION "2.1.1"
+#  define FRDC_CLI_VERSION "2.1.2"
 #endif
 #ifndef FRDC_MEMS_VERSION
-#  define FRDC_MEMS_VERSION "2.2.2"
+#  define FRDC_MEMS_VERSION "2.2.3"
 #endif
 #ifndef FRDC_JULIA_VERSION
 #  define FRDC_JULIA_VERSION "1.13"
@@ -1062,6 +1062,38 @@ static const char *resolve_default_schema_ref(
     return "frdc://docs/quickref";
 }
 
+void frdc_error_policy(
+    const char *code,
+    int *out_retryable,
+    int *out_fixable_by_args)
+{
+    const char *c = (code && code[0] != '\0') ? code : "internal/unexpected";
+    int retryable = 0;
+    int fixable = 0;
+
+    if (strncmp(c, "env/", 4U) == 0 &&
+        strcmp(c, "env/unsupported-platform") != 0 &&
+        strcmp(c, "env/missing-binary") != 0 &&
+        strcmp(c, "env/permission-denied") != 0) {
+        retryable = 1;
+    }
+
+    if (strncmp(c, "usage/", 6U) == 0 ||
+        strncmp(c, "spec/", 5U) == 0 ||
+        strncmp(c, "model/", 6U) == 0 ||
+        (strncmp(c, "data/", 5U) == 0 &&
+         strcmp(c, "data/corrupt-handle") != 0 &&
+         strcmp(c, "data/integrity-failed") != 0 &&
+         strcmp(c, "data/io-error") != 0) ||
+        strcmp(c, "env/budget-exceeded") == 0 ||
+        strcmp(c, "env/timeout") == 0) {
+        fixable = 1;
+    }
+
+    if (out_retryable) *out_retryable = retryable;
+    if (out_fixable_by_args) *out_fixable_by_args = fixable;
+}
+
 static void emit_error_envelope_with_patch(
     const frdc_pack_t *pack,
     const char *op,
@@ -1077,6 +1109,12 @@ static void emit_error_envelope_with_patch(
     yyjson_val *suggested_patch_arr,
     double elapsed_ms)
 {
+    (void)retryable;
+    const char *eff_code = (code && code[0] != '\0') ? code : "internal/unexpected";
+    int eff_retryable = 0;
+    int eff_fixable = 0;
+    frdc_error_policy(eff_code, &eff_retryable, &eff_fixable);
+
     yyjson_mut_doc *doc = yyjson_mut_doc_new(NULL);
     if (!doc) return;
 
@@ -1095,9 +1133,10 @@ static void emit_error_envelope_with_patch(
     yyjson_mut_obj_add_val(doc, root, "warnings", yyjson_mut_arr(doc));
 
     yyjson_mut_val *err = yyjson_mut_obj(doc);
-    yyjson_mut_obj_add_str(doc, err, "code", code ? code : "internal/unexpected");
+    yyjson_mut_obj_add_str(doc, err, "code", eff_code);
     yyjson_mut_obj_add_int(doc, err, "exit_code", exit_code);
-    yyjson_mut_obj_add_bool(doc, err, "retryable", retryable != 0);
+    yyjson_mut_obj_add_bool(doc, err, "retryable", eff_retryable != 0);
+    yyjson_mut_obj_add_bool(doc, err, "fixable_by_args", eff_fixable != 0);
     yyjson_mut_obj_add_str(doc, err, "message", message ? message : "Error");
     if (field && field[0] != '\0') yyjson_mut_obj_add_str(doc, err, "field", field);
     if (expected && expected[0] != '\0') yyjson_mut_obj_add_str(doc, err, "expected", expected);
@@ -1160,7 +1199,7 @@ static int emit_suggested_op_error(
     }
 
     emit_error_envelope_with_patch(
-        pack, env_op, err_code, 2, has_patch, msg,
+        pack, env_op, err_code, 2, 0, msg,
         field, NULL, attempted, hint, schema_ref,
         has_patch ? vpatch : NULL, frdc_monotonic_ms() - t0);
     yyjson_doc_free(parsed);
@@ -1185,6 +1224,12 @@ static void emit_error_envelope_ex(
     int patch_bool_val,
     double elapsed_ms)
 {
+    (void)retryable;
+    const char *eff_code = (code && code[0] != '\0') ? code : "internal/unexpected";
+    int eff_retryable = 0;
+    int eff_fixable = 0;
+    frdc_error_policy(eff_code, &eff_retryable, &eff_fixable);
+
     yyjson_mut_doc *doc = yyjson_mut_doc_new(NULL);
     if (!doc) return;
 
@@ -1203,9 +1248,10 @@ static void emit_error_envelope_ex(
     yyjson_mut_obj_add_val(doc, root, "warnings", yyjson_mut_arr(doc));
 
     yyjson_mut_val *err = yyjson_mut_obj(doc);
-    yyjson_mut_obj_add_str(doc, err, "code", code ? code : "internal/unexpected");
+    yyjson_mut_obj_add_str(doc, err, "code", eff_code);
     yyjson_mut_obj_add_int(doc, err, "exit_code", exit_code);
-    yyjson_mut_obj_add_bool(doc, err, "retryable", retryable != 0);
+    yyjson_mut_obj_add_bool(doc, err, "retryable", eff_retryable != 0);
+    yyjson_mut_obj_add_bool(doc, err, "fixable_by_args", eff_fixable != 0);
     yyjson_mut_obj_add_str(doc, err, "message", message ? message : "Error");
     if (field && field[0] != '\0') yyjson_mut_obj_add_str(doc, err, "field", field);
     if (expected && expected[0] != '\0') yyjson_mut_obj_add_str(doc, err, "expected", expected);
@@ -1913,7 +1959,7 @@ static void emit_incomplete_prefix_error(
             char sref[320];
             snprintf(sref, sizeof(sref), "frdc://schema/%s", only_op);
             emit_error_envelope_with_patch(
-                pack, "", "usage/unknown-command", 2, 1, msg,
+                pack, "", "usage/unknown-command", 2, 0, msg,
                 "command", NULL, space_prefix, hint, sref,
                 rdoc ? yyjson_doc_get_root(rdoc) : NULL,
                 frdc_monotonic_ms() - t0);
@@ -6047,6 +6093,17 @@ static int pack_op_has_flag(yyjson_val *op_obj, const char *flag, int *out_is_bo
         if (is_neg && pbool && pf[0] == '-' && pf[1] == '-' && strcmp(pf + 2, flag + 5) == 0) {
             if (out_is_bool) *out_is_bool = 1;
             return 1;
+        }
+    }
+    if (strcmp(flag, "--data") == 0) {
+        yyjson_val *vpil = yyjson_obj_get(op_obj, "pillar");
+        if (vpil && yyjson_is_str(vpil)) {
+            const char *pil = yyjson_get_str(vpil);
+            if ((strcmp(pil, "data") == 0 || strcmp(pil, "io") == 0) &&
+                pack_op_has_flag(op_obj, "--handle", NULL)) {
+                if (out_is_bool) *out_is_bool = 0;
+                return 1;
+            }
         }
     }
     return 0;

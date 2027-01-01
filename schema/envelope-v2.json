@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://api.friedman.jp/Friedman-cli/stable/schema/envelope-v2.json",
   "title": "Friedman-cli Result Envelope v2",
-  "description": "Normative JSON stdout contract for Friedman-cli single-operation and DAG invocations. Non-finite IEEE-754 floats serialize strictly as \"NaN\", \"Inf\", or \"-Inf\"; missing and nothing values serialize as null.",
+  "description": "Normative JSON stdout contract for Friedman-cli single-operation and DAG invocations. Non-finite IEEE-754 floats serialize as null in JSON numeric arrays and NDJSON cells with an optional nonfinite side-channel (\"NaN\", \"Inf\", \"-Inf\"); missing and nothing values serialize as null.",
   "type": "object",
   "required": [
     "schema_version",
@@ -129,6 +129,11 @@
             { "type": "null" },
             { "$ref": "#/$defs/ReproManifest" }
           ]
+        },
+        "test_metadata": {
+          "type": "object",
+          "description": "Optional hypothesis-test methodology and specification metadata (h0, h1, cv_method, pvalue_method, tail, nobs, lags, bandwidth, kernel, trend, mc_reps, reference).",
+          "additionalProperties": true
         }
       }
     },
@@ -204,6 +209,30 @@
             "type": "array",
             "items": { "$ref": "#/$defs/ScalarCell" }
           }
+        },
+        "nonfinite": {
+          "type": "object",
+          "description": "Optional side-channel mapping column name to 0-based string row index and IEEE-754 non-finite token (\"NaN\", \"Inf\", \"-Inf\"). Omitted when all cells are finite.",
+          "additionalProperties": {
+            "type": "object",
+            "propertyNames": { "pattern": "^(0|[1-9][0-9]*)$" },
+            "additionalProperties": {
+              "type": "string",
+              "enum": ["NaN", "Inf", "-Inf"]
+            }
+          }
+        },
+        "conf_level": {
+          "type": "number",
+          "exclusiveMinimum": 0,
+          "exclusiveMaximum": 1
+        },
+        "band_type": {
+          "type": "string",
+          "minLength": 1
+        },
+        "crit_value": {
+          "type": "number"
         }
       },
       "oneOf": [
@@ -288,14 +317,21 @@
       "required": ["op", "path"],
       "additionalProperties": false,
       "properties": {
-        "op": { "type": "string", "enum": ["add", "remove", "replace"] },
+        "op": { "type": "string", "enum": ["add", "remove", "replace", "move"] },
         "path": { "type": "string" },
+        "from": { "type": "string" },
         "value": {}
-      }
+      },
+      "allOf": [
+        {
+          "if": { "properties": { "op": { "const": "move" } } },
+          "then": { "required": ["from"] }
+        }
+      ]
     },
     "ErrorPayload": {
       "type": "object",
-      "required": ["code", "exit_code", "message", "retryable"],
+      "required": ["code", "exit_code", "message", "retryable", "fixable_by_args"],
       "additionalProperties": false,
       "properties": {
         "code": {
@@ -307,7 +343,14 @@
           "enum": [1, 2, 3, 4, 5, 6]
         },
         "message": { "type": "string" },
-        "retryable": { "type": "boolean" },
+        "retryable": {
+          "type": "boolean",
+          "description": "True strictly for transient env/* runtime conditions where retrying the identical request may succeed."
+        },
+        "fixable_by_args": {
+          "type": "boolean",
+          "description": "True when modifying request arguments, specification, data inputs, or resource budgets may resolve the error."
+        },
         "mems_exception": { "type": ["string", "null"] },
         "field": { "type": ["string", "null"] },
         "expected": { "type": ["string", "null"] },

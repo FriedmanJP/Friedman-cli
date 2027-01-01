@@ -31,6 +31,18 @@ function _w2_apply_rfc6902(params::Dict{String,Any}, patch::AbstractVector)::Dic
         elseif op == "replace"
             @test haskey(cur, leaf)
             cur[leaf] = deepcopy(op_d["value"])
+        elseif op == "move"
+            from_path = String(op_d["from"])
+            @test startswith(from_path, "/params/")
+            fsegs = String[replace(replace(String(s), "~1" => "/"), "~0" => "~") for s in split(from_path, "/")[2:end]]
+            fcur = doc
+            for seg in fsegs[1:(end - 1)]
+                @test haskey(fcur, seg)
+                fcur = fcur[seg]
+            end
+            fleaf = fsegs[end]
+            @test haskey(fcur, fleaf)
+            cur[leaf] = pop!(fcur, fleaf)
         end
     end
     return doc["params"]::Dict{String,Any}
@@ -463,15 +475,15 @@ end
             # 1. Preset name typo -> patch -> retry succeeds
             p_bad_name = Dict{String,Any}("name" => "hugget", "overrides" => Dict{String,Any}("n_a" => 10))
             env_bn = Friedman.execute_op("structural.preset", p_bad_name, ctx)
-            @test env_bn.status == "error" && env_bn.error.code == "usage/unknown-preset" && env_bn.error.retryable === true
+            @test env_bn.status == "error" && env_bn.error.code == "usage/unknown-preset" && env_bn.error.retryable === false && env_bn.error.fixable_by_args === true
             @test env_bn.error.suggested_patch == Dict{String,Any}[Dict{String,Any}("op" => "replace", "path" => "/params/name", "value" => "huggett")]
             @test Friedman.execute_op("structural.preset", _w2_apply_rfc6902(p_bad_name, env_bn.error.suggested_patch), ctx).status == "ok"
 
-            # 2. Preset override kwarg typo -> 2-op remove+add -> retry succeeds preserving value
+            # 2. Preset override kwarg typo -> RFC 6902 move -> retry succeeds preserving value
             p_bad_ov = Dict{String,Any}("name" => "sims_2003", "overrides" => Dict{String,Any}("capcity" => 0.75))
             env_bo = Friedman.execute_op("structural.preset", p_bad_ov, ctx)
-            @test env_bo.status == "error" && env_bo.error.code == "usage/invalid-preset-override" && env_bo.error.retryable === true
-            @test length(env_bo.error.suggested_patch) == 2
+            @test env_bo.status == "error" && env_bo.error.code == "usage/invalid-preset-override" && env_bo.error.retryable === false && env_bo.error.fixable_by_args === true
+            @test length(env_bo.error.suggested_patch) == 1 && env_bo.error.suggested_patch[1]["op"] == "move"
             p_fix_ov = _w2_apply_rfc6902(p_bad_ov, env_bo.error.suggested_patch)
             @test p_fix_ov["overrides"] == Dict{String,Any}("capacity" => 0.75)
             @test Friedman.execute_op("structural.preset", p_fix_ov, ctx).status == "ok"
@@ -479,14 +491,14 @@ end
             # 3. Solver name typo -> patch -> retry succeeds
             p_bad_slv = Dict{String,Any}("handle" => "bl.jld2", "solver" => "perturbaton")
             env_bs = Friedman.execute_op("structural.solve", p_bad_slv, ctx)
-            @test env_bs.status == "error" && env_bs.error.code == "usage/unknown-solver" && env_bs.error.retryable === true
+            @test env_bs.status == "error" && env_bs.error.code == "usage/unknown-solver" && env_bs.error.retryable === false && env_bs.error.fixable_by_args === true
             @test Friedman.execute_op("structural.solve", _w2_apply_rfc6902(p_bad_slv, env_bs.error.suggested_patch), ctx).status == "ok"
 
-            # 4. Solver option typo -> 2-op remove+add -> retry succeeds preserving value
+            # 4. Solver option typo -> RFC 6902 move -> retry succeeds preserving value
             p_bad_sopt = Dict{String,Any}("handle" => "bl.jld2", "solver" => "perturbation", "solver_opts" => Dict{String,Any}("ordr" => 1))
             env_bso = Friedman.execute_op("structural.solve", p_bad_sopt, ctx)
-            @test env_bso.status == "error" && env_bso.error.code == "usage/invalid-solver-option" && env_bso.error.retryable === true
-            @test length(env_bso.error.suggested_patch) == 2
+            @test env_bso.status == "error" && env_bso.error.code == "usage/invalid-solver-option" && env_bso.error.retryable === false && env_bso.error.fixable_by_args === true
+            @test length(env_bso.error.suggested_patch) == 1 && env_bso.error.suggested_patch[1]["op"] == "move"
             p_fix_sopt = _w2_apply_rfc6902(p_bad_sopt, env_bso.error.suggested_patch)
             @test p_fix_sopt["solver_opts"] == Dict{String,Any}("order" => 1)
             @test Friedman.execute_op("structural.solve", p_fix_sopt, ctx).status == "ok"
@@ -494,7 +506,7 @@ end
             # 5. Information type typo -> patch -> retry succeeds
             p_bad_inf = Dict{String,Any}("action" => "attach", "handle" => "bl.jld2", "info" => Dict{String,Any}("type" => "shanon", "capacity" => 1.5))
             env_bi = Friedman.execute_op("structural.information", p_bad_inf, ctx)
-            @test env_bi.status == "error" && env_bi.error.code == "usage/invalid-info-type" && env_bi.error.retryable === true
+            @test env_bi.status == "error" && env_bi.error.code == "usage/invalid-info-type" && env_bi.error.retryable === false && env_bi.error.fixable_by_args === true
             @test Friedman.execute_op("structural.information", _w2_apply_rfc6902(p_bad_inf, env_bi.error.suggested_patch), ctx).status == "ok"
 
             # 6. Estimator option traps & typos (hmc, nuts, smc, dsge_var, smm weighting, unknown estimator)
@@ -509,7 +521,7 @@ end
             for (ename, eopts, expected_T) in est_cases
                 raw_p = Dict{String,Any}("estimator" => ename, "estimator_opts" => eopts)
                 err = try Friedman.build_estimator(raw_p["estimator"], raw_p["estimator_opts"]); nothing catch e; e end
-                @test err isa Friedman.FrdcError && err.retryable === true && err.suggested_patch !== nothing
+                @test err isa Friedman.FrdcError && err.retryable === false && err.fixable_by_args === true && err.suggested_patch !== nothing
                 fixed = _w2_apply_rfc6902(raw_p, err.suggested_patch)
                 @test Friedman.build_estimator(fixed["estimator"], fixed["estimator_opts"]) isa expected_T
             end
@@ -521,14 +533,14 @@ end
             )
                 raw_p = Dict{String,Any}("filter" => fname, "filter_opts" => fopts)
                 err = try Friedman.build_nonlinear_filter(raw_p["filter"], raw_p["filter_opts"]); nothing catch e; e end
-                @test err isa Friedman.FrdcError && err.retryable === true && err.suggested_patch !== nothing
+                @test err isa Friedman.FrdcError && err.retryable === false && err.fixable_by_args === true && err.suggested_patch !== nothing
                 fixed = _w2_apply_rfc6902(raw_p, err.suggested_patch)
                 @test Friedman.build_nonlinear_filter(fixed["filter"], fixed["filter_opts"]) isa expected_T
             end
 
             # 8. ConvergenceError op-aware RFC 6902 patches (#398)
             fe_conv = Friedman.map_exception(MEM.ConvergenceError("no conv"; iters = 50, max_iter = 50, residual = 1e-2, tol = 1e-8); op = "structural.solve")
-            @test fe_conv.retryable === true
+            @test fe_conv.retryable === false && fe_conv.fixable_by_args === true
             @test fe_conv.suggested_patch == Dict{String,Any}[Dict{String,Any}("op" => "add", "path" => "/params/solver_opts/max_iter", "value" => 2000)]
             fe_conv_logit = Friedman.map_exception(MEM.ConvergenceError("no conv"; iters = 50, max_iter = 50, residual = 1e-2, tol = 1e-8); op = "estimate.regression.logit")
             @test fe_conv_logit.suggested_patch == Dict{String,Any}[Dict{String,Any}("op" => "add", "path" => "/params/max_iter", "value" => 2000)]

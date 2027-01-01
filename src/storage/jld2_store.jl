@@ -261,7 +261,7 @@ function _save_single_jld2(
     stage = _stage_path(dest)
     local info, fbytes, fsha
     try
-        _with_jld2_io(() -> MEM.save_model(obj, stage; note = String(note), compress = compress))
+        _write_stamped_single_jld2(obj, stage, String(note), compress)
         info = _with_jld2_io(() -> MEM.model_info(stage))
         fbytes = Int(filesize(stage))
         fsha = _file_sha256(stage)
@@ -290,12 +290,7 @@ function _save_bundle_entry_jld2(
     tmp_bundle = _stage_path(dest; ext = ".bundle.jld2")
     local info, fbytes, fsha
     try
-        new_eh, new_ep = _with_jld2_io() do
-            MEM.save_model(obj, tmp_single; note = String(note), compress = compress)
-            return _jldopen_read(tmp_single) do sf
-                (sf["header"], sf["payload"])
-            end
-        end
+        new_eh, new_ep = _with_jld2_io(() -> _encode_stamped_single(obj, tmp_single, String(note), compress))
 
         _with_jld2_io() do
             if dest_exists
@@ -353,17 +348,14 @@ function _save_bundle_entry_jld2(
                             old_entries[key] = new_eh
                             old_slots[key] = slot
 
-                            dst_f["header"] = Dict{String,Any}(
-                                "format_version" => 2,
-                                "bundle" => true,
-                                "bundle_kind" => "dict",
+                            dst_f["header"] = _stamp_jld2_header!(Dict{String,Any}(
+                                "format_version" => 2, "bundle" => true, "bundle_kind" => "dict",
                                 "note" => isempty(note) ? String(get(root_hdr, "note", "")) : String(note),
-                                "package_version" => get(new_eh, "package_version", get(root_hdr, "package_version", MEMS_VERSION)),
+                                "package_version" => _normalize_repro_pkg_version(get(new_eh, "package_version", get(root_hdr, "package_version", MEMS_VERSION))),
                                 "julia_version" => string(VERSION),
                                 "created" => get(root_hdr, "created", get(new_eh, "created", "")),
-                                "entries" => old_entries,
-                                "entry_slots" => old_slots,
-                            )
+                                "entries" => old_entries, "entry_slots" => old_slots,
+                            ))
                         end
                     end
                 catch ex
@@ -373,17 +365,14 @@ function _save_bundle_entry_jld2(
                 _jldopen_write(tmp_bundle; compress = compress) do dst_f
                     dst_f["entries/$(slot)/header"] = new_eh
                     dst_f["entries/$(slot)/payload"] = new_ep
-                    dst_f["header"] = Dict{String,Any}(
-                        "format_version" => 2,
-                        "bundle" => true,
-                        "bundle_kind" => "dict",
+                    dst_f["header"] = _stamp_jld2_header!(Dict{String,Any}(
+                        "format_version" => 2, "bundle" => true, "bundle_kind" => "dict",
                         "note" => String(note),
-                        "package_version" => get(new_eh, "package_version", MEMS_VERSION),
+                        "package_version" => _normalize_repro_pkg_version(get(new_eh, "package_version", MEMS_VERSION)),
                         "julia_version" => string(VERSION),
                         "created" => get(new_eh, "created", ""),
-                        "entries" => Dict{String,Any}(key => new_eh),
-                        "entry_slots" => Dict{String,String}(key => slot),
-                    )
+                        "entries" => Dict{String,Any}(key => new_eh), "entry_slots" => Dict{String,String}(key => slot),
+                    ))
                 end
             end
         end
@@ -724,7 +713,7 @@ function inspect_handle(
                 out[string(k)] = (string(k) == "manifest") ? manifest_to_dict(v) : _repro_sanitize(v)
             end
         end
-        return out
+        return _normalize_handle_info!(out)
     end
 
     out = Dict{String,Any}(
@@ -745,7 +734,7 @@ function inspect_handle(
             out[ks] = _repro_sanitize(v)
         end
     end
-    return out
+    return _normalize_handle_info!(out)
 end
 
 """

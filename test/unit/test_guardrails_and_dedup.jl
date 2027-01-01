@@ -148,7 +148,7 @@ end
             @test err isa Friedman.FrdcError
             @test err.exit_code == 2
             @test err.code == "usage/resource-limit-exceeded"
-            @test err.retryable === true
+            @test err.retryable === false && err.fixable_by_args === true
             @test err.suggested_patch !== nothing && !isempty(err.suggested_patch)
             assert_error_self_healing(err; expected_exit = 2)
             for patch_op in err.suggested_patch
@@ -513,7 +513,7 @@ end
                 env = assert_envelope_v2(out)
                 @test env["status"] == "error"
                 @test String(env["error"]["code"]) == "usage/resource-limit-exceeded"
-                @test env["error"]["retryable"] === true
+                @test env["error"]["retryable"] === false && env["error"]["fixable_by_args"] === true
                 assert_error_self_healing(env["error"]; expected_exit = 2)
             end
 
@@ -525,7 +525,7 @@ end
             # Programmatic validate_dag defense-in-depth rejects > 500 nodes unless unsafe_allow_heavy
             err_vd = _gd_capture_err(() -> Friedman.validate_dag(dag501, ctx_lim))
             @test err_vd isa Friedman.FrdcError
-            @test err_vd.code == "usage/resource-limit-exceeded" && err_vd.exit_code == 2 && err_vd.retryable === true
+            @test err_vd.code == "usage/resource-limit-exceeded" && err_vd.exit_code == 2 && err_vd.retryable === false && err_vd.fixable_by_args === true
 
             # --unsafe-allow-heavy bypasses both validate_dag and CLI frdc run cleanly
             ctx_allow = Friedman.ExecutionContext(; cwd = dir, data_root = dir, unsafe_allow_heavy = true)
@@ -537,7 +537,7 @@ end
             env_ok = assert_envelope_v2(out_ok)
             @test env_ok["status"] == "ok" && Int(env_ok["meta"]["nodes_succeeded"]) == 501
 
-            # 5b. math.lrvar --data :denmark --col LRM --prewhiten propagates MEM @warn on first flight & cache hit
+            # 5b. math.lrvar --data :denmark --col LRM --prewhiten routes MEM @warn to envelope.warnings (empty raw stderr) on first flight & cache hit
             Friedman.compute_dedup_clear!(Friedman.GLOBAL_COMPUTE_DEDUP)
             lrvar_argv = String["math", "lrvar", "--data", ":denmark", "--col", "LRM", "--prewhiten"]
 
@@ -546,8 +546,8 @@ end
             @test rc_w1 == 0
             env_w1 = assert_envelope_v2(out_w1)
             @test env_w1["status"] == "ok" && env_w1["op"] == "math.lrvar"
-            err_w1 = Friedman.take_stderr_string!(ctx_w1)
-            @test !isempty(strip(err_w1)) && occursin("Warning:", err_w1)
+            @test !isempty(env_w1["warnings"])
+            @test isempty(strip(Friedman.take_stderr_string!(ctx_w1)))
 
             hits_before = Int(Friedman.compute_dedup_stats(Friedman.GLOBAL_COMPUTE_DEDUP)["hits"])
             ctx_w2 = Friedman.ExecutionContext(; cwd = dir, data_root = dir, seed = UInt64(42))
@@ -556,8 +556,8 @@ end
             env_w2 = assert_envelope_v2(out_w2)
             @test env_w2["status"] == "ok" && env_w2["op"] == "math.lrvar"
             @test Int(Friedman.compute_dedup_stats(Friedman.GLOBAL_COMPUTE_DEDUP)["hits"]) > hits_before
-            err_w2 = Friedman.take_stderr_string!(ctx_w2)
-            @test err_w2 == err_w1
+            @test env_w2["warnings"] == env_w1["warnings"]
+            @test isempty(strip(Friedman.take_stderr_string!(ctx_w2)))
 
             # 5c. Coalesced singleflight waiters all receive flight @warn on their own ctx.stderr_io
             dedup_w = Friedman.ComputeDedupCache(; max_bytes = 8 * 1024 * 1024, ttl_seconds = 60.0)
@@ -587,7 +587,7 @@ end
             wf_outs = fetch.(wf_tasks)
             @test all(o -> o.val == 123 && occursin("coalesced-flight-stability-warning", o.stderr), wf_outs)
 
-            # 5d. DAG & Sweep propagate child node/point @warn to parent ctx.stderr_io with clean JSON stdout
+            # 5d. DAG & Sweep route child node/point @warn into envelope.warnings with empty raw stderr
             warn_dag = Dict{String,Any}(
                 "schema_version" => 2,
                 "nodes" => Any[
@@ -600,7 +600,8 @@ end
             @test rc_dw == 0
             env_dw = assert_envelope_v2(out_dw)
             @test env_dw["status"] == "ok" && Int(env_dw["meta"]["nodes_succeeded"]) == 2
-            @test occursin("Warning:", Friedman.take_stderr_string!(ctx_dw))
+            @test !isempty(env_dw["warnings"])
+            @test isempty(strip(Friedman.take_stderr_string!(ctx_dw)))
 
             ctx_sw = Friedman.ExecutionContext(; cwd = dir, data_root = dir, seed = UInt64(42))
             rc_sw, out_sw = Friedman.dispatch(String[
@@ -611,7 +612,8 @@ end
             @test rc_sw == 0
             env_sw = assert_envelope_v2(out_sw)
             @test env_sw["status"] == "ok" && env_sw["op"] == "sweep"
-            @test occursin("Warning:", Friedman.take_stderr_string!(ctx_sw))
+            @test !isempty(env_sw["warnings"])
+            @test isempty(strip(Friedman.take_stderr_string!(ctx_sw)))
         end
     end
 end
