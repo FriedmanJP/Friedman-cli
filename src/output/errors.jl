@@ -18,6 +18,7 @@ struct FrdcError <: Exception
     exit_code::Int
     message::String
     retryable::Bool
+    fixable_by_args::Bool
     mems_exception::Union{Nothing,String}
     field::Union{Nothing,String}
     expected::Union{Nothing,String}
@@ -31,15 +32,10 @@ end
     exit_code_for(code::AbstractString) -> Int
 
 Map a namespaced error code (`usage/*`, `data/*`, `spec/*`, `model/*`, `env/*`) to
-its deterministic CLI exit code.
+its deterministic CLI exit code via [`error_policy`](@ref).
 """
 function exit_code_for(code::AbstractString)::Int
-    startswith(code, "usage/") && return 2
-    startswith(code, "data/") && return 3
-    startswith(code, "spec/") && return 4
-    startswith(code, "model/") && return 5
-    startswith(code, "env/") && return 6
-    return 1
+    return error_policy(code).exit_code
 end
 
 function _opt_str(x::Union{Nothing,AbstractString})::Union{Nothing,String}
@@ -49,8 +45,9 @@ end
 function FrdcError(
     code::AbstractString,
     message::AbstractString;
-    exit_code::Int = exit_code_for(code),
+    exit_code::Int = error_policy(code).exit_code,
     retryable::Bool = false,
+    fixable_by_args::Bool = false,
     mems_exception::Union{Nothing,AbstractString} = nothing,
     field::Union{Nothing,AbstractString} = nothing,
     expected::Union{Nothing,AbstractString} = nothing,
@@ -59,11 +56,13 @@ function FrdcError(
     suggested_patch::Union{Nothing,Vector{Dict{String,Any}}} = nothing,
     schema_ref::Union{Nothing,AbstractString} = nothing,
 )
+    pol = error_policy(code)
     return FrdcError(
         String(code),
-        exit_code,
+        pol.exit_code,
         String(message),
-        retryable,
+        pol.retryable,
+        pol.fixable_by_args,
         _opt_str(mems_exception),
         _opt_str(field),
         _opt_str(expected),
@@ -398,6 +397,7 @@ function error_to_dict(e::FrdcError)::Dict{String,Any}
         "code" => e.code,
         "exit_code" => e.exit_code,
         "retryable" => e.retryable,
+        "fixable_by_args" => e.fixable_by_args,
         "message" => e.message,
     )
     e.mems_exception !== nothing && (d["mems_exception"] = e.mems_exception)

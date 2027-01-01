@@ -355,12 +355,22 @@ function _render_ndjson(env::Envelope, precision::Union{Nothing,Int})::String
                     _write_json_string(io, tp.name)
                     first_field = false
                 end
+                row_nf = Dict{String,String}()
                 for c in cnames
+                    val = getfield(tp.columns, c)[r]
+                    lbl = _nonfinite_label(val)
+                    lbl !== nothing && (row_nf[String(c)] = lbl)
                     first_field || write(io, ',')
                     first_field = false
                     _write_json_string(io, String(c))
                     write(io, ':')
-                    write_json_value(io, getfield(tp.columns, c)[r]; precision = precision)
+                    write_json_value(io, val; precision = precision)
+                end
+                if !isempty(row_nf)
+                    first_field || write(io, ',')
+                    _write_json_string(io, "_nonfinite")
+                    write(io, ':')
+                    write_json_value(io, row_nf; precision = precision)
                 end
                 write(io, "}\n")
             end

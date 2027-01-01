@@ -16,6 +16,45 @@ struct TablePayload
     nrows_returned::Int
     truncated::Bool
     columns::NamedTuple
+    conf_level::Union{Nothing,Float64}
+    band_type::Union{Nothing,String}
+    crit_value::Union{Nothing,Float64}
+end
+
+function _opt_finite_float(x)::Union{Nothing,Float64}
+    (x isa Real && !(x isa Bool)) || return nothing
+    xf = Float64(x)
+    return isfinite(xf) ? xf : nothing
+end
+
+function _opt_nonempty_str(x)::Union{Nothing,String}
+    x === nothing && return nothing
+    s = String(x isa Symbol ? String(x) : string(x))
+    return isempty(s) ? nothing : s
+end
+
+function TablePayload(
+    name::String,
+    schema::Vector{Dict{String,String}},
+    nrows_total::Int,
+    nrows_returned::Int,
+    truncated::Bool,
+    columns::NamedTuple;
+    conf_level = nothing,
+    band_type = nothing,
+    crit_value = nothing,
+)
+    return TablePayload(
+        name,
+        schema,
+        nrows_total,
+        nrows_returned,
+        truncated,
+        columns,
+        _opt_finite_float(conf_level),
+        _opt_nonempty_str(band_type),
+        _opt_finite_float(crit_value),
+    )
 end
 
 """
@@ -335,7 +374,10 @@ function ok_envelope(
             n_tot,
             n_ret,
             trunc,
-            sliced,
+            sliced;
+            conf_level = get(v, :conf_level, nothing),
+            band_type = get(v, :band_type, nothing),
+            crit_value = get(v, :crit_value, nothing),
         ))
     end
 
@@ -354,6 +396,10 @@ function ok_envelope(
     end
 
     meta = _build_envelope_meta(ctx; repro_manifest = eff_manifest)
+    test_md = extract_test_metadata(obj)
+    if test_md !== nothing
+        meta["test_metadata"] = test_md
+    end
     rep_dict = Dict{String,String}(String(k) => String(v) for (k, v) in reports)
     art_vec = ArtifactPayload[a for a in artifacts]
     warn_vec = String[String(w) for w in warnings]
@@ -443,14 +489,46 @@ function _format_rounded_json_float(xf::Float64, precision::Int)::String
     return s
 end
 
-"""
-    write_json_value(io::IO, val; precision::Union{Nothing,Int}=nothing) -> Nothing
+function _nonfinite_label(x)::Union{Nothing,String}
+    x isa AbstractFloat || return nothing
+    isnan(x) && return "NaN"
+    isinf(x) && return x > 0 ? "Inf" : "-Inf"
+    return nothing
+end
 
-RFC-8259 compliant streaming JSON writer emitting `"NaN"`, `"Inf"`, and `"-Inf"`
-for non-finite `AbstractFloat` values, `null` for `missing`/`nothing`, and optional
-decimal precision formatting when `precision` is specified.
+function _collect_table_nonfinite(cols::NamedTuple, nrows::Int)::Dict{String,Dict{String,String}}
+    out = Dict{String,Dict{String,String}}()
+    nrows <= 0 && return out
+    for c in keys(cols)
+        col = getfield(cols, c)
+        col_map = Dict{String,String}()
+        for r in 1:nrows
+            lbl = _nonfinite_label(col[r])
+            if lbl !== nothing
+                col_map[string(r - 1)] = lbl
+            end
+        end
+        if !isempty(col_map)
+            out[String(c)] = col_map
+        end
+    end
+    return out
+end
+
 """
-function write_json_value(io::IO, val; precision::Union{Nothing,Int} = nothing)::Nothing
+    write_json_value(io::IO, val; precision::Union{Nothing,Int}=nothing, nonfinite::Symbol=:null) -> Nothing
+
+RFC-8259 compliant streaming JSON writer emitting `null` for non-finite `AbstractFloat`
+values by default (`nonfinite = :null`; pass `nonfinite = :string` to opt into legacy
+`"NaN"`/`"Inf"`/`"-Inf"` tokens), `null` for `missing`/`nothing`, and optional decimal
+precision formatting when `precision` is specified.
+"""
+function write_json_value(
+    io::IO,
+    val;
+    precision::Union{Nothing,Int} = nothing,
+    nonfinite::Symbol = :null,
+)::Nothing
     if val === nothing || val isa Missing
         write(io, "null")
     elseif val isa Bool
@@ -458,10 +536,12 @@ function write_json_value(io::IO, val; precision::Union{Nothing,Int} = nothing):
     elseif val isa Integer
         print(io, val)
     elseif val isa AbstractFloat
-        if isnan(val)
-            write(io, "\"NaN\"")
-        elseif isinf(val)
-            write(io, val > 0 ? "\"Inf\"" : "\"-Inf\"")
+        if !isfinite(val)
+            if nonfinite === :string
+                write(io, isnan(val) ? "\"NaN\"" : (val > 0 ? "\"Inf\"" : "\"-Inf\""))
+            else
+                write(io, "null")
+            end
         else
             xf = Float64(val)
             xf == 0.0 && (xf = 0.0)
@@ -478,7 +558,7 @@ function write_json_value(io::IO, val; precision::Union{Nothing,Int} = nothing):
     elseif val isa Dates.AbstractTime || val isa VersionNumber
         _write_json_string(io, string(val))
     elseif val isa FrdcError
-        write_json_value(io, error_to_dict(val); precision = precision)
+        write_json_value(io, error_to_dict(val); precision = precision, nonfinite = nonfinite)
     elseif val isa ArtifactPayload
         write(io, "{\"kind\":")
         _write_json_string(io, val.kind)
@@ -487,7 +567,7 @@ function write_json_value(io::IO, val; precision::Union{Nothing,Int} = nothing):
         write(io, ",\"path\":")
         _write_json_string(io, val.path)
         write(io, ",\"key\":")
-        write_json_value(io, val.key; precision = precision)
+        write_json_value(io, val.key; precision = precision, nonfinite = nonfinite)
         write(io, ",\"mime_type\":")
         _write_json_string(io, val.mime_type)
         write(io, ",\"bytes\":")
@@ -495,19 +575,19 @@ function write_json_value(io::IO, val; precision::Union{Nothing,Int} = nothing):
         write(io, ",\"sha256\":")
         _write_json_string(io, val.sha256)
         write(io, ",\"meta\":")
-        write_json_value(io, val.meta; precision = precision)
+        write_json_value(io, val.meta; precision = precision, nonfinite = nonfinite)
         write(io, '}')
     elseif val isa TablePayload
-        write_table_json(io, val; layout = :columnar, precision = precision)
+        write_table_json(io, val; layout = :columnar, precision = precision, nonfinite = nonfinite)
     elseif val isa Envelope
-        write_envelope_json(io, val; layout = :columnar, precision = precision)
+        write_envelope_json(io, val; layout = :columnar, precision = precision, nonfinite = nonfinite)
     elseif val isa AbstractVector || val isa Tuple
         write(io, '[')
         first_el = true
         for el in val
             first_el || write(io, ',')
             first_el = false
-            write_json_value(io, el; precision = precision)
+            write_json_value(io, el; precision = precision, nonfinite = nonfinite)
         end
         write(io, ']')
     elseif val isa AbstractDict
@@ -517,7 +597,7 @@ function write_json_value(io::IO, val; precision::Union{Nothing,Int} = nothing):
             i > 1 && write(io, ',')
             _write_json_string(io, string(k))
             write(io, ':')
-            write_json_value(io, val[k]; precision = precision)
+            write_json_value(io, val[k]; precision = precision, nonfinite = nonfinite)
         end
         write(io, '}')
     elseif val isa NamedTuple
@@ -526,7 +606,7 @@ function write_json_value(io::IO, val; precision::Union{Nothing,Int} = nothing):
             i > 1 && write(io, ',')
             _write_json_string(io, String(k))
             write(io, ':')
-            write_json_value(io, getfield(val, k); precision = precision)
+            write_json_value(io, getfield(val, k); precision = precision, nonfinite = nonfinite)
         end
         write(io, '}')
     else
@@ -540,6 +620,7 @@ function write_table_json(
     tp::TablePayload;
     layout::Symbol = :columnar,
     precision::Union{Nothing,Int} = nothing,
+    nonfinite::Symbol = :null,
 )::Nothing
     eff_layout = layout == :rows ? :rows : :columnar
     write(io, "{\"name\":")
@@ -547,13 +628,25 @@ function write_table_json(
     write(io, ",\"layout\":")
     _write_json_string(io, String(eff_layout))
     write(io, ",\"schema\":")
-    write_json_value(io, tp.schema; precision = precision)
+    write_json_value(io, tp.schema; precision = precision, nonfinite = nonfinite)
     write(io, ",\"nrows_total\":")
     print(io, tp.nrows_total)
     write(io, ",\"nrows_returned\":")
     print(io, tp.nrows_returned)
     write(io, ",\"truncated\":")
     write(io, tp.truncated ? "true" : "false")
+    if tp.conf_level !== nothing && isfinite(tp.conf_level)
+        write(io, ",\"conf_level\":")
+        write_json_value(io, tp.conf_level; precision = nothing, nonfinite = nonfinite)
+    end
+    if tp.band_type !== nothing
+        write(io, ",\"band_type\":")
+        _write_json_string(io, tp.band_type)
+    end
+    if tp.crit_value !== nothing && isfinite(tp.crit_value)
+        write(io, ",\"crit_value\":")
+        write_json_value(io, tp.crit_value; precision = nothing, nonfinite = nonfinite)
+    end
     if eff_layout == :rows
         write(io, ",\"rows\":[")
         cnames = keys(tp.columns)
@@ -562,14 +655,21 @@ function write_table_json(
             write(io, '[')
             for (j, c) in enumerate(cnames)
                 j > 1 && write(io, ',')
-                write_json_value(io, getfield(tp.columns, c)[r]; precision = precision)
+                write_json_value(io, getfield(tp.columns, c)[r]; precision = precision, nonfinite = nonfinite)
             end
             write(io, ']')
         end
         write(io, ']')
     else
         write(io, ",\"columns\":")
-        write_json_value(io, tp.columns; precision = precision)
+        write_json_value(io, tp.columns; precision = precision, nonfinite = nonfinite)
+    end
+    if nonfinite === :null
+        nf = _collect_table_nonfinite(tp.columns, tp.nrows_returned)
+        if !isempty(nf)
+            write(io, ",\"nonfinite\":")
+            write_json_value(io, nf; precision = precision, nonfinite = nonfinite)
+        end
     end
     write(io, '}')
     return nothing
@@ -580,6 +680,7 @@ function write_envelope_json(
     env::Envelope;
     layout::Symbol = :columnar,
     precision::Union{Nothing,Int} = nothing,
+    nonfinite::Symbol = :null,
 )::Nothing
     write(io, "{\"schema_version\":")
     print(io, env.schema_version)
@@ -590,22 +691,22 @@ function write_envelope_json(
     write(io, ",\"op\":")
     _write_json_string(io, env.op)
     write(io, ",\"meta\":")
-    write_json_value(io, env.meta; precision = precision)
+    write_json_value(io, env.meta; precision = precision, nonfinite = nonfinite)
     write(io, ",\"tables\":[")
     for (i, tp) in enumerate(env.tables)
         i > 1 && write(io, ',')
-        write_table_json(io, tp; layout = layout, precision = precision)
+        write_table_json(io, tp; layout = layout, precision = precision, nonfinite = nonfinite)
     end
     write(io, "],\"reports\":")
-    write_json_value(io, env.reports; precision = precision)
+    write_json_value(io, env.reports; precision = precision, nonfinite = nonfinite)
     write(io, ",\"artifacts\":")
-    write_json_value(io, env.artifacts; precision = precision)
+    write_json_value(io, env.artifacts; precision = precision, nonfinite = nonfinite)
     write(io, ",\"nodes\":")
-    write_json_value(io, env.nodes; precision = precision)
+    write_json_value(io, env.nodes; precision = precision, nonfinite = nonfinite)
     write(io, ",\"warnings\":")
-    write_json_value(io, env.warnings; precision = precision)
+    write_json_value(io, env.warnings; precision = precision, nonfinite = nonfinite)
     write(io, ",\"error\":")
-    write_json_value(io, env.error; precision = precision)
+    write_json_value(io, env.error; precision = precision, nonfinite = nonfinite)
     write(io, '}')
     return nothing
 end
