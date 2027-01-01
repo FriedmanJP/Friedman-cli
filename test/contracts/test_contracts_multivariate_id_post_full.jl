@@ -154,7 +154,7 @@ end
 
             # FEVD: generalized (true/false/invalid normalize), identified
             _mvip_ok("fevd", Dict{String,Any}("handle" => "var2.jld2", "horizons" => 6, "generalized" => true, "normalize" => "true"), ctx)
-            _mvip_err("fevd", Dict{String,Any}("handle" => "var2.jld2", "horizons" => 6, "generalized" => true, "normalize" => "maybe"), ctx, "usage/invalid-type")
+            _mvip_err("fevd", Dict{String,Any}("handle" => "var2.jld2", "horizons" => 6, "generalized" => true, "normalize" => "maybe"), ctx, "usage/invalid-choice")
             _mvip_ok("fevd", Dict{String,Any}("handle" => "var2.jld2", "horizons" => 6, "method" => "cholesky"), ctx)
 
             # HD: with method, with conf_level, invalid conf_level
