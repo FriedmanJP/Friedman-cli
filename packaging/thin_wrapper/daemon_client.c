@@ -1546,9 +1546,9 @@ static void ipc_emit_job_accepted_envelope(const frdc_ipc_frame_t *reply) {
     const char *state = "queued";
     const char *op_s = "job.submit";
     const char *next_action = "";
-    const char *cli_v = "2.1.1";
-    const char *mems_v = "2.2.2";
-    const char *jl_v = "1.13";
+    const char *cli_v = FRDC_CLI_VERSION;
+    const char *mems_v = FRDC_MEMS_VERSION;
+    const char *jl_v = FRDC_JULIA_VERSION;
     int64_t lane = 2;
     int64_t queue_pos = 0;
 
@@ -1996,7 +1996,6 @@ int frdc_daemon_exec(
                     yyjson_val *v_code = yyjson_obj_get(src, "code");
                     yyjson_val *v_msg = yyjson_obj_get(src, "message");
                     yyjson_val *v_op = yyjson_obj_get(jroot, "op");
-                    yyjson_val *v_ret = yyjson_obj_get(src, "retryable");
                     yyjson_val *v_hint = yyjson_obj_get(src, "fix_hint");
                     yyjson_val *v_retry_ms = yyjson_obj_get(src, "retry_after_ms");
 
@@ -2009,9 +2008,8 @@ int frdc_daemon_exec(
                     const char *op_s = (v_op && yyjson_is_str(v_op))
                         ? yyjson_get_str(v_op)
                         : "";
-                    int retryable = (v_ret && yyjson_is_bool(v_ret))
-                        ? (yyjson_get_bool(v_ret) ? 1 : 0)
-                        : 1;
+                    int retryable = 0;
+                    frdc_error_policy(code_s, &retryable, NULL);
                     char hint_buf[256];
                     const char *hint_s = NULL;
                     if (v_hint && yyjson_is_str(v_hint)) {

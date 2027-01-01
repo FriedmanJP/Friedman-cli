@@ -1438,9 +1438,13 @@ yyjson_mut_doc *ow_jobs_build_status_doc(ow_job_mgr_t *mgr, const char *job_id) 
         yyjson_mut_obj_add_bool(doc, root, "ok", false);
         yyjson_mut_obj_add_strcpy(doc, root, "job_id", job_id ? job_id : "");
         yyjson_mut_obj_add_str(doc, root, "state", "not_found");
+        int eff_retryable = 0;
+        int eff_fixable = 0;
+        frdc_error_policy("usage/job-not-found", &eff_retryable, &eff_fixable);
         yyjson_mut_obj_add_str(doc, root, "error_code", "usage/job-not-found");
         yyjson_mut_obj_add_int(doc, root, "exit_code", 2);
-        yyjson_mut_obj_add_bool(doc, root, "retryable", false);
+        yyjson_mut_obj_add_bool(doc, root, "retryable", eff_retryable != 0);
+        yyjson_mut_obj_add_bool(doc, root, "fixable_by_args", eff_fixable != 0);
         yyjson_mut_obj_add_strcpy(doc, root, "message", msg);
         return doc;
     }
@@ -1463,9 +1467,13 @@ yyjson_mut_doc *ow_jobs_build_result_doc(ow_job_mgr_t *mgr, const char *job_id) 
         yyjson_mut_obj_add_bool(doc, root, "ok", false);
         yyjson_mut_obj_add_strcpy(doc, root, "job_id", job_id ? job_id : "");
         yyjson_mut_obj_add_str(doc, root, "state", "not_found");
+        int eff_retryable = 0;
+        int eff_fixable = 0;
+        frdc_error_policy("usage/job-not-found", &eff_retryable, &eff_fixable);
         yyjson_mut_obj_add_str(doc, root, "error_code", "usage/job-not-found");
         yyjson_mut_obj_add_int(doc, root, "exit_code", 2);
-        yyjson_mut_obj_add_bool(doc, root, "retryable", false);
+        yyjson_mut_obj_add_bool(doc, root, "retryable", eff_retryable != 0);
+        yyjson_mut_obj_add_bool(doc, root, "fixable_by_args", eff_fixable != 0);
         yyjson_mut_obj_add_strcpy(doc, root, "message", msg);
         return doc;
     }
@@ -1478,9 +1486,13 @@ yyjson_mut_doc *ow_jobs_build_result_doc(ow_job_mgr_t *mgr, const char *job_id) 
         yyjson_mut_obj_add_bool(doc, root, "ok", false);
         yyjson_mut_obj_add_strcpy(doc, root, "job_id", j->job_id);
         yyjson_mut_obj_add_str(doc, root, "state", ow_ajob_state_name(j->state));
+        int eff_retryable = 0;
+        int eff_fixable = 0;
+        frdc_error_policy("env/job-not-ready", &eff_retryable, &eff_fixable);
         yyjson_mut_obj_add_str(doc, root, "error_code", "env/job-not-ready");
         yyjson_mut_obj_add_int(doc, root, "exit_code", 6);
-        yyjson_mut_obj_add_bool(doc, root, "retryable", true);
+        yyjson_mut_obj_add_bool(doc, root, "retryable", eff_retryable != 0);
+        yyjson_mut_obj_add_bool(doc, root, "fixable_by_args", eff_fixable != 0);
         yyjson_mut_obj_add_strcpy(doc, root, "message", msg);
         return doc;
     }
@@ -1530,9 +1542,13 @@ yyjson_mut_doc *ow_jobs_build_list_doc(
                      "Invalid job status '%.64s'; expected one of: queued, running, succeeded, failed, cancelled.",
                      status_filter);
             yyjson_mut_obj_add_bool(doc, root, "ok", false);
+            int eff_retryable = 0;
+            int eff_fixable = 0;
+            frdc_error_policy("usage/invalid-choice", &eff_retryable, &eff_fixable);
             yyjson_mut_obj_add_str(doc, root, "error_code", "usage/invalid-choice");
             yyjson_mut_obj_add_int(doc, root, "exit_code", 2);
-            yyjson_mut_obj_add_bool(doc, root, "retryable", true);
+            yyjson_mut_obj_add_bool(doc, root, "retryable", eff_retryable != 0);
+            yyjson_mut_obj_add_bool(doc, root, "fixable_by_args", eff_fixable != 0);
             yyjson_mut_obj_add_strcpy(doc, root, "message", msg);
             return doc;
         }
