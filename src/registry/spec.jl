@@ -680,6 +680,7 @@ unknown keys, missing required keys, invalid types, out-of-enum choices, and
 out-of-range numeric bounds with structured self-healing `FrdcError`s.
 """
 function coerce_and_validate_params(spec::OpSpec, raw::AbstractDict)::Dict{Symbol,Any}
+    eff_raw = _apply_data_handle_alias(spec, raw)
     by_key = Dict{String,ParamSpec}()
     valid_names = String[]
     for p in spec.params
@@ -694,7 +695,7 @@ function coerce_and_validate_params(spec::OpSpec, raw::AbstractDict)::Dict{Symbo
     sort!(valid_names)
 
     present_canon = Set{Symbol}()
-    for raw_k in keys(raw)
+    for raw_k in keys(eff_raw)
         p_known = get(by_key, string(raw_k), nothing)
         p_known !== nothing && push!(present_canon, p_known.name)
     end
@@ -702,7 +703,7 @@ function coerce_and_validate_params(spec::OpSpec, raw::AbstractDict)::Dict{Symbo
     normalized = Dict{Symbol,Any}()
     schema_ref = schema_uri(spec)
 
-    for (raw_k, raw_v) in pairs(raw)
+    for (raw_k, raw_v) in pairs(eff_raw)
         k_str = string(raw_k)
         p = get(by_key, k_str, nothing)
         if p === nothing

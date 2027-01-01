@@ -382,13 +382,16 @@ function _try_throw_bag_param_error(
     sref = schema_uri(spec)
 
     if norm_k == "kwargs" && raw_v isa AbstractDict
-        patch = Dict{String,Any}[Dict{String,Any}("op" => "remove", "path" => "/params/$(esc_k)")]
-        if !haskey(normalized, bag_p.name)
-            push!(patch, Dict{String,Any}(
-                "op" => "add",
-                "path" => "/params/$(esc_bag)",
-                "value" => _materialize_json(raw_v),
-            ))
+        patch = if !haskey(normalized, bag_p.name)
+            Dict{String,Any}[
+                Dict{String,Any}(
+                    "op" => "move",
+                    "from" => "/params/$(esc_k)",
+                    "path" => "/params/$(esc_bag)",
+                ),
+            ]
+        else
+            Dict{String,Any}[Dict{String,Any}("op" => "remove", "path" => "/params/$(esc_k)")]
         end
         throw(FrdcError(
             "usage/unknown-param",
@@ -408,20 +411,26 @@ function _try_throw_bag_param_error(
     upstream_kws = _known_upstream_kwargs_for_spec(spec)
     if norm_sym in upstream_kws
         mat_v = _materialize_json(raw_v)
-        patch = Dict{String,Any}[Dict{String,Any}("op" => "remove", "path" => "/params/$(esc_k)")]
         existing_bag = get(normalized, bag_p.name, nothing)
-        if existing_bag isa AbstractDict
-            push!(patch, Dict{String,Any}(
-                "op" => "add",
-                "path" => "/params/$(esc_bag)/$(json_pointer_escape(norm_k))",
-                "value" => mat_v,
-            ))
+        patch = if existing_bag isa AbstractDict
+            Dict{String,Any}[
+                Dict{String,Any}(
+                    "op" => "move",
+                    "from" => "/params/$(esc_k)",
+                    "path" => "/params/$(esc_bag)/$(json_pointer_escape(norm_k))",
+                ),
+            ]
         elseif existing_bag === nothing
-            push!(patch, Dict{String,Any}(
-                "op" => "add",
-                "path" => "/params/$(esc_bag)",
-                "value" => Dict{String,Any}(norm_k => mat_v),
-            ))
+            Dict{String,Any}[
+                Dict{String,Any}("op" => "remove", "path" => "/params/$(esc_k)"),
+                Dict{String,Any}(
+                    "op" => "add",
+                    "path" => "/params/$(esc_bag)",
+                    "value" => Dict{String,Any}(norm_k => mat_v),
+                ),
+            ]
+        else
+            Dict{String,Any}[Dict{String,Any}("op" => "remove", "path" => "/params/$(esc_k)")]
         end
         throw(FrdcError(
             "usage/unknown-param",

@@ -174,20 +174,31 @@ function _validate_and_coerce_opts(
             bad_key = _escape_json_pointer_token(string(raw_k))
             if haskey(custom_hints, ksym)
                 target_kw, hint_msg = custom_hints[ksym]
-                patch = Dict{String,Any}[
-                    Dict{String,Any}("op" => "remove", "path" => "/params/$(prefix)_opts/$(bad_key)"),
-                    Dict{String,Any}("op" => "add", "path" => "/params/$(prefix)_opts/$(_escape_json_pointer_token(target_kw))", "value" => raw_v),
-                ]
+                patch = if !_jhas(opts, Symbol(target_kw))
+                    Dict{String,Any}[
+                        Dict{String,Any}(
+                            "op" => "move",
+                            "from" => "/params/$(prefix)_opts/$(bad_key)",
+                            "path" => "/params/$(prefix)_opts/$(_escape_json_pointer_token(target_kw))",
+                        ),
+                    ]
+                else
+                    Dict{String,Any}[Dict{String,Any}("op" => "remove", "path" => "/params/$(prefix)_opts/$(bad_key)")]
+                end
                 throw(FrdcError("usage/invalid-$(prefix)-option", hint_msg; exit_code = 2, retryable = true, field = "$(prefix)_opts.$(ksym)", expected = target_kw, got = string(ksym), fix_hint = hint_msg, suggested_patch = patch))
             end
-            best = _closest_candidate(string(ksym), valid_kws)
-            patch = if best === nothing
-                Dict{String,Any}[Dict{String,Any}("op" => "remove", "path" => "/params/$(prefix)_opts/$(bad_key)")]
-            else
+            raw_best = _closest_candidate(string(ksym), valid_kws)
+            best = (raw_best !== nothing && _edit_distance(string(ksym), raw_best) <= max(3, cld(length(string(ksym)), 2))) ? raw_best : nothing
+            patch = if best !== nothing && !_jhas(opts, Symbol(best))
                 Dict{String,Any}[
-                    Dict{String,Any}("op" => "remove", "path" => "/params/$(prefix)_opts/$(bad_key)"),
-                    Dict{String,Any}("op" => "add", "path" => "/params/$(prefix)_opts/$(_escape_json_pointer_token(best))", "value" => raw_v),
+                    Dict{String,Any}(
+                        "op" => "move",
+                        "from" => "/params/$(prefix)_opts/$(bad_key)",
+                        "path" => "/params/$(prefix)_opts/$(_escape_json_pointer_token(best))",
+                    ),
                 ]
+            else
+                Dict{String,Any}[Dict{String,Any}("op" => "remove", "path" => "/params/$(prefix)_opts/$(bad_key)")]
             end
             throw(FrdcError("usage/invalid-$(prefix)-option", "Unsupported $(prefix) option ':$(ksym)'."; exit_code = 2, retryable = true, field = "$(prefix)_opts.$(ksym)", expected = join(string.(valid_kws), ", "), got = string(ksym), fix_hint = best === nothing ? "Valid options: $(join(string.(valid_kws), ", "))." : "Did you mean '$(best)'? Valid options: $(join(string.(valid_kws), ", ")).", suggested_patch = patch))
         end
