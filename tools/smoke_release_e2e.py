@@ -183,12 +183,14 @@ def _check_fast_path(
         patches = err_obj.get("suggested_patch") or []
         _assert(
             err_obj.get("code") == "usage/unknown-op"
-            and err_obj.get("retryable") is True
+            and err_obj.get("exit_code") == 2
+            and err_obj.get("retryable") is False
+            and err_obj.get("fixable_by_args") is True
             and any(
                 isinstance(p, dict) and p.get("op") == "replace" and p.get("path") == "/op" and p.get("value") == target_op
                 for p in patches
             ),
-            f"schema --op {virtual_id} missing RFC 6902 patch -> {target_op}: {_clip(out, 400)}",
+            f"schema --op {virtual_id} unexpected error policy or RFC 6902 patch -> {target_op}: {_clip(out, 400)}",
         )
 
     if require_okf:
@@ -211,6 +213,16 @@ def _check_fast_path(
     for rel in _SKILL_FILES:
         fp = skill_dir / rel
         _assert(fp.is_file() and fp.stat().st_size > 0, f"skill install missing {rel}")
+
+    _, out, _ = _run_cmd(bin_path, ["skill", "install", "--target", str(skill_dir)], fast_env, work_cwd, expect_rc=3, timeout_s=timeout_s)
+    err_dup = _parse_envelope(out, "skill install duplicate", expected_status="error").get("error") or {}
+    _assert(
+        err_dup.get("code") == "data/already-exists"
+        and err_dup.get("exit_code") == 3
+        and err_dup.get("retryable") is False
+        and err_dup.get("fixable_by_args") is True,
+        f"skill install duplicate unexpected error={err_dup}",
+    )
 
     if os.name != "nt":
         _assert(not os.path.exists(sock_path), "fast-path unexpectedly created daemon socket")
@@ -246,8 +258,13 @@ def _check_confinement(
     ):
         _, out, err = _run_cmd(bin_path, args, daemon_env, work_cwd, expect_rc=2, timeout_s=timeout_s)
         err_obj = _parse_envelope(out, label, expected_status="error").get("error") or {}
-        _assert(err_obj.get("code") == "usage/path-denied" and err_obj.get("exit_code") == 2,
-                f"{label}: unexpected error={err_obj}")
+        _assert(
+            err_obj.get("code") == "usage/path-denied"
+            and err_obj.get("exit_code") == 2
+            and err_obj.get("retryable") is False
+            and err_obj.get("fixable_by_args") is True,
+            f"{label}: unexpected error={err_obj}",
+        )
         _assert(_CANARY not in out and _CANARY not in err, f"{label}: leaked outside secret canary!")
     print("[ok] Phase 3: FRDC_DATA_ROOT confinement (run @outside & --params @outside)")
 
@@ -293,7 +310,13 @@ def _check_compute_and_dag(
     dag_path.write_text(json.dumps(dag_501), encoding="utf-8")
     _, out, _ = _run_cmd(bin_path, ["run", f"@{dag_path.name}"], daemon_env, work_cwd, expect_rc=2, timeout_s=timeout_s)
     err_501 = _parse_envelope(out, "501-node DAG", expected_status="error").get("error") or {}
-    _assert(err_501.get("code") == "usage/resource-limit-exceeded", f"501-node DAG code={err_501.get('code')!r}")
+    _assert(
+        err_501.get("code") == "usage/resource-limit-exceeded"
+        and err_501.get("exit_code") == 2
+        and err_501.get("retryable") is False
+        and err_501.get("fixable_by_args") is True,
+        f"501-node DAG unexpected error={err_501}",
+    )
     print("[ok] Phase 4: multi-pillar compute (VAR/IRF/woodford_2003/501-node DAG)")
 
 
