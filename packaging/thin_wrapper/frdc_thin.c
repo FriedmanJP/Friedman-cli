@@ -6095,6 +6095,17 @@ static int pack_op_has_flag(yyjson_val *op_obj, const char *flag, int *out_is_bo
             return 1;
         }
     }
+    if (strcmp(flag, "--data") == 0) {
+        yyjson_val *vpil = yyjson_obj_get(op_obj, "pillar");
+        if (vpil && yyjson_is_str(vpil)) {
+            const char *pil = yyjson_get_str(vpil);
+            if ((strcmp(pil, "data") == 0 || strcmp(pil, "io") == 0) &&
+                pack_op_has_flag(op_obj, "--handle", NULL)) {
+                if (out_is_bool) *out_is_bool = 0;
+                return 1;
+            }
+        }
+    }
     return 0;
 }
 

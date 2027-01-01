@@ -439,6 +439,12 @@ end
                     j_ec, _ = Friedman.dispatch(bad_args)
                     @test c_bad.exit_code == 2 && j_ec == 2
                 end
+                # #451: --data -> --handle alias parity on data/io ops with --help
+                for alias_args in (String["data", "describe", "--data", ":fred_md", "--help"], String["io", "leontief", "--data", ":wiot", "--help"])
+                    c_al = _c99_run_cmd(frdc_exe, alias_args; env_pairs = base_env)
+                    j_al_ec, _ = Friedman.dispatch(alias_args)
+                    @test c_al.termsignal == 0 && c_al.exit_code == 0 && j_al_ec == 0
+                end
                 # --version text parity
                 cv_t = _c99_run_cmd(frdc_exe, String["--format", "text", "--version"]; env_pairs = base_env)
                 jv_ec, jv_out = Friedman.dispatch(String["--format", "text", "--version"])

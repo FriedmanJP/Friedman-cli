@@ -490,6 +490,8 @@ function _run_dag_node(
         node_artifacts = ArtifactPayload[]
         node_warnings = String[]
         repro_manifest = nothing
+        req_conf = get(params, :conf_level, nothing)
+        req_conf_f = (req_conf isa Real && !(req_conf isa Bool)) ? Float64(req_conf) : nothing
 
         if raw_result isa HandlerResult
             obj = raw_result.value
@@ -512,9 +514,9 @@ function _run_dag_node(
             backend = is_rd ? Symbol(lowercase(String(get(report_raw, "backend", "text")))) :
                 (report_raw isa AbstractString ? Symbol(lowercase(String(report_raw))) : :text)
             rep_text, rep_warns = with_execution_context(node_ctx) do
-                is_rd ? render_report(obj; backend = backend, conf_level = get(report_raw, "conf_level", nothing),
+                is_rd ? render_report(obj; backend = backend, conf_level = haskey(report_raw, "conf_level") ? report_raw["conf_level"] : req_conf_f,
                     repro = get(report_raw, "repro", nothing), max_rows = get(report_raw, "max_rows", nothing)) :
-                    render_report(obj; backend = backend)
+                    render_report(obj; backend = backend, conf_level = req_conf_f)
             end
             node_reports[string(backend)] = rep_text
             _append_unique_warnings!(node_warnings, rep_warns)
@@ -568,6 +570,7 @@ function _run_dag_node(
                     vars = is_d ? get(emit_raw, "vars", nothing) : nothing,
                     max_rows = is_d ? get(emit_raw, "max_rows", nothing) : nothing,
                     repro_manifest = repro_manifest,
+                    conf_level = (is_d && haskey(emit_raw, "conf_level")) ? emit_raw["conf_level"] : req_conf_f,
                 )
             end
             if emit_ctx !== node_ctx

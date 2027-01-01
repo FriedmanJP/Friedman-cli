@@ -352,6 +352,22 @@ end
                 @test r_omh["columns"]["estimate"][idx] === nothing
                 @test r_omh["nonfinite"]["estimate"][string(idx - 1)] == "NaN"
             end
+
+            # Single-op head truncation & spill preserve conf_level, band_type, crit_value
+            tp_cs_orig = env_cs.tables[1]
+            tp_cs_head = Friedman._truncate_table_head(tp_cs_orig, 1)
+            @test tp_cs_head.nrows_returned == 1 && tp_cs_head.truncated === true
+            @test tp_cs_head.conf_level == tp_cs_orig.conf_level
+            @test tp_cs_head.band_type == tp_cs_orig.band_type
+            @test tp_cs_head.crit_value == tp_cs_orig.crit_value
+            orig_cs_bytes = ncodeunits(Friedman.render_output(env_cs, ctx))
+            ctx_cs_sp = Friedman.child_context(ctx; max_output_bytes = max(1, orig_cs_bytes - 100))
+            env_cs_sp = Friedman.apply_output_budget_spill(env_cs, ctx_cs_sp)
+            @test any(a -> a.kind == "spill", env_cs_sp.artifacts)
+            @test !isempty(env_cs_sp.tables) && env_cs_sp.tables[1].name == "result"
+            @test env_cs_sp.tables[1].conf_level == tp_cs_orig.conf_level
+            @test env_cs_sp.tables[1].band_type == tp_cs_orig.band_type
+            @test env_cs_sp.tables[1].crit_value == tp_cs_orig.crit_value
         end
 
         @testset "6. #451 --data alias on data/io ops, conflict guard & RFC 6902 move patch" begin
@@ -409,6 +425,50 @@ end
             p_nf_dag = assert_envelope_v2(out_nf)
             @test rc_nf == 0 && haskey(p_nf_dag["nodes"]["did_nf"]["tables"][1], "nonfinite")
             @test any(==("NaN"), values(p_nf_dag["nodes"]["did_nf"]["tables"][1]["nonfinite"]["estimate"]))
+
+            # Truncated/spilled DAG CS-DiD table prunes out-of-bounds nonfinite keys and omits empty nonfinite
+            orig_did_tbl = p_nf_dag["nodes"]["did_nf"]["tables"][1]
+            t_dag0 = Friedman._truncate_dag_table_dict(orig_did_tbl, 0)
+            @test t_dag0["nrows_returned"] == 0 && t_dag0["truncated"] === true && !haskey(t_dag0, "nonfinite")
+            est_nan_idxs = sort!(Int[parse(Int, string(k)) for (k, v) in pairs(orig_did_tbl["nonfinite"]["estimate"]) if string(v) == "NaN"])
+            @test !isempty(est_nan_idxs)
+            t_dag_mid = Friedman._truncate_dag_table_dict(orig_did_tbl, est_nan_idxs[1] + 1)
+            @test haskey(t_dag_mid, "nonfinite")
+            @test haskey(t_dag_mid["nonfinite"]["estimate"], string(est_nan_idxs[1]))
+            for (_, cmap) in pairs(t_dag_mid["nonfinite"])
+                @test !isempty(cmap)
+                @test all(k -> 0 <= parse(Int, string(k)) < t_dag_mid["nrows_returned"], keys(cmap))
+            end
+            t_dag_pre = Friedman._truncate_dag_table_dict(orig_did_tbl, est_nan_idxs[1])
+            if haskey(t_dag_pre, "nonfinite")
+                for (_, cmap) in pairs(t_dag_pre["nonfinite"])
+                    @test !isempty(cmap)
+                    @test all(k -> 0 <= parse(Int, string(k)) < t_dag_pre["nrows_returned"], keys(cmap))
+                end
+            else
+                @test !haskey(t_dag_pre, "nonfinite")
+            end
+            t_stale_nf = Friedman._truncate_dag_table_dict(Dict{String,Any}(
+                "name" => "result", "nrows_total" => 2, "nrows_returned" => 0, "truncated" => true,
+                "columns" => Dict{String,Any}("estimate" => Any[]),
+                "nonfinite" => Dict{String,Any}("estimate" => Dict{String,String}("0" => "NaN")),
+            ), 0)
+            @test !haskey(t_stale_nf, "nonfinite")
+
+            ctx_dag_sp = Friedman.child_context(ctx; max_output_bytes = 3500)
+            rc_sp, out_sp = Friedman.dispatch(String["run", JSON3.write(nf_dag)]; ctx = ctx_dag_sp)
+            p_sp = assert_envelope_v2(out_sp)
+            @test rc_sp == 0 && any(a -> a["kind"] == "spill", p_sp["artifacts"])
+            for tbl_sp in get(p_sp["nodes"]["did_nf"], "tables", Any[])
+                if haskey(tbl_sp, "nonfinite")
+                    nr_sp = Int(tbl_sp["nrows_returned"])
+                    @test nr_sp > 0 && !isempty(tbl_sp["nonfinite"])
+                    for (_, cmap) in pairs(tbl_sp["nonfinite"])
+                        @test !isempty(cmap)
+                        @test all(k -> 0 <= parse(Int, string(k)) < nr_sp, keys(cmap))
+                    end
+                end
+            end
         end
 
         @testset "8. #453 Exhaustive error_policy determinism & data list ranking" begin
@@ -501,6 +561,40 @@ end
             script_txt = env_es.reports["text"]
             @test !occursin("unknown", lowercase(script_txt))
             @test Meta.parseall(script_txt) isa Expr
+        end
+
+        @testset "10. Reopen regressions (#82): DAG conf_level forwarding & structural.abcd choices" begin
+            env_r90 = Friedman.execute_op("estimate.regression.reg", Dict{String,Any}(
+                "data" => ":stackloss", "depvar" => "stack.loss", "conf_level" => 0.90,
+            ), ctx)
+            env_r95 = Friedman.execute_op("estimate.regression.reg", Dict{String,Any}(
+                "data" => ":stackloss", "depvar" => "stack.loss", "conf_level" => 0.95,
+            ), ctx)
+            @test env_r90.status == "ok" && env_r95.status == "ok"
+            lo90 = Float64(env_r90.tables[1].columns.ci_lower[1])
+            lo95 = Float64(env_r95.tables[1].columns.ci_lower[1])
+            @test !isapprox(lo90, lo95; atol = 1e-3)
+
+            reg_dag = Dict{String,Any}(
+                "schema_version" => 2,
+                "nodes" => Any[Dict{String,Any}(
+                    "id" => "r90", "op" => "estimate.regression.reg", "emit" => true, "report" => "text",
+                    "params" => Dict{String,Any}("data" => ":stackloss", "depvar" => "stack.loss", "conf_level" => 0.90),
+                )],
+            )
+            rc_r90, out_r90 = Friedman.dispatch(String["run", JSON3.write(reg_dag)]; ctx = ctx)
+            p_r90 = assert_envelope_v2(out_r90)
+            @test rc_r90 == 0
+            r90_tbl = p_r90["nodes"]["r90"]["tables"][1]
+            @test isapprox(Float64(r90_tbl["conf_level"]), 0.90; atol = 1e-12)
+            @test isapprox(Float64(r90_tbl["columns"]["ci_lower"][1]), lo90; atol = 1e-10)
+            @test !isapprox(Float64(r90_tbl["columns"]["ci_lower"][1]), lo95; atol = 1e-3)
+            @test occursin(_v212_fmt4(lo90), p_r90["nodes"]["r90"]["reports"]["text"])
+
+            abcd_spec = Friedman.get_op("structural.abcd")
+            @test abcd_spec !== nothing
+            red_p = only(filter(p -> p.name === :reduction, abcd_spec.params))
+            @test red_p.choices == ["predetermined", "minimal", "none"]
         end
     end
 end
