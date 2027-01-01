@@ -122,7 +122,7 @@ Strictly exit codes **`0..6`** plus **`130`** (**no exit code `7`**). Full auto-
 
 - **1:1 `error_policy` (Julia & C99)**: `retryable=true` strictly for transient `env/*` (excl. `unsupported-platform`, `missing-binary`, `permission-denied`). `fixable_by_args=true` for `usage/*`, `spec/*`, `model/*`, `data/*` (excl. `corrupt-handle`, `integrity-failed`, `io-error`), and `env/{budget-exceeded,timeout}`.
 - **Canonical `schema_ref`**: All `schema_ref` values use `"frdc://schema/<op_id>"` (`resources/read` or `frdc schema --op <op_id>`).
-- **RFC 6902 `suggested_patch`**: `add`/`remove`/`replace`/`move` (`from`+`path`) targeting `/params/...` (or `/op` aliases like `estimate.regression.ols`->`reg`, `test.dm`->`diebold-mariano`) for typos, missing params, bad choices/bounds, option traps (`n_warmup`->`burnin`, `n_particles`<->`n_smc`), conflicts, `ConvergenceError`, and memory clamps.
+- **RFC 6902 `suggested_patch`**: `add`/`remove`/`replace`/`move` (`from`+`path`) targeting `/params/...` (or unknown-op `/op` aliases like `estimate.regression.ols`->`reg`, `test.dm`->`diebold-mariano`) for typos, missing params, bad choices/bounds, option traps (`n_warmup`->`burnin`, `n_particles`<->`n_smc`), conflicts, `ConvergenceError`, and memory clamps.
 - **Self-heal loop**: On `fixable_by_args`, apply `suggested_patch` (or check `schema_ref`) and retry (max 2x). Retry unchanged only if `retryable`.
 
 ## JLD2 v2 Handles, Bundles & `FRDC_DATA_ROOT`
