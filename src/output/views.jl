@@ -5,6 +5,7 @@
 # Licensed under GPL-3.0-only. See LICENSE for details.
 
 const _TableView = NamedTuple{(:name, :columns),Tuple{String,NamedTuple}}
+const _RichTableView = NamedTuple
 
 function _to_scalar_cell(val)
     if val === nothing || val isa Missing
@@ -623,7 +624,7 @@ function _is_extracted_table_vector(obj)::Bool
     return true
 end
 
-function _all_tables_for(obj; conf_level::Union{Nothing,Real} = nothing)::Vector{_TableView}
+function _all_tables_for(obj; conf_level::Union{Nothing,Real} = nothing)::Vector{_RichTableView}
     obj === nothing && return _TableView[]
 
     if _is_extracted_table_vector(obj)
@@ -708,9 +709,13 @@ function _all_tables_for(obj; conf_level::Union{Nothing,Real} = nothing)::Vector
         return _prepend_result_view(obj, conf_level, _views_for_generic_struct(obj))
     end
 
+    enriched = _views_for_enriched_table(obj, conf_level)
+    enriched !== nothing && return enriched
+
     if Tables.istable(obj)
         ct = reconcile_table_confint(obj, Tables.columntable(obj), conf_level)
-        return _TableView[(name = "result", columns = _sanitize_namedtuple_columns(ct))]
+        eff_cl = (:ci_lower in keys(ct) && :ci_upper in keys(ct)) ? effective_coef_conf_level(obj, conf_level) : nothing
+        return _RichTableView[_make_view("result", _sanitize_namedtuple_columns(ct); conf_level = eff_cl)]
     end
 
     if obj isa MEM.Economy || obj isa MEM.CompiledEconomy || obj isa MEM.EconomyIR ||
@@ -736,25 +741,26 @@ function _all_tables_for(obj; conf_level::Union{Nothing,Real} = nothing)::Vector
 end
 
 """
-    extract_tables(obj; view::Union{Nothing,String}=nothing, conf_level::Union{Nothing,Real}=nothing) -> Vector{NamedTuple{(:name,:columns),Tuple{String,NamedTuple}}}
+    extract_tables(obj; view::Union{Nothing,String}=nothing, conf_level::Union{Nothing,Real}=nothing) -> Vector{<:NamedTuple}
 
 Extract one or more named columnar `NamedTuple` tables from any `MacroEconometricModels`
 object, `Tables.jl` table, dictionary, matrix, vector, or scalar directly into columnar
-vectors. When `view` is specified, returns only the matching view or throws
+vectors. Optional `:conf_level`, `:band_type`, and `:crit_value` metadata fields may be
+present on a view. When `view` is specified, returns only the matching view or throws
 `FrdcError("usage/unknown-view", ...; exit_code=2)`. When `conf_level` is provided (or
-defaulted to `0.95` on frequentist coefficient-table models), `ci_lower`/`ci_upper` are
-reconciled to match that confidence level.
+defaulted to `0.95` on frequentist models whose `MEM.report` accepts `conf_level`),
+`ci_lower`/`ci_upper` are reconciled to match that confidence level.
 """
 function extract_tables(
     obj;
     view::Union{Nothing,AbstractString} = nothing,
     conf_level::Union{Nothing,Real} = nothing,
-)::Vector{_TableView}
+)::Vector{_RichTableView}
     all_views = _all_tables_for(obj; conf_level = conf_level)
     view === nothing && return all_views
     v_str = strip(String(view))
     isempty(v_str) && return all_views
-    matched = _TableView[v for v in all_views if v.name == v_str]
+    matched = _RichTableView[v for v in all_views if v.name == v_str]
     isempty(matched) || return matched
     avail = String[v.name for v in all_views]
     throw(FrdcError("usage/unknown-view", "Unknown view '$(v_str)' for $(nameof(typeof(obj))).";
