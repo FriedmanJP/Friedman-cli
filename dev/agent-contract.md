@@ -9,7 +9,7 @@ source_url: "https://api.friedman.jp/Friedman-cli/stable/agent-contract.md"
 
 # Agent Contract
 
-Normative machine interface for invoking `frdc` v2.1.1 from scripts, LLM tool loops, and multi-agent pipelines. Responses conform to [envelope-v2.json](https://api.friedman.jp/Friedman-cli/stable/schema/envelope-v2.json) (Draft 2020-12).
+Normative machine interface for invoking `frdc` v2.1.2 from scripts, LLM tool loops, and multi-agent pipelines. Responses conform to [envelope-v2.json](https://api.friedman.jp/Friedman-cli/stable/schema/envelope-v2.json) (Draft 2020-12).
 
 ## Normative CLI Grammar
 
@@ -30,7 +30,7 @@ frdc [leading-global-flags] <op-path> [op-flags | --params <payload>] [trailing-
   4. `frdc job result <job_id>`
   5. `frdc job cancel <job_id>`
   6. `frdc job wait <job_id1> [<job_id2>...]`
-- **`--params`, Bounds & Conflict Rule**: Accepts inline JSON `'{"data":":denmark","lags":2}'`, `@params.json` (resolved relative to caller CWD and strictly confined by `FRDC_DATA_ROOT`, with sanitized JSON parse errors), or stdin `-`. Schemas enforce Draft 2020-12 (`additionalProperties: false`, `x-cli-flag`, numeric `minimum`/`exclusiveMinimum`/`maximum`/`exclusiveMaximum` bounds -> `usage/out-of-range`) across 12 types (`string`, `int`, `float`, `bool`, `symbol`, `handle`, `handle_or_json`, `path`, `json`, `array_string`, `array_float`, `array_int`; `handle_or_json` accepts a handle path, JSON string, or inline JSON object). Cross-section/panel regressions require explicit `--depvar`. Supplying the same key in both `--params` and a CLI flag throws `usage/conflicting-options` (exit `2`) with an RFC 6902 `remove` patch on `/params/<key>`.
+- **`--params`, Alias, Bounds & Conflict**: Inline JSON, `@params.json` (relative to caller CWD, `FRDC_DATA_ROOT`-confined), or stdin `-`. The `81` `data.*`/`io.*` ops alias `--data` to `--handle` (both -> `usage/conflicting-options`). Draft 2020-12 (`additionalProperties: false`, `x-cli-flag`, numeric bounds -> `usage/out-of-range`) across 12 types (`string`, `int`, `float`, `bool`, `symbol`, `handle`, `handle_or_json`, `path`, `json`, `array_string`, `array_float`, `array_int`). Regressions require `--depvar`. Duplicate key in `--params` + CLI throws `usage/conflicting-options` (exit `2`) with RFC 6902 `remove` on `/params/<key>`.
 
 ### Global (26 + 7 Collision-Free Aliases) & Meta (4) Flags
 
@@ -73,7 +73,7 @@ Under `--format json`, stdout emits **one RFC-8259 JSON object** (`additionalPro
 ```json
 {
   "schema_version": 2, "mode": "single", "status": "ok", "op": "estimate.multivariate.var",
-  "meta": {"cli_version": "2.1.1", "mems_version": "2.2.2", "julia_version": "1.13.0", "request_id": "req-1", "elapsed_ms": 14.2, "seed": 42, "table_layout": "columnar", "detail": "full", "wire_precision": "exact", "repro_manifest": {"seed": 42, "rng_type": "Xoshiro", "n_threads": 4, "blas_threads": 1, "package_version": "2.2.2"}},
+  "meta": {"cli_version": "2.1.2", "mems_version": "2.2.3", "julia_version": "1.13.6", "request_id": "req-1", "elapsed_ms": 14.2, "seed": 42, "table_layout": "columnar", "detail": "full", "wire_precision": "exact", "repro_manifest": {"seed": 42, "rng_type": "Xoshiro", "n_threads": 4, "blas_threads": 1, "package_version": "2.2.3"}},
   "tables": [{"name": "result", "layout": "columnar", "schema": [{"name": "term", "type": "string"}, {"name": "estimate", "type": "float64"}], "nrows_total": 36, "nrows_returned": 36, "truncated": false, "columns": {"term": ["const"], "estimate": [0.1428]}}],
   "reports": {}, "artifacts": [], "nodes": null, "warnings": [], "error": null
 }
@@ -91,11 +91,11 @@ Under `--format json`, stdout emits **one RFC-8259 JSON object** (`additionalPro
 
 ### Formats, Non-Finite Sentinels & Spill Protocol
 
-- **Columnar default**: `schema` (`float64`, `int64`, `bool`, `string`, `date`, `any`) + `columns: {"col": [...]}` (`--table-layout rows` for 2D arrays).
-- **Non-finite floats vs nulls**: `NaN` -> `"NaN"`, `+Inf` -> `"Inf"`, `-Inf` -> `"-Inf"`, `missing`/`nothing` -> `null`, `-0.0` -> `0.0`.
-- **Output formats & CI/horizon parity**: `json` (Envelope v2), `ndjson` (row stream; adds `"_table"` when multi-table), `csv` (RFC-4180 single table; multi-table envelopes require `--view` or return `usage/ambiguous-view`), `text`/`latex`/`html` (`env.reports[fmt]` via `MacroEconometricModels.report()`, else TSV; default format honors `FRDC_FORMAT`). Frequentist regression/VAR/LP coefficient-table JSON & text CIs default to **`95%`** (`22` ops; `--conf-level` overrides), macro/spectral/threshold/Bai–Perron/Bayesian ops default to **`68%`** (`10` ops: `spectral.{acf,ccf,density,pacf,periodogram}`, `estimate.timeseries.{setar,threshold}`, `identify.robust-bayes`, `structural.posterior-summary`, `test.bai-perron`), causal/micro ops default to **`90%`** (`9` ops: `estimate.regression.{did,did-event-study,did-lp,rdd}`, `math.wild-cluster`, `regression.{honest-did,irr,marginal-effects,odds-ratio}`), and `9` ops defer to MEMs/`confint_views` (`fevd`, `forecast.{conditional,run}`, `hd`, `irf`, `plot`, `report`, `test.cor`, `data.pool-mi`). IRF horizons normalize to **0-based `0..H-1`** (`H` rows) on `VAR/SVAR/BVAR/MF-VAR/FAVAR/VECM/PVAR/data.truth` vs **`0..H`** (`H + 1` rows) on `LP`.
-- **Slicing & precision**: `--view`, `--select` (pair with `--view` on multi-table ops), `--horizons`, `--shocks`, `--vars`, `--detail`, `--max-rows`, `--precision` (rounds wire floats `abs(x) < 1e15`; `.jld2` stays exact).
-- **`--max-output-bytes` Spill**: Active on `format = json` when `> 0` (`status = "ok"`, single or DAG mode). CLI default = unlimited; MCP default = **`65536` B (`64 KiB`)** (`0` disables). Oversized payloads atomically write `.frdc-spill/<agent>/spill_<pid>_<ns>_<seq>.jld2` (serializable handles OR table-only fallback spill archives readable via `handle.info`/`handle.keys`/`handle.show`/`data.export`), append `ArtifactPayload(kind="spill")` (SHA-256 + bytes), and narrow inline rows `(100, 50, 20, 10, 5, 3)` -> `spill_summary` -> 1-entry summary -> `[]` with a warning.
+- **Columnar & metadata**: `schema` (`float64`, `int64`, `bool`, `string`, `date`, `any`) + `columns` (`--table-layout rows` for 2D arrays), plus optional `conf_level`, `band_type` (`"uniform"`/`"pointwise"`), `crit_value`, `nonfinite`. Tests attach `meta.test_metadata` (`h0`, `h1`, `cv_method`, `pvalue_method`, `nobs`, `lags`, `trend`; `ADF`/`PP`: `"mackinnon1996+cheung_lai1995"`).
+- **Non-finite floats**: In JSON arrays & NDJSON cells, `NaN`/`±Inf` serialize as RFC 8259 **`null`** (`missing`/`nothing` -> `null`, `-0.0` -> `0.0`), with `"nonfinite": {"col": {"0": "NaN"|"Inf"|"-Inf"}}` (NDJSON: `"_nonfinite": {"col": "..."}`).
+- **Formats, views & CIs**: `json`, `ndjson` (`"_table"` if multi), `csv` (needs `--view` if multi), `text`/`latex`/`html` (`MEM.report()`; default `FRDC_FORMAT`). `@warn` (incl. `cond(X) > 1e7` & `omitted`) routes to `warnings[]` (empty stderr). Default CIs: freq reg/VAR/LP `95%` (`--conf-level`), macro/spectral/Bayes/`MSModel` `68%`, causal/micro `90%`. `MSModel` emits 6 views (`result`, `transition`, `regime_dynamics`, `fit`, `smoothed_probs`, `filtered_probs`). `DIDResult` adds `overall`/`group_time_att`, `--cband false` (pointwise JSON), CS `--aggregate simple|group|calendar|all` (point-only; `null` SEs), and `MEM v2.2.3` omitted-horizon `NaN`s (`null`+`nonfinite`). `irf`/`fevd`/`hd`/`forecast.run` validate `--ci-method` fail-closed; IRF is `0..H-1` (VAR/truth) vs `0..H` (LP).
+- **Slicing & precision**: `--view`, `--select` (with `--view`), `--horizons`, `--shocks`, `--vars`, `--detail`, `--max-rows`, `--precision` (`|x| < 1e15`; `.jld2` exact).
+- **Spill (`--max-output-bytes`)**: On `format=json` (`status="ok"`, CLI unlim., MCP `65536` B, `0` off), writes `.frdc-spill/<agent>/spill_*.jld2` (`handle.show`/`data.export`), appends `ArtifactPayload(kind="spill")`, shrinks rows `(100..3)` -> `spill_summary` -> `[]`.
 
 ## Exit Codes (`0..6`, `130`), `ErrorPayload` & RFC 6902 Self-Heal
 
@@ -114,24 +114,25 @@ Strictly exit codes **`0..6`** plus **`130`** (**no exit code `7`**). Full auto-
 
 ### `MacroModelError` 1:1 Mapping (8 Subtypes)
 
-| `mems_exception` | `error.code` (Exit) | `retryable` | Automated Guidance |
+| `mems_exception` | `error.code` (Exit) | `retryable` / `fixable_by_args` | Automated Guidance |
 |:---|:---|:---|:---|
-| `DataValidationError` | `data/validation` (`3`) | `false` | Extracts `columns` (`field`), `n_missing` (`got`); run `data.dropna`/`data.fix` |
-| `SerializationError` | `data/serialization` (`3`) | `false` | Verify JLD2 v2 integrity (`handle.info`) or re-save |
-| `SpecificationError` | `spec/invalid` (`4`) | `true` | Extracts `context`; inspect lags, sample size, or bounds |
-| `ConvergenceError` | `model/convergence` (`5`) | `true` | Reports `tol` vs `residual`/`iters`; emits RFC 6902 `"add"` patch (`2000` floor when `max_iter <= 1000`, else `2x`) targeting `/params/solver_opts/max_iter` on `structural.solve` or `/params/max_iter` if present (else `null`) |
-| `IdentificationError` | `model/identification` (`5`) | `true` | Reports `required_rank` vs `rank`; revise restrictions/instruments |
-| `SingularSystemError` | `model/singular` (`5`) | `true` | Lists `collinear_vars` & `cond`; drop collinear cols or cut lags |
-| `DSGESolveError` | `model/dsge-solve` (`5`) | `true` | Check steady state, Blanchard–Kahn determinacy, or solver opts |
-| `StochasticSingularityError` | `model/stochastic-singularity` (`5`) | `false` | Add `--measurement-error` or match observables to shock count |
+| `DataValidationError` | `data/validation` (`3`) | `false` / `true` | Extracts `columns` (`field`), `n_missing` (`got`); run `data.dropna`/`data.fix` |
+| `SerializationError` | `data/serialization` (`3`) | `false` / `true` | Verify JLD2 v2 integrity (`handle.info`) or re-save |
+| `SpecificationError` | `spec/invalid` (`4`) | `false` / `true` | Extracts `context`; inspect lags, sample size, or bounds |
+| `ConvergenceError` | `model/convergence` (`5`) | `false` / `true` | Reports `tol` vs `residual`/`iters`; emits RFC 6902 `"add"` patch (`2000` floor when `max_iter <= 1000`, else `2x`) targeting `/params/solver_opts/max_iter` on `structural.solve` or `/params/max_iter` if present (else `null`) |
+| `IdentificationError` | `model/identification` (`5`) | `false` / `true` | Reports `required_rank` vs `rank`; revise restrictions/instruments |
+| `SingularSystemError` | `model/singular` (`5`) | `false` / `true` | Lists `collinear_vars` & `cond` (including pre-fit equilibrated `cond(X) > 1e7`); drop collinear cols or cut lags |
+| `DSGESolveError` | `model/dsge-solve` (`5`) | `false` / `true` | Check steady state, Blanchard–Kahn determinacy, or solver opts |
+| `StochasticSingularityError` | `model/stochastic-singularity` (`5`) | `false` / `true` | Add `--measurement-error` or match observables to shock count |
 
 ### `ErrorPayload`, Canonical `schema_ref` & RFC 6902 Loop
 
-`error` carries `{code, exit_code, retryable, message, mems_exception?, field?, expected?, got?, fix_hint?, suggested_patch?, schema_ref?}`:
+`error` carries `{code, exit_code, retryable, fixable_by_args, message, mems_exception?, field?, expected?, got?, fix_hint?, suggested_patch?, schema_ref?}`:
 
-- **Canonical `schema_ref`**: 100% of `ErrorPayload.schema_ref` values across Julia and C99 use the MCP resource URI format `"frdc://schema/<op_id>"` (dereferenceable via `resources/read`, or strip the prefix for `frdc schema --op <op_id>`).
-- **RFC 6902 `suggested_patch`**: JSON Patch (`add`/`remove`/`replace`) targeting canonical `/params/...` pointers (or `/op` on virtual-ID aliases such as `estimate.regression.ols` -> `estimate.regression.reg` and `test.dm` -> `test.diebold-mariano`) with `retryable = true`, emitted for typos, missing required params, invalid types/choices/presets/solvers/estimators/filters, two-op `remove`+`add` key renames (estimator option traps `n_warmup`->`burnin` and `n_particles`<->`n_smc`, preset overrides), `--params` conflicts, `ConvergenceError`, and memory guardrail clamps.
-- **Self-heal loop**: On `retryable == true`, apply `suggested_patch` to `--params` (or follow `/op` alias, or inspect `frdc schema --op <id>`) and retry once.
+- **1:1 `error_policy` (Julia & C99)**: `retryable=true` strictly for transient `env/*` (excl. `unsupported-platform`, `missing-binary`, `permission-denied`). `fixable_by_args=true` for `usage/*`, `spec/*`, `model/*`, `data/*` (excl. `corrupt-handle`, `integrity-failed`, `io-error`), and `env/{budget-exceeded,timeout}`.
+- **Canonical `schema_ref`**: All `schema_ref` values use `"frdc://schema/<op_id>"` (`resources/read` or `frdc schema --op <op_id>`).
+- **RFC 6902 `suggested_patch`**: `add`/`remove`/`replace`/`move` (`from`+`path`) targeting `/params/...` (or unknown-op `/op` aliases like `estimate.regression.ols`->`reg`, `test.dm`->`diebold-mariano`) for typos, missing params, bad choices/bounds, option traps (`n_warmup`->`burnin`, `n_particles`<->`n_smc`), conflicts, `ConvergenceError`, and memory clamps.
+- **Self-heal loop**: On `fixable_by_args`, apply `suggested_patch` (or check `schema_ref`) and retry (max 2x). Retry unchanged only if `retryable`.
 
 ## JLD2 v2 Handles, Bundles & `FRDC_DATA_ROOT`
 
@@ -144,10 +145,10 @@ Persistence uses strictly `MacroEconometricModels` pure JLD2 v2 (`format_version
 | `$step_id` | DAG `ObjectArena` | Zero-copy ref-counted in-memory handle (`$step_id.field` for scalar/array fields) |
 | `:example` | 23 datasets | Colon prefix in `--data`/`--handle` (20 TOMLs; `data.example --list`); bare name ONLY in `data.example --dataset` |
 
-The 8 `core` ops (`handle.info`, `handle.keys`, `handle.show`, `handle.compare`, `handle.manifest`, `handle.diff-manifests`, `handle.reproduce`, `handle.export-script`) inspect, compare, verify, and export handles.
+The 8 `core` ops (`handle.{info,keys,show,compare,manifest,diff-manifests,reproduce,export-script}`) verify and export handles. Standalone bundles stamp `share/frdc/build_info.json` (`cli_version`, `cli_git_sha`, `mems_version`, `mems_tree_sha1`, `julia_version`) and normalize `"unknown"` `package_version` headers (keeping `MEM.load_model(..., verify_integrity=true)` compatible).
 
 - **`FRDC_DATA_ROOT`**: Confines every read, `--params @file` (relative to caller CWD), `--save`, `--save-plot`, checkpoint, spill, and DAG `@file` via `realpath` on deepest existing ancestor (`usage/path-denied`, exit `2`).
-- **Non-serializable types**: `CompiledEconomy`, `PlotOutput`, `PartitionedLikelihood`, solver/estimator/filter config structs, and sub-block primitives (`TwoStateEmployment`, sovereign cost/lender structs) fail with `data/not-serializable` (exit `3`); persist parent `Economy`, use DAG `$step_id`, or export via `plot --out`. (`LeontiefModel` and `GhoshModel` are JLD2 v2-serializable in `MEM v2.2.2`.)
+- **Non-serializable types**: `CompiledEconomy`, `PlotOutput`, `PartitionedLikelihood`, solver/estimator/filter config structs, and sub-block primitives (`TwoStateEmployment`, sovereign cost/lender structs) fail with `data/not-serializable` (exit `3`); persist parent `Economy`, use DAG `$step_id`, or export via `plot --out`. (`LeontiefModel` and `GhoshModel` are JLD2 v2-serializable in `MEM v2.2.2+`.)
 
 ## Direct `report`, Headless `plot` & `GPL-3.0-only` Note
 

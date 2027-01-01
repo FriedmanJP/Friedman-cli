@@ -9,7 +9,7 @@ source_url: "https://api.friedman.jp/Friedman-cli/stable/index.md"
 
 # Friedman-cli (`frdc`)
 
-`Friedman-cli` (`frdc` **v2.1.1**) is an agent-native econometric and structural-macro CLI/MCP runtime over [MacroEconometricModels.jl](https://api.friedman.jp/MacroEconometricModels.jl/stable/) (`=2.2.2`) and Julia `1.13+`: **461** deterministic operations, pure JLD2 v2 storage, SQLite+FTS5 discovery (`frdc_search.sqlite`), zero-GC C99 Overwatch (`FRDIPC v3`), **4** non-stdlib `[deps]` (`MacroEconometricModels`, `JLD2`, `JSON3`, `Tables`), and **`GPL-3.0-only`** licensing.
+`Friedman-cli` (`frdc` **v2.1.2**) is an agent-native econometric and structural-macro CLI/MCP runtime over [MacroEconometricModels.jl](https://api.friedman.jp/MacroEconometricModels.jl/stable/) (`=2.2.3`) and Julia `1.13+`: **461** deterministic operations, pure JLD2 v2 storage, SQLite+FTS5 discovery (`frdc_search.sqlite`), zero-GC C99 Overwatch (`FRDIPC v3`), **4** non-stdlib `[deps]` (`MacroEconometricModels`, `JLD2`, `JSON3`, `Tables`), and **`GPL-3.0-only`** licensing.
 
 ## Progressive 3-Depth Discovery
 
@@ -41,7 +41,7 @@ Every op maps to a 12-bit `--pillars` bitmask (`0x0FFF` = all 461; `control` `0x
 | `0x0200` | `reporting` | `2` | Polymorphic tri-backend report (text/latex/html) & citations | [reporting](https://api.friedman.jp/MacroEconometricModels.jl/stable/api/reporting/) |
 | `0x0400` | `plotting` | `1` | Headless SVG/PNG/PDF/HTML plotting (--describe, --var-labels, --batch) | [plotting](https://api.friedman.jp/MacroEconometricModels.jl/stable/api/plotting/) |
 | `0x0800` | `control` | `18` | schema, run (DAG), sweep, job.*, serve (MCP), daemon.*, cache.* | — |
-| `0x0FFF` | **Total** | **461** | `443` domain + `18` control (`frdc` v2.1.1 / MEMs v2.2.2) | [docs](https://api.friedman.jp/MacroEconometricModels.jl/stable/) |
+| `0x0FFF` | **Total** | **461** | `443` domain + `18` control (`frdc` v2.1.2 / MEMs v2.2.3) | [docs](https://api.friedman.jp/MacroEconometricModels.jl/stable/) |
 
 ## Guide Navigation Matrix
 
@@ -54,7 +54,7 @@ Every op maps to a 12-bit `--pillars` bitmask (`0x0FFF` = all 461; `control` `0x
 | [Canonical Recipes](https://api.friedman.jp/Friedman-cli/stable/recipes.md) | `core` | 13 verified copy-paste recipes across all 11 pillars, DAG, sweep, jobs & MCP |
 | [Footguns & Recovery](https://api.friedman.jp/Friedman-cli/stable/footguns-and-recovery.md) | `core` | Top-16 LLM agent footguns + symptom -> `error.code` -> RFC 6902 playbook |
 | [Presets & Datasets](https://api.friedman.jp/Friedman-cli/stable/reference/presets-and-datasets.md) | `core` | Auto-generated 48 presets/blocks (33 models + 15 blocks: 40 `MEM.Presets` + 8 DMP/SAM), 16 solvers, 10 est, 23 datasets (20 TOMLs), 36 DGPs |
-| [Errors & Env Vars](https://api.friedman.jp/Friedman-cli/stable/reference/errors-and-env.md) | `core` | Auto-generated canonical `FrdcError` codes by namespace & 35 `FRDC_*` env vars |
+| [Errors & Env Vars](https://api.friedman.jp/Friedman-cli/stable/reference/errors-and-env.md) | `core` | Auto-generated canonical `FrdcError` codes by namespace & 38 `FRDC_*` env vars |
 | [Operations Index](https://api.friedman.jp/Friedman-cli/stable/reference/ops-index.md) | `optional` | Auto-generated 1-line index of all 461 operations by pillar |
 | [Runtime Architecture](https://api.friedman.jp/Friedman-cli/stable/internals/architecture.md) | `optional` | C99 `FRDCACHE v3`, Overwatch `T0`–`T4`/DRR/AIMD, `FRDIPC v3`, atomic JLD2, packaging |
 

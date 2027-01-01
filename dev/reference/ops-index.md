@@ -9,7 +9,7 @@ source_url: "https://api.friedman.jp/Friedman-cli/stable/reference/ops-index.md"
 
 # Operation Index (461 Operations)
 
-Auto-generated from live `Friedman` v2.1.1 / `MacroEconometricModels.jl` v2.2.2 (461 ops across 11 domain pillars + `control`; MCP tools: 18 `all` / 6 `minimal`). Run `frdc schema --op <id>` for full Draft 2020-12 JSON Schema and `--kebab-case` flags. Cost: `F`=fast, `S`=standard, `H`=heavy. Flags: `H`=`accepts_handle`, `O`=`produces_handle`, `P`=`supports_plot`, `C`=`pure_compute`.
+Auto-generated from live `Friedman` v2.1.2 / `MacroEconometricModels.jl` v2.2.3 (461 ops across 11 domain pillars + `control`; MCP tools: 18 `all` / 6 `minimal`). Run `frdc schema --op <id>` for full Draft 2020-12 JSON Schema and `--kebab-case` flags. Cost: `F`=fast, `S`=standard, `H`=heavy. Flags: `H`=`accepts_handle`, `O`=`produces_handle`, `P`=`supports_plot`, `C`=`pure_compute`.
 
 ## core
 
@@ -326,7 +326,7 @@ Bit `0x0040` | 111 ops | `frdc schema --pillar teststat` | [MEMs teststat](https
 
 |Op ID|Cost|Flags|Summary|
 |:---|:---|:---|:---|
-|`test.adf`|F|OPC|Augmented Dickey-Fuller (ADF) unit-root test|
+|`test.adf`|F|OPC|Augmented Dickey-Fuller (ADF) unit-root test (Cheung-Lai 1995 finite-sample lag-adj...|
 |`test.adf-2break`|F|OPC|Two-break endogenous unit-root test (Narayan-Popp / Lumsdaine-Papell)|
 |`test.alpha-restriction`|F|HOPC|Johansen LR test of linear alpha restrictions|
 |`test.anderson-rubin`|F|HOPC|Anderson-Rubin weak-instrument-robust test|
@@ -412,7 +412,7 @@ Bit `0x0040` | 111 ops | `frdc schema --pillar teststat` | [MEMs teststat](https
 |`test.pesaran-cd`|F|HOPC|Pesaran (2004) cross-sectional dependence test|
 |`test.pesaran-cips`|F|OPC|Pesaran (2007) CIPS panel unit-root test|
 |`test.phillips-ouliaris`|F|OPC|Phillips-Ouliaris (1990) Z_t / Z_alpha residual cointegration test|
-|`test.pp`|F|OPC|Phillips-Perron (PP) nonparametric unit-root test|
+|`test.pp`|F|OPC|Phillips-Perron (PP) nonparametric unit-root test (Cheung-Lai 1995 0-lag CVs; MacKi...|
 |`test.pretrend`|F|HOPC|Joint pre-treatment parallel-trends test for DiD / LP-DiD|
 |`test.qfm-loading-constancy`|F|HOPC|Bootstrap test of quantile-factor loading constancy across quantiles|
 |`test.qfm-spanning`|F|HOPC|Test whether quantile factors are spanned by PCA factors|
@@ -428,11 +428,11 @@ Bit `0x0040` | 111 ops | `frdc schema --pillar teststat` | [MEMs teststat](https
 |`test.svar-hypothesis`|F|HOPC|Structural hypothesis test on non-Gaussian SVAR models|
 |`test.symmetry`|F|HOPC|Long-run and short-run asymmetry Wald tests for NARDLModel|
 |`test.t`|F|OPC|Student's one-sample, paired, or two-sample t-test|
-|`test.unit-root-summary`|F|C|Run a combined unit-root test battery and synthesize a stationarity conclusion|
+|`test.unit-root-summary`|F|C|Run a combined unit-root test battery and synthesize a stationarity conclusion (ADF...|
 |`test.variance-ratio`|F|OPC|Lo-MacKinlay / Wright variance-ratio random-walk test|
 |`test.wald-mi`|F|HOC|Run Li-Raghunathan-Rubin (1991) pooled multivariate Wald D1 test on a MIPooledModel|
 |`test.weak-exogeneity`|F|HOPC|Johansen LR test of weak exogeneity|
-|`test.weak-instruments`|F|HC|Stock-Yogo weak-instrument F diagnostic|
+|`test.weak-instruments`|F|HC|Staiger-Stock rule-of-thumb weak-instrument F diagnostic (default threshold 10.0; n...|
 |`test.westerlund`|F|OPC|Westerlund (2007) ECM panel cointegration test|
 |`test.white`|F|HOPC|White general heteroskedasticity test|
 |`test.wooldridge-ar`|F|HOPC|Wooldridge (2002) panel serial correlation test|
