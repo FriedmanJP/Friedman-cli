@@ -4,7 +4,7 @@
 # This file is part of Friedman-cli.
 # Licensed under GPL-3.0-only. See LICENSE for details.
 
-# Cross-platform standalone release builder for Friedman-cli (frdc) v2.1.1.
+# Cross-platform standalone release builder for Friedman-cli (frdc) v2.1.2.
 #
 # Supported release targets:
 #   - Linux x86_64 (.tar.gz via GitHub Releases)
@@ -16,7 +16,7 @@
 #   - bin/frdc-engine(.exe): PackageCompiler standalone app with frdc_driver.c
 #   - lib/libfrdc_sqlite.{so,dylib,dll}: shared SQLite+FTS5 builder library
 #   - lib/julia/sys.{so,dll,dylib}: compressed sysimage
-#   - share/frdc/{cli_cache.bin,frdc_search.sqlite}: deterministic metadata & search catalogs
+#   - share/frdc/{cli_cache.bin,frdc_search.sqlite,build_info.json}: deterministic catalogs & build stamp
 #   - share/mems/{data,assets}: relocated MacroEconometricModels datasets, tables, D3.js & fonts
 #   - LICENSE, SOURCE_OFFER.txt, share/licenses/*: GPL-3.0-only SBOM & notices
 #
@@ -36,6 +36,7 @@ const _PACK_GEN_SCRIPT = joinpath(_PROJECT_DIR, "tools", "gen_fastpath_pack.jl")
 const _SEARCH_DB_GEN_SCRIPT = joinpath(_PROJECT_DIR, "tools", "gen_search_db.jl")
 const _WRAPPER_BUILD_SCRIPT = joinpath(_PROJECT_DIR, "tools", "build_thin_wrapper.jl")
 const _LIC_BUNDLE_SCRIPT = joinpath(_PROJECT_DIR, "tools", "gen_license_bundle.jl")
+const _PRECOMPILE_SCRIPT = joinpath(_PROJECT_DIR, "tools", "precompile_app.jl")
 const _FFTW_UUID = Base.UUID("7a1cc6ca-52ef-59f5-83cd-3a7055c09341")
 
 const _EXPECTED_DATASETS = (
@@ -60,7 +61,7 @@ const _FORBIDDEN_ARTIFACT_TOKENS = (
     "pathsolver", "libpath",
 )
 
-for req_file in (_C_DRIVER_PROGRAM, _PACK_GEN_SCRIPT, _SEARCH_DB_GEN_SCRIPT, _WRAPPER_BUILD_SCRIPT, _LIC_BUNDLE_SCRIPT)
+for req_file in (_C_DRIVER_PROGRAM, _PACK_GEN_SCRIPT, _SEARCH_DB_GEN_SCRIPT, _WRAPPER_BUILD_SCRIPT, _LIC_BUNDLE_SCRIPT, _PRECOMPILE_SCRIPT)
     isfile(req_file) || error("Missing required build file: $(req_file)")
 end
 
@@ -152,111 +153,64 @@ function _stage_mems_resources(mems_root::String, app_dir::String)::Nothing
     return nothing
 end
 
-function _write_precompile_script(path::String)::Nothing
-    open(path, "w") do io
-        write(io, """
-        using Friedman
+function _json_escape_str(s::AbstractString)::String
+    io = IOBuffer()
+    for ch in String(s)
+        ch == '"' ? write(io, "\\\"") : ch == '\\' ? write(io, "\\\\") :
+        ch == '\n' ? write(io, "\\n") : ch == '\r' ? write(io, "\\r") :
+        ch == '\t' ? write(io, "\\t") : UInt32(ch) < 0x20 ?
+            write(io, "\\u", lpad(string(UInt32(ch); base = 16), 4, '0')) : write(io, ch)
+    end
+    return String(take!(io))
+end
 
-        function _pc_run(args::Vector{String}; stdin_io::Union{Nothing,IO} = nothing)
-            rc, out = Friedman.dispatch(args; stdin_io = stdin_io)
-            rc == 0 || error("Precompile dispatch failed (rc=\$(rc)) for \$(join(args, ' ')): \$(first(out, 400))")
-            return out
+function _resolve_cli_git_sha(repo_dir::String)::String
+    try
+        if ispath(joinpath(repo_dir, ".git"))
+            s = strip(read(pipeline(`git -C $repo_dir rev-parse --short=12 HEAD`; stderr = devnull), String))
+            (7 <= ncodeunits(s) <= 40 && occursin(r"^[0-9a-fA-F]+$", s)) && return lowercase(String(s))
         end
+    catch
+    end
+    env_sha = strip(get(ENV, "FRDC_BUILD_GIT_SHA", ""))
+    (isempty(env_sha) || lowercase(env_sha) == "unknown") && return "unknown"
+    return occursin(r"^[0-9a-fA-F]+$", env_sha) ? lowercase(first(env_sha, min(12, ncodeunits(env_sha)))) : String(env_sha)
+end
 
-        outdir = mktempdir()
-        try
-            # Metadata, help, and progressive schema discovery
-            _pc_run(["--version"])
-            _pc_run(["--version", "--format", "text"])
-            _pc_run(["--help"])
-            _pc_run(["schema"])
-            _pc_run(["schema", "--pillar", "multivariate"])
-            _pc_run(["schema", "--op", "estimate.multivariate.var"])
-            _pc_run(["schema", "--search", "huggett"])
+function _resolve_mems_manifest_info(manifest_path::String)::Tuple{String,String}
+    mems_ver, tree_sha1 = "2.2.3", ""
+    isfile(manifest_path) || return (mems_ver, tree_sha1)
+    entries = get(get(TOML.parsefile(manifest_path), "deps", Dict{String,Any}()), "MacroEconometricModels", Any[])
+    if entries isa AbstractVector && !isempty(entries) && entries[1] isa AbstractDict
+        get(entries[1], "version", nothing) !== nothing && (mems_ver = string(entries[1]["version"]))
+        get(entries[1], "git-tree-sha1", nothing) !== nothing && (tree_sha1 = lowercase(strip(string(entries[1]["git-tree-sha1"]))))
+    end
+    return (mems_ver, tree_sha1)
+end
 
-            # Bundled dataset loading, diagnostics, and JLD2 handle round-trip
-            denmark_jld2 = joinpath(outdir, "denmark.jld2")
-            _pc_run(["data", "example", "--list"])
-            _pc_run(["data", "example", "--dataset", "denmark", "--save", denmark_jld2])
-            _pc_run(["data", "describe", "--handle", denmark_jld2])
-            _pc_run(["data", "diagnose", "--handle", denmark_jld2])
-
-            # Regression, multivariate estimation, identification, post-estimation, reporting, and plotting
-            _pc_run(["estimate", "regression", "reg", "--data", ":stackloss", "--depvar", "stack.loss"])
-            var_jld2, irf_jld2 = joinpath(outdir, "var.jld2"), joinpath(outdir, "irf.jld2")
-            _pc_run(["estimate", "multivariate", "var", "--data", denmark_jld2, "--lags", "2", "--save", var_jld2])
-            _pc_run(["estimate", "multivariate", "var", "--data", denmark_jld2, "--lags", "2", "--format", "text"])
-            _pc_run(["estimate", "multivariate", "var", "--data", denmark_jld2, "--lags", "2", "--format", "csv"])
-            _pc_run(["estimate", "multivariate", "var", "--data", denmark_jld2, "--lags", "2", "--table-layout", "rows"])
-            _pc_run(["identify", "cholesky", "--handle", var_jld2])
-            _pc_run(["irf", "--handle", var_jld2, "--horizons", "8", "--save", irf_jld2])
-            _pc_run(["fevd", "--handle", var_jld2, "--horizons", "8"])
-            _pc_run(["hd", "--handle", var_jld2])
-            _pc_run(["forecast", "run", "--handle", var_jld2, "--horizons", "4"])
-            _pc_run(["predict", "--handle", var_jld2])
-            _pc_run(["residuals", "--handle", var_jld2])
-
-            # Handle inspection, tri-backend reports, citations, and 4-format headless plotting
-            _pc_run(["handle", "info", "--handle", var_jld2])
-            _pc_run(["handle", "manifest", "--handle", var_jld2])
-            _pc_run(["handle", "reproduce", "--handle", var_jld2])
-            for b in ("text", "latex", "html"); _pc_run(["report", "--handle", var_jld2, "--backend", b]); end
-            _pc_run(["report", "refs", "--handle", var_jld2, "--format", "bibtex"])
-            _pc_run(["report", "refs", "--key", "johansen"])
-            for ext in ("svg", "png", "pdf", "html"); _pc_run(["plot", "--handle", irf_jld2, "--out", joinpath(outdir, "irf." * ext)]); end
-
-            # Additional high-traffic multivariate, filter, cointegration, and IO paths
-            bvar_jld2 = joinpath(outdir, "bvar.jld2")
-            _pc_run(["--seed", "7", "estimate", "multivariate", "bvar", "--data", denmark_jld2, "--lags", "2", "--n-draws", "20", "--save", bvar_jld2])
-            _pc_run(["--seed", "7", "irf", "--handle", bvar_jld2, "--horizons", "4"])
-            _pc_run(["estimate", "multivariate", "vecm", "--data", denmark_jld2, "--lags", "2"])
-            _pc_run(["estimate", "multivariate", "lp", "--data", denmark_jld2, "--shock", "1", "--horizons", "4"])
-            _pc_run(["filter", "hp", "--data", denmark_jld2])
-            _pc_run(["test", "johansen", "--data", denmark_jld2, "--lags", "2"])
-            wiot_jld2 = joinpath(outdir, "wiot.jld2")
-            _pc_run(["data", "example", "--dataset", "wiot", "--save", wiot_jld2])
-            _pc_run(["io", "leontief", "--handle", wiot_jld2])
-
-            # Structural macro presets and lightweight 3-equation woodford_2003 solver
-            wf_jld2, wf_sol_jld2 = joinpath(outdir, "woodford_2003.jld2"), joinpath(outdir, "woodford_2003_sol.jld2")
-            _pc_run(["structural", "preset", "--list"])
-            _pc_run(["structural", "preset", "--name", "woodford_2003", "--save", wf_jld2])
-            _pc_run(["handle", "show", "--handle", wf_jld2, "--view", "parameters"])
-            _pc_run(["structural", "compile", "--handle", wf_jld2])
-            _pc_run(["structural", "solve", "--handle", wf_jld2, "--save", wf_sol_jld2])
-
-            # Single-shot parallel JSON DAG execution (no duplicate VARModel irf/fevd trace)
-            dag_json = raw\"\"\"
-            {
-              "schema_version": 2,
-              "seed": 42,
-              "on_error": "fail_fast",
-              "nodes": [
-                {"id": "d", "op": "data.example", "params": {"dataset": "denmark"}},
-                {"id": "v", "op": "estimate.multivariate.var", "params": {"data": "\$d", "lags": 2}},
-                {"id": "r_rep", "op": "report", "params": {"handle": "\$v", "backend": "text"}}
-              ]
-            }
-            \"\"\"
-            _pc_run(["run", "--spec", dag_json])
-
-            # In-process daemon IPC framing & MCP protocol precompile
-            ipc_io = IOBuffer()
-            Friedman.write_frame(ipc_io, Friedman.IPCFrame(Friedman.MSG_EXEC_REQ, "{\\"args\\":[\\"--version\\"]}"; req_id = 1))
-            seekstart(ipc_io)
-            Friedman.read_frame(ipc_io) !== nothing || error("Precompile IPC frame round-trip failed")
-            mcp_in = IOBuffer(
-                "{\\"jsonrpc\\":\\"2.0\\",\\"id\\":1,\\"method\\":\\"initialize\\",\\"params\\":{\\"protocolVersion\\":\\"2024-11-05\\",\\"clientInfo\\":{\\"name\\":\\"precompile\\",\\"version\\":\\"1.0\\"},\\"capabilities\\":{}}}\\n" *
-                "{\\"jsonrpc\\":\\"2.0\\",\\"method\\":\\"notifications/initialized\\"}\\n" *
-                "{\\"jsonrpc\\":\\"2.0\\",\\"id\\":2,\\"method\\":\\"tools/list\\"}\\n",
-            )
-            _pc_run(["serve", "--mcp", "--mode", "all"]; stdin_io = mcp_in)
-        finally
-            rm(outdir; force = true, recursive = true)
+function _write_build_info_json(dest_path::String; cli_version::String, cli_git_sha::String, mems_version::String, mems_tree_sha1::String, julia_version::String, cpu_target::String)::Nothing
+    mkpath(dirname(dest_path))
+    pairs = (("cli_git_sha", cli_git_sha), ("cli_version", cli_version), ("cpu_target", cpu_target), ("julia_version", julia_version), ("mems_tree_sha1", mems_tree_sha1), ("mems_version", mems_version))
+    open(dest_path, "w") do io
+        println(io, "{")
+        for (i, (k, v)) in enumerate(pairs)
+            println(io, "  \"$(k)\": \"$(_json_escape_str(v))\"", i < length(pairs) ? "," : "")
         end
-        """)
+        println(io, "}")
     end
     return nothing
+end
+
+function _smoke_table_kv(env_obj::Dict{String,Any})::Dict{String,Any}
+    out = Dict{String,Any}()
+    tbls = get(env_obj, "tables", Any[])
+    (tbls isa AbstractVector && !isempty(tbls) && tbls[1] isa Dict{String,Any}) || return out
+    cols = get(tbls[1], "columns", Dict{String,Any}())
+    ks, vs = get(cols, "key", Any[]), get(cols, "value", Any[])
+    if cols isa Dict{String,Any} && ks isa AbstractVector && vs isa AbstractVector && length(ks) == length(vs)
+        for (k, v) in zip(ks, vs); out[string(k)] = v; end
+    end
+    return out
 end
 
 function _run_captured(
@@ -401,7 +355,12 @@ function _parse_smoke_json(src::AbstractString)
     return val
 end
 
-function _verify_relocated_offline_smoke(app_dir::String, expected_version::String; expect_okf::Bool = false)::Nothing
+function _verify_relocated_offline_smoke(
+    app_dir::String,
+    expected_version::String;
+    expect_okf::Bool = false,
+    expected_mems_version::String = "2.2.3",
+)::Nothing
     println("Running relocated EMPTY_DEPOT offline smoke test...")
     exe_ext = Sys.iswindows() ? ".exe" : ""
     smoke_root = mktempdir(; prefix = "frdc_relocated_smoke_")
@@ -567,6 +526,27 @@ function _verify_relocated_offline_smoke(app_dir::String, expected_version::Stri
         !isempty(strip(rr_text)) || error("Smoke report refs --key johansen returned empty citation text")
         println("  [OK] report refs --key johansen ($(ncodeunits(rr_text)) B)")
 
+        # 9. handle info & handle export-script provenance (#454)
+        hi = _run_captured(frdc_exe, ["--log-level", "error", "handle", "info", "--handle", v_path]; env_pairs = env_pairs)
+        hi.exit_code == 0 || error("Smoke handle info failed (rc=$(hi.exit_code)): $(hi.stderr)\n$(hi.stdout)")
+        hi_json = _parse_smoke_json(hi.stdout)
+        (hi_json isa Dict{String,Any} && get(hi_json, "status", nothing) == "ok") || error("Smoke handle info invalid envelope: $(hi.stdout)")
+        hi_kv = _smoke_table_kv(hi_json)
+        hi_pkg, hi_sha, hi_cli = string(get(hi_kv, "package_version", "unknown")), string(get(hi_kv, "cli_git_sha", "unknown")), string(get(hi_kv, "cli_version", "unknown"))
+        (hi_pkg == expected_mems_version && lowercase(hi_pkg) != "unknown") || error("Smoke handle info package_version=$(repr(hi_pkg)) (expected $(expected_mems_version))")
+        (!isempty(strip(hi_sha)) && lowercase(strip(hi_sha)) != "unknown") || error("Smoke handle info cli_git_sha missing/unknown: $(repr(hi_sha))")
+        hi_cli == expected_version || error("Smoke handle info cli_version=$(repr(hi_cli)) (expected $(expected_version))")
+
+        ex = _run_captured(frdc_exe, ["--log-level", "error", "handle", "export-script", "--handle", v_path]; env_pairs = env_pairs)
+        ex.exit_code == 0 || error("Smoke handle export-script failed (rc=$(ex.exit_code)): $(ex.stderr)\n$(ex.stdout)")
+        ex_json = _parse_smoke_json(ex.stdout)
+        (ex_json isa Dict{String,Any} && get(ex_json, "status", nothing) == "ok") || error("Smoke handle export-script invalid envelope: $(ex.stdout)")
+        ex_script = (r = get(ex_json, "reports", nothing); r isa Dict{String,Any} ? string(get(r, "text", "")) : "")
+        (!isempty(strip(ex_script)) && occursin("MacroEconometricModels v$(expected_mems_version)", ex_script) &&
+         occursin("# CLI Build: frdc v$(expected_version) ($(hi_sha))", ex_script) && !occursin("unknown", lowercase(ex_script))) ||
+            error("Smoke handle export-script provenance check failed:\n$(ex_script)")
+        println("  [OK] handle info & export-script provenance (MEMs v$(hi_pkg), frdc v$(hi_cli) $(hi_sha))")
+
         isempty(readdir(empty_depot)) || error("Smoke test wrote unexpectedly to EMPTY_DEPOT: $(readdir(empty_depot))")
         println("Relocated EMPTY_DEPOT offline smoke test PASSED!")
     finally
@@ -587,7 +567,8 @@ for f in ("quickref.md", "footguns-and-recovery.md", "recipes.md"); cp(joinpath(
 cp(joinpath(_PROJECT_DIR, "skills", "friedman-cli"), joinpath(_BUILD_PROJECT_DIR, "skills", "friedman-cli"))
 
 const _ORIGINAL_TOML = TOML.parsefile(joinpath(_PROJECT_DIR, "Project.toml"))
-const _CLI_VERSION = string(get(_ORIGINAL_TOML, "version", "2.1.1"))
+const _CLI_VERSION = string(get(_ORIGINAL_TOML, "version", "2.1.2"))
+const _CLI_GIT_SHA = _resolve_cli_git_sha(_PROJECT_DIR)
 delete!(_ORIGINAL_TOML, "weakdeps")
 delete!(_ORIGINAL_TOML, "extensions")
 _ORIGINAL_TOML["deps"]["FFTW"] = string(_FFTW_UUID)
@@ -635,8 +616,9 @@ println("Verified build_env preferences: FFTW.provider=fftw")
 
 const _BUILD_MANIFEST = joinpath(_BUILD_PROJECT_DIR, "Manifest.toml")
 _check_manifest_denylist(_BUILD_MANIFEST)
+const _MEMS_VERSION, _MEMS_TREE_SHA1 = _resolve_mems_manifest_info(_BUILD_MANIFEST)
 const _MEMS_PKG_DIR = _resolve_mems_pkgdir(_BUILD_MANIFEST)
-println("Resolved MacroEconometricModels source dir: $(_MEMS_PKG_DIR)")
+println("Resolved MacroEconometricModels v$(_MEMS_VERSION) (tree=$(_MEMS_TREE_SHA1)) at $(_MEMS_PKG_DIR)")
 
 # --- Step 2: Load PackageCompiler ---
 println("Loading PackageCompiler...")
@@ -645,14 +627,11 @@ Pkg.add("PackageCompiler")
 using PackageCompiler
 Pkg.activate(_BUILD_PROJECT_DIR)
 
-# --- Step 3: Write deterministic precompile script ---
-const _PRECOMPILE_SCRIPT = joinpath(_BUILD_PROJECT_DIR, "precompile_app.jl")
-_write_precompile_script(_PRECOMPILE_SCRIPT)
-
-# --- Step 4: Stage pack/C99/SQLite catalog, compile standalone frdc-engine, assemble bundle ---
+# --- Step 3: Stage deterministic build_info.json (precompile uses tracked tools/precompile_app.jl) ---
 const _SYS_EXT = Sys.iswindows() ? "dll" : Sys.isapple() ? "dylib" : "so"
 const _EXE_EXT = Sys.iswindows() ? ".exe" : ""
 const _CACHE_PATH = joinpath(_APP_DIR, "share", "frdc", "cli_cache.bin")
+const _BUILD_INFO_PATH = joinpath(_APP_DIR, "share", "frdc", "build_info.json")
 const _EXE_PATH = joinpath(_APP_DIR, "bin", "frdc" * _EXE_EXT)
 const _ENGINE_EXE_PATH = joinpath(_APP_DIR, "bin", "frdc-engine" * _EXE_EXT)
 const _SQLITE_LIB_PATH = joinpath(_APP_DIR, "lib", "libfrdc_sqlite.$(_SYS_EXT)")
@@ -666,6 +645,20 @@ const _HAS_OKF_BUNDLE = !isempty(_OKF_DIR)
 if !haskey(ENV, "JULIA_IMAGE_THREADS") || isempty(strip(ENV["JULIA_IMAGE_THREADS"]))
     ENV["JULIA_IMAGE_THREADS"] = "1"
 end
+
+const _STAGED_BUILD_INFO = joinpath(_BUILD_PROJECT_DIR, "share", "frdc", "build_info.json")
+_write_build_info_json(
+    _STAGED_BUILD_INFO;
+    cli_version = _CLI_VERSION,
+    cli_git_sha = _CLI_GIT_SHA,
+    mems_version = _MEMS_VERSION,
+    mems_tree_sha1 = _MEMS_TREE_SHA1,
+    julia_version = string(VERSION),
+    cpu_target = _CPU_TARGET,
+)
+println("Wrote build stamp: cli=v$(_CLI_VERSION) ($(_CLI_GIT_SHA)), mems=v$(_MEMS_VERSION), julia=$(VERSION), cpu_target=$(_CPU_TARGET)")
+
+# --- Step 4: Stage pack/C99/SQLite catalog, compile standalone frdc-engine, assemble bundle ---
 
 let wrapper_stage = mktempdir(; prefix = "frdc_wrapper_stage_")
     try
@@ -734,6 +727,7 @@ let wrapper_stage = mktempdir(; prefix = "frdc_wrapper_stage_")
         _stage_mems_resources(_MEMS_PKG_DIR, _APP_DIR)
         mkpath(dirname(_CACHE_PATH)); mkpath(dirname(_SQLITE_LIB_PATH))
         cp(stage_cache, _CACHE_PATH; force = true)
+        cp(_STAGED_BUILD_INFO, _BUILD_INFO_PATH; force = true)
         cp(built_wrapper, _EXE_PATH; force = true)
         cp(built_sqlite_lib, _SQLITE_LIB_PATH; force = true)
         cp(stage_search_db, _SEARCH_DB_PATH; force = true)
@@ -748,7 +742,7 @@ const _ARTIFACT_COUNT = _check_bundled_artifacts_denylist(_APP_DIR)
 
 println("Generating GPL-3.0-only license bundle & SBOM...")
 withenv("JULIA_PKG_PRECOMPILE_AUTO" => "0") do
-    run(`$(Base.julia_cmd()) --startup-file=no --project=$(_BUILD_PROJECT_DIR) $(_LIC_BUNDLE_SCRIPT) --app-dir $(_APP_DIR) --manifest $(_BUILD_MANIFEST)`)
+    run(`$(Base.julia_cmd()) --startup-file=no --project=$(_BUILD_PROJECT_DIR) $(_LIC_BUNDLE_SCRIPT) --app-dir $(_APP_DIR) --manifest $(_BUILD_MANIFEST) --version $(_CLI_VERSION) --git-sha $(_CLI_GIT_SHA)`)
 end
 
 for req_lic in (
@@ -771,14 +765,14 @@ cp(joinpath(_APP_DIR, "share", "licenses", "sbom-licenses.json"), joinpath(_BUIL
 cp(joinpath(_APP_DIR, "share", "licenses", "DATA_LICENSES.md"), joinpath(_BUILD_DIR, "DATA_LICENSES.md"); force = true)
 
 const _SYS_PATH = joinpath(_APP_DIR, "lib", "julia", "sys.$(_SYS_EXT)")
-for req_out in (_EXE_PATH, _ENGINE_EXE_PATH, _CACHE_PATH, _SEARCH_DB_PATH, _SQLITE_LIB_PATH, _SYS_PATH)
+for req_out in (_EXE_PATH, _ENGINE_EXE_PATH, _CACHE_PATH, _BUILD_INFO_PATH, _SEARCH_DB_PATH, _SQLITE_LIB_PATH, _SYS_PATH)
     (isfile(req_out) && filesize(req_out) > 0) || error("Missing/empty standalone output: $(req_out)")
 end
 
 rm(_BUILD_PROJECT_DIR; force = true, recursive = true)
 
 # --- Step 7: Relocated EMPTY_DEPOT offline smoke test ---
-_verify_relocated_offline_smoke(_APP_DIR, _CLI_VERSION; expect_okf = _HAS_OKF_BUNDLE)
+_verify_relocated_offline_smoke(_APP_DIR, _CLI_VERSION; expect_okf = _HAS_OKF_BUNDLE, expected_mems_version = _MEMS_VERSION)
 
 println("\nDone! Wrapper: $(_EXE_PATH) ($(round(filesize(_EXE_PATH) / 1024; digits = 1)) KiB), " *
         "Engine: $(_ENGINE_EXE_PATH) ($(round(filesize(_ENGINE_EXE_PATH) / 1024; digits = 1)) KiB)")
