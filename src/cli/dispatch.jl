@@ -78,6 +78,7 @@ function _build_effective_ctx(
         eff_mob,
         eff_unsafe,
         base_ctx.progress_cb,
+        base_ctx.warnings_acc,
     )
 end
 
@@ -222,6 +223,7 @@ function execute_op(
         end
 
         if raw_result isa Envelope
+            _append_unique_warnings!(raw_result.warnings, take_warnings!(ctx))
             return apply_output_budget_spill(raw_result, ctx)
         end
 
@@ -235,9 +237,10 @@ function execute_op(
             obj = raw_result.value
             reports = copy(raw_result.reports)
             artifacts = copy(raw_result.artifacts)
-            warnings = copy(raw_result.warnings)
+            _append_unique_warnings!(warnings, raw_result.warnings)
             repro_manifest = raw_result.repro_manifest
         end
+        _append_unique_warnings!(warnings, take_warnings!(ctx))
 
         if repro_manifest === nothing
             repro_manifest = _extract_repro_manifest(obj)
@@ -275,9 +278,10 @@ function execute_op(
                     max_rows = max_rows,
                 )
                 reports[fmt_key] = rep_text
-                append!(warnings, rep_warns)
+                _append_unique_warnings!(warnings, rep_warns)
             end
         end
+        _append_unique_warnings!(warnings, take_warnings!(ctx))
 
         env = if _OK_ENV_ACCEPTS_CONF
             ok_envelope(
@@ -316,7 +320,7 @@ function execute_op(
         return apply_output_budget_spill(env, ctx; obj = obj)
     catch ex
         err = map_exception(ex; op = op_str)
-        return error_envelope(op_str, err, ctx)
+        return error_envelope(op_str, err, ctx; warnings = take_warnings!(ctx))
     end
 end
 

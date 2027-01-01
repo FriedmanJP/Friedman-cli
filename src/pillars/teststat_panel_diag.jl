@@ -611,8 +611,8 @@ function register_teststat_panel_diag_ops!()::Nothing
     ]), "Anderson-Rubin weak-instrument-robust test.", ["test", "iv", "anderson-rubin"]; acc = true)
     _tp_reg!("test.weak-instruments", :test_weak_instruments, _h_tp_weak_iv, ParamSpec[
         _tp_p(:handle, :handle; desc = "LPIVModel or IV RegModel handle."), _tp_p(:f_stats, :array_float; desc = "First-stage F vector."),
-        _tp_p(:threshold, :float; def = 10.0, desc = "Weak-IV F threshold.", ukw = :threshold),
-    ], "Stock-Yogo weak-instrument F diagnostic.", ["test", "iv", "weak-instruments"]; acc = true, prod = false, plot = false)
+        _tp_p(:threshold, :float; def = 10.0, desc = "Staiger-Stock rule-of-thumb first-stage F threshold (default 10.0).", ukw = :threshold),
+    ], "Staiger-Stock rule-of-thumb weak-instrument F diagnostic (default threshold 10.0; not tabulated Stock-Yogo critical values).", ["test", "iv", "weak-instruments"]; acc = true, prod = false, plot = false)
     _tp_reg!("test.overidentification", :test_overidentification, _h_tp_overid, ParamSpec[
         _tp_p(:handle, :handle; req = true, desc = "SVAR/ICA/non-Gaussian identification handle."), _tp_p(:var_handle, :handle; desc = "Parent VARModel handle."),
         _tp_p(:restrictions, :json; desc = "Optional restriction matrix.", ukw = :restrictions), _tp_p(:n_boot, :int; def = 999, desc = "Bootstrap reps.", ukw = :n_boot),
@@ -697,11 +697,11 @@ function register_teststat_panel_diag_ops!()::Nothing
         "Clark-West (2007) nested-model forecast accuracy test.", ["test", "forecast", "clark-west"])
     _tp_reg!("test.mincer-zarnowitz", :test_mincer_zarnowitz, _h_tp_mz, ParamSpec[
         _tp_p(:data, :path; req = true, desc = "Dataset with actual and forecast."), _tp_p(:actual, :string; desc = "Actual column."), _tp_p(:forecast, :string; desc = "Forecast column."),
-        _tp_p(:lags, :int; def = 0, desc = "HAC lags.", ukw = :lags), _tp_p(:kernel, :symbol; def = :bartlett, desc = "HAC kernel.", ukw = :kernel),
+        _tp_p(:lags, :int; def = 0, desc = "HAC lags.", ukw = :lags), _tp_p(:kernel, :symbol; def = :bartlett, ch = ["bartlett", "parzen", "qs", "quadratic_spectral", "tukey_hanning"], desc = "HAC kernel (bartlett, parzen, qs, quadratic_spectral, tukey_hanning).", ukw = :kernel),
     ], "Mincer-Zarnowitz forecast unbiasedness test.", ["test", "forecast", "mincer-zarnowitz"])
     _tp_reg!("test.encompassing", :test_encompassing, _h_tp_encomp, ParamSpec[
         _tp_p(:data, :path; req = true, desc = "Dataset with actual, fc1, fc2."), _tp_p(:actual, :string; desc = "Actual column."), _tp_p(:fc1, :string; desc = "Forecast 1."),
-        _tp_p(:fc2, :string; desc = "Forecast 2."), _tp_p(:lags, :int; def = 0, desc = "HAC lags.", ukw = :lags), _tp_p(:kernel, :symbol; def = :bartlett, desc = "HAC kernel.", ukw = :kernel),
+        _tp_p(:fc2, :string; desc = "Forecast 2."), _tp_p(:lags, :int; def = 0, desc = "HAC lags.", ukw = :lags), _tp_p(:kernel, :symbol; def = :bartlett, ch = ["bartlett", "parzen", "qs", "quadratic_spectral", "tukey_hanning"], desc = "HAC kernel (bartlett, parzen, qs, quadratic_spectral, tukey_hanning).", ukw = :kernel),
     ], "Chong-Hendry / HLN forecast encompassing test.", ["test", "forecast", "encompassing"])
 
     # VECM, SVAR hypothesis & factor tests (8 ops)

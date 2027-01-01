@@ -238,7 +238,8 @@ function _sw_eval_struct_scoped(
         with_compute_slot(() -> _sw_eval_struct_point(base_econ, preset_name, compilable, free_set, base_p, pnames, pt,
             solve_order, metrics, max_irf_h, pg, pt_ctx))
     end
-    return merge(res, (stderr_text = take_stderr_string!(pt_ctx),))
+    pt_warns = take_warnings!(pt_ctx)
+    return merge(res, (warnings = pt_warns, stderr_text = take_stderr_string!(pt_ctx)))
 end
 
 function _sw_run_struct_chunk!(
@@ -395,14 +396,16 @@ function _sw_eval_op_point(
         obj = raw_res isa HandlerResult ? raw_res.value : raw_res
         cmap = Dict{String,Float64}(_extract_scalar_metrics(obj))
         mvals = Float64[_extract_metric_path(obj, mp; canon = cmap) for mp in metrics]
+        pt_warns = take_warnings!(pt_ctx)
         (ok = true, status = "ok", metrics = mvals, canon = cmap,
             elapsed_ms = Float64(time_ns() - t0) / 1.0e6, obj = obj, warn = nothing,
-            stderr_text = take_stderr_string!(pt_ctx))
+            warnings = pt_warns, stderr_text = take_stderr_string!(pt_ctx))
     catch ex
         ex isa FrdcError && ex.code == "env/cancelled" && rethrow()
+        pt_warns = try take_warnings!(pt_ctx) catch; String[] end
         (ok = false, status = "error", metrics = fill(NaN, length(metrics)), canon = Dict{String,Float64}(),
             elapsed_ms = Float64(time_ns() - t0) / 1.0e6, obj = nothing, warn = sprint(showerror, ex),
-            stderr_text = (try take_stderr_string!(pt_ctx) catch; "" end))
+            warnings = pt_warns, stderr_text = (try take_stderr_string!(pt_ctx) catch; "" end))
     end
     d = Threads.atomic_add!(done_cnt, 1) + 1
     ctx.progress_cb !== nothing && try ctx.progress_cb(d, n_pts, "sweep $(d)/$(n_pts)") catch; end
@@ -488,9 +491,11 @@ function _sw_broker_shard_op(
             raw_el = get(rec, "elapsed_ms", nothing)
             el_ms = raw_el isa Real ? Float64(max(0, raw_el)) : Float64(max(0, Int(get(rec, "finished_ms", 0)) - Int(get(rec, "started_ms", 0))))
             raw_st = get(rec, "stderr", "")
+            raw_ws = res_dict isa AbstractDict ? get(res_dict, "warnings", Any[]) : Any[]
+            pt_ws = raw_ws isa AbstractVector ? String[string(w) for w in raw_ws] : String[]
             out[i] = (ok = ok, status = ok ? "ok" : "error", metrics = Float64[get(cmap, mp, NaN) for mp in metrics],
                 canon = cmap, elapsed_ms = el_ms, obj = nothing, warn = ok ? nothing : string(get(rec, "error_code", "broker_job_failed")),
-                stderr_text = raw_st isa AbstractString ? String(raw_st) : "")
+                warnings = pt_ws, stderr_text = raw_st isa AbstractString ? String(raw_st) : "")
         end
         return out
     catch ex
@@ -613,6 +618,7 @@ function _handle_sweep(params::Dict{Symbol,Any}, ctx::ExecutionContext)
     extra_warns = String[]
     results = is_struct ? _sw_run_structural(params, pnames, pts, metrics, done_cnt, extra_warns, ctx) :
                           _sw_run_general_op(params, pnames, pts, metrics, done_cnt, extra_warns, ctx)
+    warns = copy(extra_warns)
     for r in results
         st = hasproperty(r, :stderr_text) ? r.stderr_text : ""
         if !isempty(st)
@@ -620,10 +626,10 @@ function _handle_sweep(params::Dict{Symbol,Any}, ctx::ExecutionContext)
                 write(ctx.stderr_io, st)
             end
         end
+        hasproperty(r, :warnings) && _append_unique_warnings!(warns, r.warnings)
     end
 
     tbl = _sw_build_table(pnames, pts, metrics, results, is_struct)
-    warns = copy(extra_warns)
     n_fail = count(r -> r.status != "ok", results)
     n_irf_warn = count(r -> r.status == "ok" && r.warn !== nothing, results)
     n_fail > 0 && push!(warns, "$(n_fail)/$(length(results)) sweep point(s) failed; see the 'error' column for per-point reasons.")
@@ -633,6 +639,7 @@ function _handle_sweep(params::Dict{Symbol,Any}, ctx::ExecutionContext)
         push!(warns, "point $(i): $(results[i].warn)")
     end
     length(detail_idxs) > 10 && push!(warns, "... ($(length(detail_idxs) - 10) more point warning(s); inspect the 'error' column).")
+    _append_unique_warnings!(warns, take_warnings!(ctx))
     arts = ArtifactPayload[]
     if params[:save_bundle] !== nothing && !isempty(strip(String(params[:save_bundle])))
         pairs_b = Pair{String,Any}["pt_$(lpad(i, 4, '0'))" => results[i].obj for i in eachindex(results) if results[i].obj !== nothing]

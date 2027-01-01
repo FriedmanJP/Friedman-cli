@@ -574,10 +574,14 @@ function _run_dag_node(
                 max_rows = is_d ? get(emit_raw, "max_rows", nothing) : nothing,
                 repro_manifest = repro_manifest,
             )
-            emit_ctx !== node_ctx && (emit_stderr = take_stderr_string!(emit_ctx))
+            if emit_ctx !== node_ctx
+                _append_unique_warnings!(node_warnings, take_warnings!(emit_ctx))
+                emit_stderr = take_stderr_string!(emit_ctx)
+            end
             rec["tables"] = Dict{String,Any}[_table_payload_to_dict(tp, emit_layout) for tp in node_env.tables]
         end
 
+        _append_unique_warnings!(node_warnings, take_warnings!(node_ctx))
         !isempty(node_reports) && (rec["reports"] = node_reports)
         !isempty(node_warnings) && (rec["warnings"] = node_warnings)
         !isempty(node_artifacts) && (rec["artifacts"] = Dict{String,Any}[_artifact_payload_to_dict(a) for a in node_artifacts])
@@ -588,6 +592,7 @@ function _run_dag_node(
     catch ex
         err = map_exception(ex; op = op_id)
         on_error == "fail_fast" && cancel!(dag_cancel, "DAG fail_fast triggered by node '$(nid)'")
+        err_warns = try take_warnings!(node_ctx) catch; String[] end
         rec = Dict{String,Any}(
             "op" => op_id,
             "status" => "error",
@@ -595,9 +600,10 @@ function _run_dag_node(
             "emitted" => false,
             "error" => error_to_dict(err),
         )
+        !isempty(err_warns) && (rec["warnings"] = err_warns)
         node_stderr = try take_stderr_string!(node_ctx) catch; "" end
         return (id = nid, ok = false, record = rec, artifacts = ArtifactPayload[],
-                reports = Dict{String,String}(), warnings = String[], stderr_text = node_stderr, err = err)
+                reports = Dict{String,String}(), warnings = err_warns, stderr_text = node_stderr, err = err)
     finally
         for tk in temp_keys
             arena_release!(node_ctx.arena, tk)
@@ -748,7 +754,7 @@ function execute_dag(
             for (rk, rv) in pairs(out.reports)
                 all_reports[out.id * ":" * rk] = rv
             end
-            append!(all_warnings, out.warnings)
+            _append_unique_warnings!(all_warnings, out.warnings)
             if out.ok
                 succeeded_count += 1
             else
@@ -777,6 +783,7 @@ function execute_dag(
         "nodes_failed" => failed_count,
     )
 
+    _append_unique_warnings!(all_warnings, take_warnings!(ctx))
     return Envelope(
         2, "dag", overall_status, "run", meta, TablePayload[],
         all_reports, all_artifacts, node_records, all_warnings, first_err,
