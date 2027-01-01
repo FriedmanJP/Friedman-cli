@@ -507,18 +507,20 @@ using Friedman
         catch e
             e
         end
-        @test err_lst isa Friedman.FrdcError && length(err_lst.suggested_patch) == 2
-        @test err_lst.suggested_patch[2] == Dict{String,Any}("op" => "add", "path" => "/params/list", "value" => true)
+        @test err_lst isa Friedman.FrdcError && err_lst.suggested_patch == Dict{String,Any}[
+            Dict{String,Any}("op" => "move", "from" => "/params/lst", "path" => "/params/list"),
+        ]
 
-        # Valued unknown param coerces value to candidate type and rejects incompatible types
+        # Valued unknown param emits RFC 6902 "move" patch when compatible and target is absent
         err_horz = try
             Friedman.coerce_and_validate_params(irf_spec, Dict{String,Any}("handle" => "m.jld2", "horzons" => "20"))
             nothing
         catch e
             e
         end
-        @test err_horz isa Friedman.FrdcError && length(err_horz.suggested_patch) == 2
-        @test err_horz.suggested_patch[2] == Dict{String,Any}("op" => "add", "path" => "/params/horizons", "value" => 20)
+        @test err_horz isa Friedman.FrdcError && err_horz.suggested_patch == Dict{String,Any}[
+            Dict{String,Any}("op" => "move", "from" => "/params/horzons", "path" => "/params/horizons"),
+        ]
 
         err_out = try
             Friedman.coerce_and_validate_params(ex_spec, Dict{String,Any}("out" => "x.csv"))
@@ -714,7 +716,7 @@ using Friedman
         r_sw = Friedman.search_ops("smets"; limit = 5)
         @test !isempty(r_sw) && r_sw[1]["op"] == "structural.preset"
         s_ols = Friedman.suggest_unknown_op_error("estimate.regression.ols")
-        @test s_ols.retryable === true && s_ols.suggested_patch !== nothing
+        @test s_ols.retryable === false && s_ols.fixable_by_args === true && s_ols.suggested_patch !== nothing
         @test any(p -> get(p, "value", "") == "estimate.regression.reg", s_ols.suggested_patch)
         canonical_cases = (
             ("ols", "estimate.regression.reg"),

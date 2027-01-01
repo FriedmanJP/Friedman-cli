@@ -229,7 +229,7 @@ end
                 "handle" => "hug.jld2", "solver" => "egm",
             ), ctx)
             @test env_hug_bad.status == "error" && env_hug_bad.error.code == "spec/invalid" && env_hug_bad.error.exit_code == 4
-            @test env_hug_bad.error.retryable === true && env_hug_bad.error.suggested_patch !== nothing
+            @test env_hug_bad.error.retryable === false && env_hug_bad.error.fixable_by_args === true && env_hug_bad.error.suggested_patch !== nothing
             @test env_hug_bad.error.suggested_patch[1]["path"] == "/params/solver" && env_hug_bad.error.suggested_patch[1]["value"] == "ssj"
             # M222-08: Reiter capital_timing extracted into solve kwargs (and bogus value rejected cleanly)
             r_opts = Dict{String,Any}("n_reduced" => 10, "capital_timing" => "predetermined")

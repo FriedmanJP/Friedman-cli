@@ -350,7 +350,10 @@ end
                 ctx,
             )
             mw_slope_val = p_mw_cg["tables"][1]["columns"]["implied_cg_slope"][1]
-            @test mw_slope_val == "Inf" || (mw_slope_val isa Real && isfinite(Float64(mw_slope_val)))
+            mw_nf_all = get(p_mw_cg["tables"][1], "nonfinite", nothing)
+            mw_nf_col = mw_nf_all isa AbstractDict ? get(mw_nf_all, "implied_cg_slope", nothing) : nothing
+            mw_nf_0 = mw_nf_col isa AbstractDict ? get(mw_nf_col, "0", get(mw_nf_col, Symbol("0"), nothing)) : nothing
+            @test (mw_slope_val === nothing && mw_nf_0 == "Inf") || (mw_slope_val isa Real && isfinite(Float64(mw_slope_val)))
             _, p_mw_idio = _v21_exec_ok(
                 "structural.information",
                 Dict{String,Any}("action" => "implied-cg-slope", "handle" => "mw15_sol.jld2", "channel" => "firms", "block" => "idio"),
@@ -680,13 +683,22 @@ end
             )
                 bad_p = Dict{String,Any}("economy" => "ez_prob.jld2", "estimator" => ename, "estimator_opts" => bad_opts)
                 env_e, _ = _v21_exec_err("structural.estimate", bad_p, ctx; expected_code = "usage/invalid-estimator-option", expected_exit = 2)
-                @test env_e.error.retryable === true && length(env_e.error.suggested_patch) == 2
+                @test env_e.error.retryable === false && env_e.error.fixable_by_args === true && length(env_e.error.suggested_patch) == 1
                 doc = Dict{String,Any}("params" => deepcopy(bad_p))
                 for op_d in env_e.error.suggested_patch
                     segs = split(String(op_d["path"]), "/")[2:end]
                     cur = doc
                     for s in segs[1:(end - 1)]; cur = cur[String(s)]; end
-                    op_d["op"] == "remove" ? delete!(cur, String(segs[end])) : (cur[String(segs[end])] = deepcopy(op_d["value"]))
+                    if op_d["op"] == "remove"
+                        delete!(cur, String(segs[end]))
+                    elseif op_d["op"] == "move"
+                        fsegs = split(String(op_d["from"]), "/")[2:end]
+                        fcur = doc
+                        for s in fsegs[1:(end - 1)]; fcur = fcur[String(s)]; end
+                        cur[String(segs[end])] = pop!(fcur, String(fsegs[end]))
+                    else
+                        cur[String(segs[end])] = deepcopy(op_d["value"])
+                    end
                 end
                 _v21_exec_ok("structural.estimate", doc["params"], ctx)
             end

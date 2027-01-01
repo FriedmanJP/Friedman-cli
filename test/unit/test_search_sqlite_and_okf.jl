@@ -117,11 +117,11 @@ end
 
 function _ss_write_synth_okf(
     root::AbstractString;
-    frdc_ver::String = "2.1.1",
-    mems_compat::String = "=2.2.2",
-    index_ver::String = "2.1.1",
-    overview_frdc_ver::String = "2.1.1",
-    overview_mems_ver::String = "2.2.2",
+    frdc_ver::String = "2.1.2",
+    mems_compat::String = "=2.2.3",
+    index_ver::String = "2.1.2",
+    overview_frdc_ver::String = "2.1.2",
+    overview_mems_ver::String = "2.2.3",
     feature_gen_at::String = "2026-12-27T18:05:00Z",
     feature_ver_at::String = "2026-12-27T18:45:00Z",
 )
@@ -385,17 +385,17 @@ end
 
     @testset "6. Virtual-ID alias self-healing & opt-in FRDC_SEARCH_LOG capture" begin
         s_ols = Friedman.suggest_unknown_op_error("estimate.regression.ols")
-        @test s_ols.retryable === true
+        @test s_ols.retryable === false && s_ols.fixable_by_args === true
         @test s_ols.suggested_patch !== nothing
         @test any(p -> get(p, "op", "") == "replace" && get(p, "path", "") == "/op" && get(p, "value", "") == "estimate.regression.reg", s_ols.suggested_patch)
 
         s_dm = Friedman.suggest_unknown_op_error("test.dm")
-        @test s_dm.retryable === true
+        @test s_dm.retryable === false && s_dm.fixable_by_args === true
         @test s_dm.suggested_patch !== nothing
         @test any(p -> get(p, "op", "") == "replace" && get(p, "path", "") == "/op" && get(p, "value", "") == "test.diebold-mariano", s_dm.suggested_patch)
 
         s_fe = Friedman.suggest_unknown_op_error("estimate.panel.fe")
-        @test s_fe.retryable === true
+        @test s_fe.retryable === false && s_fe.fixable_by_args === true
         @test s_fe.suggested_patch !== nothing
         @test any(p -> get(p, "op", "") == "replace" && get(p, "path", "") == "/op" && get(p, "value", "") == "estimate.regression.panel-reg", s_fe.suggested_patch)
         @test any(p -> get(p, "op", "") == "add" && get(p, "path", "") == "/params/model" && get(p, "value", "") == "fe", s_fe.suggested_patch)
@@ -468,15 +468,15 @@ end
                     verifier,
                     valid.proj_path,
                     valid.okf_dir;
-                    expected_version = "2.1.1",
+                    expected_version = "2.1.2",
                     min_features = 1,
                     strict = true,
                 )
                 @test r_ok.exit_code == 0
                 parsed = JSON3.read(strip(r_ok.stdout))
                 @test String(parsed["status"]) == "ok"
-                @test String(parsed["frdc_version"]) == "2.1.1"
-                @test String(parsed["mems_version"]) == "2.2.2"
+                @test String(parsed["frdc_version"]) == "2.1.2"
+                @test String(parsed["mems_version"]) == "2.2.3"
                 @test Int(parsed["feature_count"]) == 1
 
                 # (b) Mismatched --expected-version
@@ -485,21 +485,21 @@ end
                     verifier,
                     valid.proj_path,
                     valid.okf_dir;
-                    expected_version = "2.1.2",
+                    expected_version = "2.1.3",
                     min_features = 1,
                     strict = true,
                 )
                 @test r_exp.exit_code != 0
                 @test !isempty(strip(r_exp.stderr))
 
-                # (c) Stale OKF index.md (frdc v2.1.0 while Project.toml is 2.1.1)
+                # (c) Stale OKF index.md (frdc v2.1.0 while Project.toml is 2.1.2)
                 stale_idx = _ss_write_synth_okf(joinpath(tmp, "stale_idx"); index_ver = "2.1.0")
                 r_idx = _ss_run_okf_parity(
                     py,
                     verifier,
                     stale_idx.proj_path,
                     stale_idx.okf_dir;
-                    expected_version = "2.1.1",
+                    expected_version = "2.1.2",
                     min_features = 1,
                     strict = true,
                 )
@@ -513,7 +513,7 @@ end
                     verifier,
                     stale_mem.proj_path,
                     stale_mem.okf_dir;
-                    expected_version = "2.1.1",
+                    expected_version = "2.1.2",
                     min_features = 1,
                     strict = true,
                 )
@@ -531,7 +531,7 @@ end
                     verifier,
                     unverified.proj_path,
                     unverified.okf_dir;
-                    expected_version = "2.1.1",
+                    expected_version = "2.1.2",
                     min_features = 1,
                     strict = true,
                 )
@@ -543,7 +543,7 @@ end
                     verifier,
                     unverified.proj_path,
                     unverified.okf_dir;
-                    expected_version = "2.1.1",
+                    expected_version = "2.1.2",
                     min_features = 1,
                     strict = false,
                 )

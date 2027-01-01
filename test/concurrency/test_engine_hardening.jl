@@ -547,7 +547,7 @@ end
     @testset "5. Domain ArgumentError Mapping" begin
         err = Friedman.map_exception(ArgumentError("invalid lags"))
         @test err isa Friedman.FrdcError && err.exit_code == 4 && err.code == "spec/invalid"
-        @test err.retryable === true && err.message == "invalid lags"
+        @test err.retryable === false && err.fixable_by_args === true && err.message == "invalid lags"
         assert_error_self_healing(err; expected_exit = 4)
 
         op_err = Friedman.map_exception(ArgumentError("invalid lags"); op = "estimate.multivariate.var")

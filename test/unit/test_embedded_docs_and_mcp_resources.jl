@@ -217,7 +217,7 @@ end
         env_bad = assert_envelope_v2(out_bad)
         @test env_bad["status"] == "error"
         @test String(env_bad["error"]["code"]) == "usage/invalid-choice"
-        @test env_bad["error"]["retryable"] === true
+        @test env_bad["error"]["retryable"] === false && env_bad["error"]["fixable_by_args"] === true
         @test String(env_bad["error"]["field"]) == "file"
     end
 
@@ -250,7 +250,7 @@ end
             @test env2["status"] == "error"
             @test String(env2["error"]["code"]) == "data/already-exists"
             @test Int(env2["error"]["exit_code"]) == 3
-            @test env2["error"]["retryable"] === true
+            @test env2["error"]["retryable"] === false && env2["error"]["fixable_by_args"] === true
             @test String(env2["error"]["field"]) == "force"
             patches = env2["error"]["suggested_patch"]
             @test patches isa AbstractVector && !isempty(patches)

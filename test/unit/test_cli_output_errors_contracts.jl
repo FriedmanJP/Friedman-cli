@@ -455,7 +455,7 @@ using Friedman
 
             # UX-15, M222-07: bare example dataset patch, @parameters comma hint, E_expect hint, VARModel residuals hint
             env_bare = Friedman.execute_op("estimate.multivariate.var", Dict{String,Any}("data" => "denmark", "lags" => 2), ctx)
-            @test env_bare.status == "error" && env_bare.error.code == "data/not-found" && env_bare.error.retryable === true
+            @test env_bare.status == "error" && env_bare.error.code == "data/not-found" && env_bare.error.retryable === false && env_bare.error.fixable_by_args === true
             @test env_bare.error.suggested_patch !== nothing && env_bare.error.suggested_patch[1]["value"] == ":denmark"
 
             bad_comma_dsl = "@model BadC begin\n@parameters a = 1.0, b = 2.0\n@variables y\n@shocks e\n@equations begin y[t] = a * b + e[t] end\nend"
@@ -473,10 +473,10 @@ using Friedman
 
             # UX-17: cross-pillar synonyms (--depvar on did, --horizons on hamilton)
             env_syn_did = Friedman.execute_op("estimate.regression.did", Dict{String,Any}("data" => ":mpdta", "depvar" => "lemp", "treatment" => "first_treat"), ctx)
-            @test env_syn_did.status == "error" && env_syn_did.error.retryable === true && env_syn_did.error.suggested_patch !== nothing
+            @test env_syn_did.status == "error" && env_syn_did.error.retryable === false && env_syn_did.error.fixable_by_args === true && env_syn_did.error.suggested_patch !== nothing
             @test any(p -> p["path"] == "/params/outcome", env_syn_did.error.suggested_patch)
             env_syn_ham = Friedman.execute_op("filter.hamilton", Dict{String,Any}("data" => ":gnp_hamilton", "horizons" => 8), ctx)
-            @test env_syn_ham.status == "error" && env_syn_ham.error.retryable === true && env_syn_ham.error.suggested_patch !== nothing
+            @test env_syn_ham.status == "error" && env_syn_ham.error.retryable === false && env_syn_ham.error.fixable_by_args === true && env_syn_ham.error.suggested_patch !== nothing
             @test any(p -> p["path"] == "/params/horizon", env_syn_ham.error.suggested_patch)
 
             # M222-06: indeterminate DSGESolution fails irf/fevd/structural.simulate without --allow-indeterminate, succeeds with it
