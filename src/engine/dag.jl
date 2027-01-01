@@ -432,13 +432,14 @@ end
 
 function _table_payload_to_dict(tp::TablePayload, layout::Symbol)::Dict{String,Any}
     d = Dict{String,Any}(
-        "name" => tp.name,
-        "layout" => string(layout),
-        "schema" => tp.schema,
-        "nrows_total" => tp.nrows_total,
-        "nrows_returned" => tp.nrows_returned,
-        "truncated" => tp.truncated,
+        "name" => tp.name, "layout" => string(layout), "schema" => tp.schema,
+        "nrows_total" => tp.nrows_total, "nrows_returned" => tp.nrows_returned, "truncated" => tp.truncated,
     )
+    (tp.conf_level !== nothing && isfinite(tp.conf_level) && 0.0 < tp.conf_level < 1.0) && (d["conf_level"] = tp.conf_level)
+    (tp.band_type !== nothing && !isempty(tp.band_type)) && (d["band_type"] = tp.band_type)
+    (tp.crit_value !== nothing && isfinite(tp.crit_value)) && (d["crit_value"] = tp.crit_value)
+    nf = _collect_table_nonfinite(tp.columns, tp.nrows_returned)
+    !isempty(nf) && (d["nonfinite"] = nf)
     if layout == :rows
         cnames = keys(tp.columns)
         d["rows"] = Vector{Any}[Any[getfield(tp.columns, c)[r] for c in cnames] for r in 1:tp.nrows_returned]
@@ -507,23 +508,16 @@ function _run_dag_node(
 
         report_raw = get(node, "report", nothing)
         if report_raw !== nothing && report_raw !== false
-            if report_raw isa AbstractDict
-                backend = Symbol(lowercase(String(get(report_raw, "backend", "text"))))
-                rep_text, rep_warns = render_report(
-                    obj;
-                    backend = backend,
-                    conf_level = get(report_raw, "conf_level", nothing),
-                    repro = get(report_raw, "repro", nothing),
-                    max_rows = get(report_raw, "max_rows", nothing),
-                )
-                node_reports[string(backend)] = rep_text
-                append!(node_warnings, rep_warns)
-            else
-                backend = report_raw isa AbstractString ? Symbol(lowercase(String(report_raw))) : :text
-                rep_text, rep_warns = render_report(obj; backend = backend)
-                node_reports[string(backend)] = rep_text
-                append!(node_warnings, rep_warns)
+            is_rd = report_raw isa AbstractDict
+            backend = is_rd ? Symbol(lowercase(String(get(report_raw, "backend", "text")))) :
+                (report_raw isa AbstractString ? Symbol(lowercase(String(report_raw))) : :text)
+            rep_text, rep_warns = with_execution_context(node_ctx) do
+                is_rd ? render_report(obj; backend = backend, conf_level = get(report_raw, "conf_level", nothing),
+                    repro = get(report_raw, "repro", nothing), max_rows = get(report_raw, "max_rows", nothing)) :
+                    render_report(obj; backend = backend)
             end
+            node_reports[string(backend)] = rep_text
+            _append_unique_warnings!(node_warnings, rep_warns)
         end
 
         plot_raw = get(node, "plot", nothing)
@@ -563,21 +557,27 @@ function _run_dag_node(
                 Symbol(lowercase(String(emit_raw["table_layout"]))) : node_ctx.table_layout
             emit_ctx = (emit_detail == node_ctx.detail && emit_layout == node_ctx.table_layout) ?
                 node_ctx : child_context(node_ctx; detail = emit_detail, table_layout = emit_layout)
-            node_env = ok_envelope(
-                op_id, obj, emit_ctx;
-                reports = node_reports, artifacts = node_artifacts, warnings = node_warnings,
-                view = is_d ? get(emit_raw, "view", nothing) : nothing,
-                select = is_d ? get(emit_raw, "select", nothing) : nothing,
-                horizons = is_d ? get(emit_raw, "horizons", nothing) : nothing,
-                shocks = is_d ? get(emit_raw, "shocks", nothing) : nothing,
-                vars = is_d ? get(emit_raw, "vars", nothing) : nothing,
-                max_rows = is_d ? get(emit_raw, "max_rows", nothing) : nothing,
-                repro_manifest = repro_manifest,
-            )
-            emit_ctx !== node_ctx && (emit_stderr = take_stderr_string!(emit_ctx))
+            node_env = with_execution_context(emit_ctx) do
+                ok_envelope(
+                    op_id, obj, emit_ctx;
+                    reports = node_reports, artifacts = node_artifacts, warnings = node_warnings,
+                    view = is_d ? get(emit_raw, "view", nothing) : nothing,
+                    select = is_d ? get(emit_raw, "select", nothing) : nothing,
+                    horizons = is_d ? get(emit_raw, "horizons", nothing) : nothing,
+                    shocks = is_d ? get(emit_raw, "shocks", nothing) : nothing,
+                    vars = is_d ? get(emit_raw, "vars", nothing) : nothing,
+                    max_rows = is_d ? get(emit_raw, "max_rows", nothing) : nothing,
+                    repro_manifest = repro_manifest,
+                )
+            end
+            if emit_ctx !== node_ctx
+                _append_unique_warnings!(node_warnings, take_warnings!(emit_ctx))
+                emit_stderr = take_stderr_string!(emit_ctx)
+            end
             rec["tables"] = Dict{String,Any}[_table_payload_to_dict(tp, emit_layout) for tp in node_env.tables]
         end
 
+        _append_unique_warnings!(node_warnings, take_warnings!(node_ctx))
         !isempty(node_reports) && (rec["reports"] = node_reports)
         !isempty(node_warnings) && (rec["warnings"] = node_warnings)
         !isempty(node_artifacts) && (rec["artifacts"] = Dict{String,Any}[_artifact_payload_to_dict(a) for a in node_artifacts])
@@ -588,6 +588,7 @@ function _run_dag_node(
     catch ex
         err = map_exception(ex; op = op_id)
         on_error == "fail_fast" && cancel!(dag_cancel, "DAG fail_fast triggered by node '$(nid)'")
+        err_warns = try take_warnings!(node_ctx) catch; String[] end
         rec = Dict{String,Any}(
             "op" => op_id,
             "status" => "error",
@@ -595,9 +596,10 @@ function _run_dag_node(
             "emitted" => false,
             "error" => error_to_dict(err),
         )
+        !isempty(err_warns) && (rec["warnings"] = err_warns)
         node_stderr = try take_stderr_string!(node_ctx) catch; "" end
         return (id = nid, ok = false, record = rec, artifacts = ArtifactPayload[],
-                reports = Dict{String,String}(), warnings = String[], stderr_text = node_stderr, err = err)
+                reports = Dict{String,String}(), warnings = err_warns, stderr_text = node_stderr, err = err)
     finally
         for tk in temp_keys
             arena_release!(node_ctx.arena, tk)
@@ -748,7 +750,7 @@ function execute_dag(
             for (rk, rv) in pairs(out.reports)
                 all_reports[out.id * ":" * rk] = rv
             end
-            append!(all_warnings, out.warnings)
+            _append_unique_warnings!(all_warnings, out.warnings)
             if out.ok
                 succeeded_count += 1
             else
@@ -777,6 +779,7 @@ function execute_dag(
         "nodes_failed" => failed_count,
     )
 
+    _append_unique_warnings!(all_warnings, take_warnings!(ctx))
     return Envelope(
         2, "dag", overall_status, "run", meta, TablePayload[],
         all_reports, all_artifacts, node_records, all_warnings, first_err,

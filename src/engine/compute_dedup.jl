@@ -27,6 +27,7 @@ mutable struct _DedupEntry
     key::String
     value::Any
     stderr_text::String
+    warnings::Vector{String}
     est_bytes::Int
     created_ns::UInt64
     last_access_ns::UInt64
@@ -42,6 +43,7 @@ mutable struct _ComputeFlight
     result::Any
     err::Any
     stderr_text::String
+    warnings::Vector{String}
     has_result::Bool
     generation::UInt64
 end
@@ -115,24 +117,29 @@ function _dedup_evict_to_locked!(st::_DedupState, target_bytes::Int)::Int
     return evicted
 end
 
-function _dedup_insert_locked!(st::_DedupState, key::String, val, stderr_text::String, est_bytes::Int)::Nothing
+function _dedup_insert_locked!(
+    st::_DedupState, key::String, val, stderr_text::String, warnings::Vector{String}, est_bytes::Int,
+)::Nothing
     existing = get(st.entries, key, nothing)
     now_ns = time_ns()
     if existing !== nothing
         st.total_bytes = max(0, st.total_bytes - existing.est_bytes) + est_bytes
-        existing.value = val; existing.stderr_text = stderr_text; existing.est_bytes = est_bytes
+        existing.value = val; existing.stderr_text = stderr_text; existing.warnings = warnings; existing.est_bytes = est_bytes
         existing.created_ns = now_ns; existing.last_access_ns = now_ns
         _dedup_move_front!(st, existing)
     else
-        entry = _DedupEntry(key, val, stderr_text, est_bytes, now_ns, now_ns, 0, nothing, nothing)
+        entry = _DedupEntry(key, val, stderr_text, warnings, est_bytes, now_ns, now_ns, 0, nothing, nothing)
         st.entries[key] = entry; st.total_bytes += est_bytes
         _dedup_push_front!(st, entry)
     end
     return nothing
 end
 
+_dedup_insert_locked!(st::_DedupState, key::String, val, stderr_text::String, est_bytes::Int)::Nothing =
+    _dedup_insert_locked!(st, key, val, stderr_text, String[], est_bytes)
+
 _dedup_insert_locked!(st::_DedupState, key::String, val, est_bytes::Int)::Nothing =
-    _dedup_insert_locked!(st, key, val, "", est_bytes)
+    _dedup_insert_locked!(st, key, val, "", String[], est_bytes)
 
 @inline _sha_tag!(ctx::SHA.SHA256_CTX, tag::UInt8) = (SHA.update!(ctx, UInt8[tag]); nothing)
 @inline _sha_u64!(ctx::SHA.SHA256_CTX, v::UInt64) = (SHA.update!(ctx, UInt8[(v >> 56) & 0xff, (v >> 48) & 0xff, (v >> 40) & 0xff, (v >> 32) & 0xff, (v >> 24) & 0xff, (v >> 16) & 0xff, (v >> 8) & 0xff, v & 0xff]); nothing)
@@ -340,6 +347,14 @@ function _dedup_write_stderr!(ctx::ExecutionContext, text::String)::Nothing
     return nothing
 end
 
+function _dedup_replay_warnings!(ctx::ExecutionContext, warns::Vector{String}, stderr_text::String)::Nothing
+    for w in warns
+        record_warning!(ctx, w)
+    end
+    _dedup_write_stderr!(ctx, stderr_text)
+    return nothing
+end
+
 function _run_dedup_flight!(
     dedup::ComputeDedupCache, key::String, flight::_ComputeFlight,
     f::Function, flight_ctx::ExecutionContext,
@@ -348,24 +363,27 @@ function _run_dedup_flight!(
         val = with_execution_context(flight_ctx) do
             return _invoke_dedup_fn(f, flight_ctx)
         end
+        flight_warns = take_warnings!(flight_ctx; strip_stderr = false)
         stderr_text = take_stderr_string!(flight_ctx)
         is_err_env = (val isa Envelope && val.status == "error")
         should_cache = !is_err_env && !_is_cancel_error(val) && !is_cancelled(flight.flight_cancel)
-        sz = should_cache ? max(1, _estimate_bytes(val) + sizeof(stderr_text)) : 0
+        warns_bytes = isempty(flight_warns) ? 0 : sum(sizeof, flight_warns)
+        sz = should_cache ? max(1, _estimate_bytes(val) + sizeof(stderr_text) + warns_bytes) : 0
         lock(dedup.state) do st
             get(st.inflight, key, nothing) === flight && delete!(st.inflight, key)
             if should_cache && flight.generation == st.generation && st.max_bytes > 0 && sz <= st.max_bytes
-                _dedup_insert_locked!(st, key, val, stderr_text, sz)
+                _dedup_insert_locked!(st, key, val, stderr_text, flight_warns, sz)
                 _dedup_evict_to_locked!(st, st.max_bytes)
             end
-            flight.result = val; flight.stderr_text = stderr_text; flight.has_result = true
+            flight.result = val; flight.stderr_text = stderr_text; flight.warnings = flight_warns; flight.has_result = true
             notify(flight.done)
         end
     catch ex
+        flight_warns = try take_warnings!(flight_ctx; strip_stderr = false) catch; String[] end
         stderr_text = try take_stderr_string!(flight_ctx) catch; "" end
         lock(dedup.state) do st
             get(st.inflight, key, nothing) === flight && delete!(st.inflight, key)
-            flight.err = ex; flight.stderr_text = stderr_text
+            flight.err = ex; flight.stderr_text = stderr_text; flight.warnings = flight_warns
             notify(flight.done)
         end
     end
@@ -408,7 +426,7 @@ function _wait_for_flight(dedup::ComputeDedupCache, key::String, flight::_Comput
         end
         try wait(relay) catch; end
     end
-    _dedup_write_stderr!(ctx, flight.stderr_text)
+    _dedup_replay_warnings!(ctx, flight.warnings, flight.stderr_text)
     flight.err !== nothing && throw(flight.err)
     return flight.result
 end
@@ -428,7 +446,7 @@ function with_compute_dedup(
     key === nothing && return _invoke_dedup_fn(f, ctx)
     check_cancelled!(ctx.cancel)
 
-    status, cached_val, cached_stderr, flight = lock(dedup.state) do st
+    status, cached_val, cached_stderr, cached_warns, flight = lock(dedup.state) do st
         entry = get(st.entries, key, nothing)
         if entry !== nothing
             now_ns = time_ns()
@@ -438,22 +456,22 @@ function with_compute_dedup(
             else
                 entry.hits += 1; entry.last_access_ns = now_ns
                 _dedup_move_front!(st, entry); st.hits += 1
-                return (:hit, entry.value, entry.stderr_text, nothing)
+                return (:hit, entry.value, entry.stderr_text, entry.warnings, nothing)
             end
         end
         existing = get(st.inflight, key, nothing)
         if existing !== nothing && existing.active_waiters > 0 && !is_cancelled(existing.flight_cancel)
             existing.active_waiters += 1; st.coalesced += 1; st.hits += 1
-            return (:join, nothing, "", existing)
+            return (:join, nothing, "", String[], existing)
         end
         st.misses += 1
-        nf = _ComputeFlight(Base.Event(), 1, CancellationToken(), nothing, nothing, "", false, st.generation)
+        nf = _ComputeFlight(Base.Event(), 1, CancellationToken(), nothing, nothing, "", String[], false, st.generation)
         st.inflight[key] = nf
-        return (:lead, nothing, "", nf)
+        return (:lead, nothing, "", String[], nf)
     end
 
     if status === :hit
-        _dedup_write_stderr!(ctx, cached_stderr)
+        _dedup_replay_warnings!(ctx, cached_warns, cached_stderr)
         return cached_val
     end
     fl = flight::_ComputeFlight

@@ -271,7 +271,7 @@ function register_teststat_unitroot_coint_ops!()::Nothing
         _tu_p(:lags, :string; def = "aic", desc = "Lag length (integer or 'aic', 'bic', 'hqic').", ukw = :lags),
         _tu_p(:max_lags, :int; desc = "Maximum lags for information-criterion selection.", ukw = :max_lags),
         _tu_p(:trend, :symbol; def = :constant, ch = ["none", "constant", "trend"], desc = "Deterministic specification.", ukw = :trend),
-    ]), "Augmented Dickey-Fuller (ADF) unit-root test.", ["test", "unit-root", "adf", "stationarity"])
+    ]), "Augmented Dickey-Fuller (ADF) unit-root test (Cheung-Lai 1995 finite-sample lag-adjusted CVs; MacKinnon 1996 p-values).", ["test", "unit-root", "adf", "stationarity"])
 
     _tu_reg!("test.adf-2break", :test_adf_2break, _tu_make_adf_like(MEM.test_adf_2break; has_trim = true, want_dates = true), vcat(_tu_vec_params(), ParamSpec[
         _tu_p(:trend, :symbol; def = :level, ch = ["level", "both"], desc = "Two-break deterministic specification.", ukw = :trend),
@@ -289,7 +289,7 @@ function register_teststat_unitroot_coint_ops!()::Nothing
     _tu_reg!("test.pp", :test_pp, _tu_make_bw_unitroot(MEM.test_pp), vcat(_tu_vec_params(), ParamSpec[
         _tu_p(:trend, :symbol; def = :constant, ch = ["none", "constant", "trend"], desc = "Deterministic specification.", ukw = :trend),
         _tu_p(:bandwidth, :string; def = "auto", desc = "Newey-West bandwidth ('auto' or integer).", ukw = :bandwidth),
-    ]), "Phillips-Perron (PP) nonparametric unit-root test.", ["test", "unit-root", "pp", "stationarity"])
+    ]), "Phillips-Perron (PP) nonparametric unit-root test (Cheung-Lai 1995 0-lag CVs; MacKinnon 1996 p-values).", ["test", "unit-root", "pp", "stationarity"])
 
     _tu_reg!("test.za", :test_za, _tu_make_adf_like(MEM.test_za; has_trim = true, has_outlier = true, want_dates = true), vcat(_tu_vec_params(), ParamSpec[
         _tu_p(:trend, :symbol; def = :both, ch = ["constant", "trend", "both"], desc = "Break specification.", ukw = :trend),
@@ -377,8 +377,8 @@ function register_teststat_unitroot_coint_ops!()::Nothing
 
     _tu_reg!("test.unit-root-summary", :unit_root_summary, _handle_unit_root_summary, vcat(_tu_vec_params(), ParamSpec[
         _tu_p(:tests, :array_string; def = ["adf", "kpss", "pp"], desc = "Battery of unit-root tests to execute.", ukw = :tests),
-        _tu_p(:trend, :symbol; def = :constant, ch = ["none", "constant", "trend"], desc = "Deterministic specification.", ukw = :trend),
-    ]), "Run a combined unit-root test battery and synthesize a stationarity conclusion.",
+        _tu_p(:trend, :symbol; def = :constant, ch = ["none", "constant", "trend"], desc = "Deterministic specification (maps 'none' to 'constant' for kpss, za, ng_perron, fourier_adf, and dfgls).", ukw = :trend),
+    ]), "Run a combined unit-root test battery and synthesize a stationarity conclusion (ADF/PP: Cheung-Lai 1995 CVs, MacKinnon 1996 p-values; trend=:none falls back to :constant for tests without a no-constant mode).",
         ["test", "unit-root", "summary", "stationarity"]; prod = false, plot = false)
 
     _tu_reg!("test.stationarity-summary", :stationarity_summary, _handle_stationarity_summary, ParamSpec[
@@ -410,7 +410,7 @@ function register_teststat_unitroot_coint_ops!()::Nothing
         _tu_p(:depvar, :string; req = true, desc = "Dependent variable column name or 1-based index."),
         _tu_p(:indepvars, :array_string; desc = "Cointegrating regressor columns (default: remaining columns)."),
         _tu_p(:trend, :symbol; def = :constant, ch = ["none", "constant", "trend"], desc = "Deterministic specification.", ukw = :trend),
-        _tu_p(:kernel, :symbol; def = :bartlett, desc = "HAC kernel for residual long-run variance.", ukw = :kernel),
+        _tu_p(:kernel, :symbol; def = :bartlett, ch = ["bartlett", "parzen", "qs", "quadratic_spectral", "tukey_hanning"], desc = "HAC kernel for residual long-run variance (bartlett, parzen, qs, quadratic_spectral, tukey_hanning).", ukw = :kernel),
         _tu_p(:bandwidth, :string; def = "auto", desc = "HAC bandwidth ('auto', 'nw', or number).", ukw = :bandwidth),
     ], "Phillips-Ouliaris (1990) Z_t / Z_alpha residual cointegration test.", ["test", "cointegration", "phillips-ouliaris"])
 
@@ -479,7 +479,7 @@ function register_teststat_unitroot_coint_ops!()::Nothing
     _tu_reg!("test.park-added", :test_park_added, _handle_park_added, ParamSpec[
         _tu_p(:handle, :handle; req = true, desc = "Estimated CointRegModel handle (FMOLS/DOLS/CCR)."),
         _tu_p(:q_add, :int; def = 2, desc = "Number of superfluous polynomial time trends.", ukw = :q_add),
-        _tu_p(:kernel, :symbol; def = :bartlett, desc = "HAC kernel for long-run variance.", ukw = :kernel),
+        _tu_p(:kernel, :symbol; def = :bartlett, ch = ["bartlett", "parzen", "qs", "quadratic_spectral", "tukey_hanning"], desc = "HAC kernel for long-run variance (bartlett, parzen, qs, quadratic_spectral, tukey_hanning).", ukw = :kernel),
         _tu_p(:bandwidth, :string; def = "auto", desc = "HAC bandwidth ('auto', 'nw', or number).", ukw = :bandwidth),
     ], "Park (1990/1992) variable-addition test of the cointegration null.", ["test", "cointegration", "park-added"]; acc = true)
 
