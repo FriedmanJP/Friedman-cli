@@ -34,6 +34,7 @@ const _GEN_ENV_META = Dict{String,Tuple{String,String,String}}(
     "FRDC_ACTIVE_OBJCACHE_DIR" => ("Internal", "driver-set", "Active per-build LMDB objcache dir exported by standalone frdc_driver.c"),
     "FRDC_AGENT_ID" => ("Runtime", "\"default\"", "Caller agent ID for spill dir isolation (.frdc-spill/<agent>/) and DRR"),
     "FRDC_BLAS_THREADS" => ("Overwatch", "1", "OPENBLAS_NUM_THREADS per Overwatch worker (1..64; 1 prevents oversubscription)"),
+    "FRDC_BUILD_GIT_SHA" => ("Build", "git rev-parse HEAD", "Override git commit SHA stamped into share/frdc/build_info.json during standalone builds"),
     "FRDC_CACHE_DIR" => ("Runtime", "OS cache dir", "Override local per-user directory for standalone JULIA_OBJCACHE"),
     "FRDC_CACHE_MAX_MB" => ("Overwatch", "worker/8 (96..2048)", "Per-worker JLD2 handle cache soft ceiling in MiB (0..65536)"),
     "FRDC_CACHE_PACK" => ("Runtime", "share/frdc/cli_cache.bin", "Override path to FRDCACHE v3 metadata pack for C99 thin wrapper"),

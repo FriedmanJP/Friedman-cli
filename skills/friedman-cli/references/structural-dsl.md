@@ -42,7 +42,7 @@ Executes via a 3-stage capability-bound AST interpreter with zero `Core.eval` an
 - **16 canonical solvers (`structural.solve --solver`)**: `perturbation`, `egm`, `two_asset_egm`, `dcegm`, `howard_vfi`, `upwind_hjb`, `lifecycle_egm`, `ssj`, `reiter`, `krusell_smith`, `projection`, `pfi`, `vfi`, `rational_inattention`, `sticky_info`, `dispersed_info`.
 - **10 canonical estimators (`structural.estimate --estimator`)** — **NOTE exact hyphenated CLI choices**:
   `mle`, `rwmh`, `hmc`, `nuts`, `smc`, `smc2`, **`dsge-var`**, **`irf-matching`**, `smm`, **`analytical-gmm`**.
-- **Critical `--estimator-opts` constructor traps** (`usage/invalid-estimator-option`, `fixable_by_args = true`, `retryable = false`, two-op `remove`+`add` RFC 6902 patch under `/params/estimator_opts/...`):
+- **Critical `--estimator-opts` constructor traps** (`usage/invalid-estimator-option`, `fixable_by_args = true`, `retryable = false`, single-op RFC 6902 `move` patch under `/params/estimator_opts/...`, or `remove` if target exists):
   - `hmc` / `nuts`: use **`burnin`** (never `n_warmup`).
   - `smc`: use **`n_smc`** (never `n_particles`).
   - `smc2`: uses both **`n_smc`** and **`n_particles`**.

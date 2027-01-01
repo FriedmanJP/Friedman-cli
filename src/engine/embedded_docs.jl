@@ -15,7 +15,7 @@ TOP FOOTGUNS:
 4. Bayesian: run --scout first (--economy prob.jld2); keep --parallel auto on <32 GiB.
 5. MCP 64 KiB spill: narrow select/max_rows/slice_*, max_output_bytes=0, or handle.show spill .jld2.
 6. Never --save CompiledEconomy/PlotOutput; pair --view+--select (presets: --view parameters).
-SELF-HEAL: Non-finite floats = null+nonfinite. On fixable_by_args, apply /params/... RFC 6902 patch (move/add/replace/remove) or read frdc://schema/{op_id} (max 2x). retryable = transient env/* only."""
+SELF-HEAL: Non-finite floats = null+nonfinite. On fixable_by_args, apply /params/... RFC 6902 suggested_patch (move/add/replace/remove) or read frdc://schema/{op_id} (max 2x). retryable = transient env/* only."""
 
 const DOC_RESOURCE_SPECS = (
     ("frdc://docs/quickref", "Agent Quick Reference", "CLI grammar, global flags, JLD2 handles, golden recipes, exit codes, and Top-16 footguns.", "docs/src/quickref.md"),

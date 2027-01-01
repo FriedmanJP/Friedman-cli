@@ -53,7 +53,7 @@ Every op maps to a 12-bit `--pillars` bitmask (`0x0FFF` = all 461; `control` `0x
 | [Canonical Recipes](@ref frdc_recipes) | `core` | 13 verified copy-paste recipes across all 11 pillars, DAG, sweep, jobs & MCP |
 | [Footguns & Recovery](@ref frdc_footguns_recovery) | `core` | Top-16 LLM agent footguns + symptom -> `error.code` -> RFC 6902 playbook |
 | [Presets & Datasets](@ref frdc_ref_presets_datasets) | `core` | Auto-generated 48 presets/blocks (33 models + 15 blocks: 40 `MEM.Presets` + 8 DMP/SAM), 16 solvers, 10 est, 23 datasets (20 TOMLs), 36 DGPs |
-| [Errors & Env Vars](@ref frdc_ref_errors_env) | `core` | Auto-generated canonical `FrdcError` codes by namespace & 37 `FRDC_*` env vars |
+| [Errors & Env Vars](@ref frdc_ref_errors_env) | `core` | Auto-generated canonical `FrdcError` codes by namespace & 38 `FRDC_*` env vars |
 | [Operations Index](@ref frdc_ref_ops_index) | `optional` | Auto-generated 1-line index of all 461 operations by pillar |
 | [Runtime Architecture](@ref frdc_architecture) | `optional` | C99 `FRDCACHE v3`, Overwatch `T0`–`T4`/DRR/AIMD, `FRDIPC v3`, atomic JLD2, packaging |
 

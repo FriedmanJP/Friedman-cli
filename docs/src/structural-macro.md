@@ -102,7 +102,7 @@ end
 See [Presets, Blocks & Datasets](@ref frdc_ref_presets_datasets) for the complete generated solver (`16`), estimator (`10`), and filter (`4`) tables. Key CLI contracts and option traps:
 
 - **Normative Hyphenated Estimator Choices (`structural.estimate --estimator`)**: `mle`, `rwmh`, `hmc`, `nuts`, `smc`, `smc2`, **`dsge-var`**, **`irf-matching`**, `smm`, **`analytical-gmm`** (always hyphenated on the CLI, never underscores).
-- **Constructor Option Traps (`--estimator-opts`)** *(all emit `fixable_by_args = true`, `retryable = false` with canonical two-op `remove`+`add` RFC 6902 patches under `/params/estimator_opts/...`)*:
+- **Constructor Option Traps (`--estimator-opts`)** *(all emit `fixable_by_args = true`, `retryable = false` with single-op RFC 6902 `move` patches under `/params/estimator_opts/...`, or `remove` when target exists)*:
   - `hmc` / `nuts`: use **`burnin`** (rejects `n_warmup`).
   - `smc`: use **`n_smc`** (rejects `n_particles`).
   - `smc2`: accepts **both** `n_smc` (parameter particles) and `n_particles` (state particles), plus `--delayed-acceptance false|true|pf|kalman`, `--screen-method pf|kalman`, `--mutation rwmh|mala|hmc`, `--block-strategy random|partitioned`, and `--fixed-blocks`.

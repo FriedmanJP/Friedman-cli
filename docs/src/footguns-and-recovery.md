@@ -29,7 +29,7 @@ Code-grounded failure catalog and symptom -> `error.code` -> RFC 6902 recovery p
 |:---|:---|:---|:---|
 | Short flag rejected | `usage/short-flag-unsupported` (`2`) | `false` / `true` | Rewrite to canonical `--kebab-case`. |
 | Param in both `--params` & CLI | `usage/conflicting-options` (`2`) | `false` / `true` | Apply RFC 6902 `suggested_patch` (`remove` `/params/<key>`; never pass both `--data` and `--handle`). |
-| Flag/key typo or option trap | `usage/unknown-param`, `usage/invalid-estimator-option`, `usage/invalid-preset-override` (`2`) | `false` / `true` | Apply canonical `/params/...` `suggested_patch` (`move` with `from`+`path`, or `remove` + `add`) verbatim and retry. |
+| Flag/key typo or option trap | `usage/unknown-param`, `usage/invalid-estimator-option`, `usage/invalid-preset-override` (`2`) | `false` / `true` | Apply canonical `/params/...` `suggested_patch` (`move` with `from`+`path`, or `remove` when target exists) verbatim and retry. |
 | Missing param (`--depvar`) / bad type, enum, or bound | `usage/missing-required`, `usage/invalid-type`, `usage/invalid-choice`, `usage/out-of-range` (`2`) | `false` / `true` | Apply `suggested_patch`, supply required target, or select within `error.expected` bounds (`irf`/`fevd`/`hd`/`forecast.run` validate `--ci-method` fail-closed). |
 | Multi-table `--select` or CSV error | `usage/unknown-column`, `usage/ambiguous-view` (`2`) | `false` / `true` | Re-run with `--view <name>` (and `--select <cols>`). |
 | Path escape | `usage/path-denied` (`2`) | `false` / `true` | Rewrite path inside `FRDC_DATA_ROOT` without `..` or external symlinks. |

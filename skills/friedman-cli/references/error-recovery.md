@@ -40,9 +40,9 @@ Note: 100% of `ErrorPayload.schema_ref` values across Julia and C99 use the cano
 | Misspelled/unknown param | `usage/unknown-param` | `move` (`from` -> `path`) on close typo/synonym match; safe `remove`-only when no close match |
 | Missing required param | `usage/missing-required` | `add` `/params/<key>` with placeholder/default |
 | Invalid enum / preset / solver / estimator / filter | `usage/invalid-choice`, `usage/unknown-*` | `replace` `/params/<field>` with closest canonical candidate |
-| Invalid preset override kwarg | `usage/invalid-preset-override` | Two-op `remove` `/params/overrides/<bad>` + `add` `/params/overrides/<closest>` |
+| Invalid preset override kwarg | `usage/invalid-preset-override` | `move` `/params/overrides/<bad>` -> `/params/overrides/<closest>` (`remove` if target exists) |
 | Same key in `--params` and CLI flag | `usage/conflicting-options` | `remove` `/params/<key>` |
-| Estimator option trap (`n_warmup`, `SMC n_particles`, `DSGEVAR n_smc`) | `usage/invalid-estimator-option` | Two-op `remove` `/params/estimator_opts/<bad>` + `add` `/params/estimator_opts/<canon>` (`burnin`, `n_smc`, `n_particles`) |
+| Estimator option trap (`n_warmup`, `SMC n_particles`, `DSGEVAR n_smc`) | `usage/invalid-estimator-option` | `move` `/params/estimator_opts/<bad>` -> `/params/estimator_opts/<canon>` (`burnin`, `n_smc`, `n_particles`; `remove` if target exists) |
 | Pre-flight memory guardrail tripped (`bvar`, `smc`, huge grid) | `usage/resource-limit-exceeded` | `replace` `/params/n_draws` (etc.) with safe clamped ceiling (or bypass via `--unsafe-allow-heavy`) |
 | `Distributed` worker RAM ceiling exceeded | `usage/resource-limit-exceeded` | `replace` `/params/dist_workers` with safe worker count |
 | Iterative solver/estimator failed to converge | `model/convergence` | `[{"op":"add","path":"/params/solver_opts/max_iter","value":2000}]` on `structural.solve` or `/params/max_iter` if present (`2000` floor when `<= 1000`, else `2x`) |
