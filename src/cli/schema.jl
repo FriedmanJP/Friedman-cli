@@ -187,6 +187,7 @@ function build_schema_response(
                 "Unknown operation '$(op_q)'.";
                 exit_code = 2,
                 retryable = sug.retryable,
+                fixable_by_args = sug.fixable_by_args,
                 field = "op",
                 got = String(op_q),
                 fix_hint = sug.fix_hint,

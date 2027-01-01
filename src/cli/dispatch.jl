@@ -183,6 +183,7 @@ function execute_op(
                 "Unknown operation '$(op_str)'.";
                 exit_code = 2,
                 retryable = sug.retryable,
+                fixable_by_args = sug.fixable_by_args,
                 field = "op",
                 got = op_str,
                 fix_hint = sug.fix_hint,

@@ -240,7 +240,7 @@ end
         end
 
         @testset "3. #448 Hypothesis test methodology metadata disclosure" begin
-            env_adf = Friedman.execute_op("test.adf", Dict{String,Any}("data" => ":nile", "lags" => 1, "trend" => "constant"), ctx)
+            env_adf = Friedman.execute_op("test.adf", Dict{String,Any}("data" => ":nile", "lags" => "1", "trend" => "constant"), ctx)
             @test env_adf.status == "ok" && haskey(env_adf.meta, "test_metadata")
             md_adf = env_adf.meta["test_metadata"]
             @test md_adf["cv_method"] == "mackinnon1996+cheung_lai1995"
